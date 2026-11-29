@@ -8,7 +8,7 @@
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>Assets\database-manager.ico</ApplicationIcon>
     <AssemblyName>DatabaseManager</AssemblyName>
-    <Version>1.2.1</Version>
+    <Version>1.2.2</Version>
     <RootNamespace>DatabaseManager.Avalonia</RootNamespace>
     <!-- 仅保留 win-x64 与 linux-x64 运行时，避免发布包携带大量其他平台原生依赖 -->
     <RuntimeIdentifiers>win-x64;linux-x64</RuntimeIdentifiers>
@@ -28,6 +28,13 @@
     <SelfContained>true</SelfContained>
     <PublishAot>true</PublishAot>
     <PublishTrimmed>true</PublishTrimmed>
+    <!-- 体积优先：ILC 以空间换时间；配合关闭未使用的框架特性，AOT 单文件实测由 128.9MB 降到 104.5MB（约 -19%） -->
+    <OptimizationPreference>Size</OptimizationPreference>
+    <EventSourceSupport>false</EventSourceSupport>
+    <HttpActivityPropagationSupport>false</HttpActivityPropagationSupport>
+    <UseSystemResourceKeys>true</UseSystemResourceKeys>
+    <XmlSerializerIsReflectionEnabledByDefault>false</XmlSerializerIsReflectionEnabledByDefault>
+    <JsonSerializerIsReflectionEnabledByDefault>false</JsonSerializerIsReflectionEnabledByDefault>
     <PublishDir Condition="'$(PublishDir)' == ''">$(MSBuildProjectDirectory)/../../bin/win-x64-aot/</PublishDir>
     <!-- AOT 下避免 Avalonia 运行时反射 Binding；P0/P2 原生冒烟已验证所有首页/工具窗口。 -->
     <AvaloniaUseCompiledBindingsByDefault>true</AvaloniaUseCompiledBindingsByDefault>
