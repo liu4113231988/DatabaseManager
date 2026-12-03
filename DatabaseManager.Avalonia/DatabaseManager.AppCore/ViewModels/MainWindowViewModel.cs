@@ -622,9 +622,26 @@ public partial class MainWindowViewModel : ViewModelBase
         await ConnectConnectionNodeAsync(connectionNode);
     }
 
+    /// <summary>统一处理工具栏命令异常，避免未捕获异常落到全局边界且无提示。</summary>
+    private async Task RunUiCommandAsync(string actionName, Func<Task> action)
+    {
+        try
+        {
+            await action();
+        }
+        catch (OperationCanceledException)
+        {
+            // 用户或流程取消，不视为错误。
+        }
+        catch (Exception ex)
+        {
+            QueryEditor.StatusMessage = $"{actionName}失败：{ex.Message}";
+        }
+    }
+
     /// <summary>连接当前选中的连接（工具栏/菜单快捷操作）。</summary>
     [RelayCommand]
-    public async Task Connect()
+    public Task Connect() => RunUiCommandAsync("连接", async () =>
     {
         if (SelectedConnection is null)
         {
@@ -640,11 +657,11 @@ public partial class MainWindowViewModel : ViewModelBase
         }
 
         await ConnectConnectionNodeAsync(node);
-    }
+    });
 
     /// <summary>断开当前选中的连接（工具栏/菜单快捷操作）。</summary>
     [RelayCommand]
-    public async Task DisconnectAsync()
+    public Task DisconnectAsync() => RunUiCommandAsync("断开连接", async () =>
     {
         var connection = SelectedConnection;
         if (connection is null)
@@ -672,11 +689,11 @@ public partial class MainWindowViewModel : ViewModelBase
             RaiseCommandStateChanged();
             RefreshQueryEditorContext();
         }
-    }
+    });
 
     /// <summary>重连当前选中的连接（工具栏/菜单快捷操作）。</summary>
     [RelayCommand]
-    public async Task Reconnect()
+    public Task Reconnect() => RunUiCommandAsync("重连", async () =>
     {
         if (SelectedConnection is null)
             return;
@@ -687,11 +704,11 @@ public partial class MainWindowViewModel : ViewModelBase
 
         await DisconnectConnectionNodeAsync(node);
         await ConnectConnectionNodeAsync(node);
-    }
+    });
 
     /// <summary>断开全部活动连接（对应 DBeaver 的 Database &gt; Disconnect All）。</summary>
     [RelayCommand]
-    public async Task DisconnectAllAsync()
+    public Task DisconnectAllAsync() => RunUiCommandAsync("断开全部连接", async () =>
     {
         var activeNodes = ObjectsExplorer.RootNodes
             .SelectMany(n => n.NodeType == DbObjectTreeNodeType.Connection ? new[] { n } : n.Children.AsEnumerable())
@@ -699,7 +716,7 @@ public partial class MainWindowViewModel : ViewModelBase
             .ToList();
 
         await Task.WhenAll(activeNodes.Select(DisconnectConnectionNodeAsync));
-    }
+    });
 
     /// <summary>仅为发起连接时尚未绑定的标签初始化上下文，保留所有已有绑定。</summary>
     private void InitializeQueryTabConnection(QueryTabViewModel? tab, string connectionName, string? databaseName)
