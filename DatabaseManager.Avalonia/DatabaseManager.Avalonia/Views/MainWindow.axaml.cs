@@ -543,12 +543,14 @@ public partial class MainWindow : Window
             e.Cancel = true;
             return;
         }
-        if (taskCenter?.HasRunning != true && !vm.QueryTabs.Any(t => t.HasPendingChanges || t.IsModified || t.IsSavingChanges))
+        if (taskCenter?.HasRunning != true && !vm.QueryTabs.Any(t => t.HasPendingChanges || t.IsModified || t.IsSavingChanges || t.IsExecuting))
             return;
 
         e.Cancel = true;
         _closingCheckInProgress = true;
         _scheduleTimer?.Stop();
+        // 进入退出确认流程前先取消所有执行中的查询。
+        foreach (var tab in vm.QueryTabs.Where(t => t.IsExecuting).ToArray()) tab.CancelExecutionForClose();
         try
         {
             if (taskCenter is { HasRunning: true } && !await ConfirmTasksStoppedAsync(taskCenter)) return;
@@ -2861,6 +2863,17 @@ public partial class MainWindow : Window
     /// <summary>请求关闭标签页的回调：有未保存修改时弹出三选一（保存/不保存/取消）对话框。</summary>
     private async Task<bool> RequestCloseTabAsync(QueryTabViewModel tab)
     {
+        if (tab.IsSavingChanges)
+        {
+            await MessageBoxManager.GetMessageBoxStandard("正在保存数据",
+                "请等待结果集修改保存完成后再关闭该标签页。",
+                ButtonEnum.Ok, MsBox.Avalonia.Enums.Icon.Warning).ShowWindowDialogAsync(this);
+            return false;
+        }
+
+        if (tab.IsExecuting)
+            tab.CancelExecutionForClose();
+
         if (tab.HasPendingChanges)
         {
             var dataBox = MessageBoxManager.GetMessageBoxStandard(

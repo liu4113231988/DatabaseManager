@@ -511,6 +511,16 @@ public partial class QueryTabViewModel : ViewModelBase
         _executionCts.Cancel();
     }
 
+    /// <summary>关闭页签或退出应用时取消正在进行的查询，避免后台结果回写到已关闭的页签。</summary>
+    public void CancelExecutionForClose()
+    {
+        if (_executionCts is null || _executionCts.IsCancellationRequested)
+            return;
+
+        StatusMessage = "正在取消查询...";
+        _executionCts.Cancel();
+    }
+
     /// <summary>识别会写入或改变数据库结构的 SQL，以便在 UI 中请求二次确认。</summary>
     private static bool IsPotentiallyDestructiveSql(string sql)
     {

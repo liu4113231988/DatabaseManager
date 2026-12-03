@@ -506,8 +506,8 @@ public partial class MainWindowViewModel : ViewModelBase
         if (!QueryTabs.Contains(tab))
             return true;
 
-        // 检查是否有未保存的修改
-        if (tab.IsModified)
+        // 有未保存修改、正在保存或正在执行时都先经用户确认。
+        if (tab.IsModified || tab.HasPendingChanges || tab.IsSavingChanges || tab.IsExecuting)
         {
             // 通过回调请求 UI 层显示确认对话框
             if (RequestCloseTab is not null)
@@ -519,6 +519,8 @@ public partial class MainWindowViewModel : ViewModelBase
             // 如果没有设置回调，直接关闭（静默模式）
         }
 
+        // 关闭前取消仍在执行的查询，防止结果回写到已关闭页签。
+        tab.CancelExecutionForClose();
         QueryTabs.Remove(tab);
 
         // 如果关闭的是当前选中标签，自动切换
