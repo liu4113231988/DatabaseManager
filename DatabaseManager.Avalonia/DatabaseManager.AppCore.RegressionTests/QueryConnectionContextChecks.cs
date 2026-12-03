@@ -73,9 +73,14 @@ internal static class QueryConnectionContextChecks
                 "A background sibling tab starts a fresh transaction which the selected tab can commit without a tab switch.");
             await tabA.ExecuteAsync();
 
-            var gates = (System.Collections.Concurrent.ConcurrentDictionary<string, SemaphoreSlim>)typeof(DefaultQueryService)
-                .GetField("_connectionLocks", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(query)!;
-            var gate = gates[a.Name];
+            // 连接门闩会按引用计数回收，测试通过私有入口临时占用一个门闩来模拟执行中的操作。
+            var acquireGate = typeof(DefaultQueryService).GetMethod("AcquireGate",
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+            var releaseGate = typeof(DefaultQueryService).GetMethod("ReleaseGate",
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+            var gateEntry = acquireGate.Invoke(query, new object[] { a.Name })!;
+            var gate = (SemaphoreSlim)gateEntry.GetType()
+                .GetProperty("Semaphore")!.GetValue(gateEntry)!;
             await gate.WaitAsync();
             Task modeChange;
             try
@@ -142,6 +147,7 @@ internal static class QueryConnectionContextChecks
                     "Disconnecting A must not block queries on B.");
             }
             finally { gate.Release(); }
+            releaseGate.Invoke(query, new object[] { a.Name, gateEntry });
             await disconnect.WaitAsync(TimeSpan.FromSeconds(10));
             Check(!(await queued).IsSuccess
                 && (await query.ExecuteStandaloneAsync(a, "SELECT value FROM marker")).Rows.Single()[0] == a.Name,
