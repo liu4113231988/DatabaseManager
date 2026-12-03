@@ -1,5 +1,6 @@
 using System.Collections.ObjectModel;
 using CommunityToolkit.Mvvm.ComponentModel;
+using CommunityToolkit.Mvvm.Input;
 using DatabaseManager.AppCore.Common;
 using DatabaseManager.AppCore.Models;
 using DatabaseManager.AppCore.Services;
@@ -135,4 +136,8 @@ public abstract partial class ToolViewModelBase : ViewModelBase
             BusyCts.Cancel();
         }
     }
+
+    /// <summary>取消当前执行（供窗口“取消”按钮绑定）。</summary>
+    [RelayCommand]
+    private void Cancel() => CancelBusy();
 }

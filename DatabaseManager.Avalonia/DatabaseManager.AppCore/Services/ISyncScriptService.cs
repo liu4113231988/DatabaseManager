@@ -14,7 +14,7 @@ public interface ISyncScriptService
     Task<IReadOnlyList<ScriptItem>> GenerateStructuralScriptsAsync(
         SchemaCompareContext context,
         IReadOnlyList<SchemaCompareItem> roots,
-        Action<string>? onFeedback = null,
+        IProgress<string>? onFeedback = null,
         CancellationToken cancellationToken = default);
 
     /// <summary>
@@ -23,7 +23,7 @@ public interface ISyncScriptService
     Task<IReadOnlyList<ScriptItem>> GenerateStructuralRollbackScriptsAsync(
         SchemaCompareContext context,
         IReadOnlyList<SchemaCompareItem> roots,
-        Action<string>? onFeedback = null,
+        IProgress<string>? onFeedback = null,
         CancellationToken cancellationToken = default);
 
     /// <summary>
@@ -33,7 +33,7 @@ public interface ISyncScriptService
         ConnectionItem source,
         ConnectionItem target,
         IReadOnlyList<DataCompareResultItem> results,
-        Action<string>? onFeedback = null,
+        IProgress<string>? onFeedback = null,
         CancellationToken cancellationToken = default);
 
     /// <summary>
@@ -43,7 +43,7 @@ public interface ISyncScriptService
         ConnectionItem source,
         ConnectionItem target,
         IReadOnlyList<DataCompareResultItem> results,
-        Action<string>? onFeedback = null,
+        IProgress<string>? onFeedback = null,
         CancellationToken cancellationToken = default);
 
     /// <summary>
@@ -52,6 +52,6 @@ public interface ISyncScriptService
     Task<ScriptExecutionResult> ExecuteScriptsAsync(
         ConnectionItem target,
         IReadOnlyList<ScriptItem> scripts,
-        Action<string>? onFeedback = null,
+        IProgress<string>? onFeedback = null,
         CancellationToken cancellationToken = default);
 }

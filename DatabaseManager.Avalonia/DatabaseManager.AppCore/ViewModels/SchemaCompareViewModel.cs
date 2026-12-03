@@ -125,15 +125,14 @@ public partial class SchemaCompareViewModel : ToolViewModelBase
             return;
         }
 
-        IsBusy = true;
+        BeginBusy();
         StatusMessage = string.Empty;
         Logs.Clear();
         DifferenceRoots.Clear();
 
         try
         {
-            var feedbackBuffer = new List<string>();
-            void CollectFeedback(string message) => feedbackBuffer.Add(message);
+            var progress = new Progress<string>(AppendLog);
 
             AppendLog($"源：{SourceConnection.Description}");
             AppendLog($"目标：{TargetConnection.Description}");
@@ -144,14 +143,10 @@ public partial class SchemaCompareViewModel : ToolViewModelBase
                 SourceConnection,
                 TargetConnection,
                 SelectedObjectType.Value,
-                CollectFeedback);
+                progress,
+                BusyToken);
 
             _context = context;
-
-            foreach (var line in feedbackBuffer)
-            {
-                AppendLog(line);
-            }
 
             foreach (var root in context.Roots)
             {
@@ -163,6 +158,11 @@ public partial class SchemaCompareViewModel : ToolViewModelBase
                 : $"对比完成，共 {context.Roots.Count} 类对象存在差异。";
             AppendLog(StatusMessage);
         }
+        catch (OperationCanceledException)
+        {
+            StatusMessage = "对比已取消。";
+            AppendLog(StatusMessage);
+        }
         catch (Exception ex)
         {
             StatusMessage = $"对比失败：{ex.Message}";
@@ -170,7 +170,7 @@ public partial class SchemaCompareViewModel : ToolViewModelBase
         }
         finally
         {
-            IsBusy = false;
+            EndBusy();
         }
     }
 
@@ -201,20 +201,14 @@ public partial class SchemaCompareViewModel : ToolViewModelBase
             return;
         }
 
-        IsBusy = true;
+        BeginBusy();
         try
         {
-            var feedbackBuffer = new List<string>();
-            void CollectFeedback(string message) => feedbackBuffer.Add(message);
+            var progress = new Progress<string>(AppendLog);
 
             var scripts = isRollback
-                ? await _syncScriptService.GenerateStructuralRollbackScriptsAsync(_context, _context.Roots, CollectFeedback)
-                : await _syncScriptService.GenerateStructuralScriptsAsync(_context, _context.Roots, CollectFeedback);
-
-            foreach (var line in feedbackBuffer)
-            {
-                AppendLog(line);
-            }
+                ? await _syncScriptService.GenerateStructuralRollbackScriptsAsync(_context, _context.Roots, progress, BusyToken)
+                : await _syncScriptService.GenerateStructuralScriptsAsync(_context, _context.Roots, progress, BusyToken);
 
             if (scripts.Count == 0)
             {
@@ -244,6 +238,7 @@ public partial class SchemaCompareViewModel : ToolViewModelBase
         catch (OperationCanceledException)
         {
             StatusMessage = "脚本生成已取消。";
+            AppendLog(StatusMessage);
         }
         catch (Exception ex)
         {
@@ -252,7 +247,7 @@ public partial class SchemaCompareViewModel : ToolViewModelBase
         }
         finally
         {
-            IsBusy = false;
+            EndBusy();
         }
     }
 

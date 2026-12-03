@@ -12,7 +12,7 @@ public class DefaultOptimizeService : IOptimizeService
 {
     public Task<IReadOnlyList<OptimizeResultItem>> OptimizeAsync(
         ConnectionItem connection,
-        Action<string>? onFeedback = null,
+        IProgress<string>? onFeedback = null,
         CancellationToken cancellationToken = default)
     {
         return Task.Run(async () =>
@@ -23,7 +23,7 @@ public class DefaultOptimizeService : IOptimizeService
                 throw new InvalidOperationException("连接或数据库无效。");
             }
 
-            onFeedback?.Invoke("正在初始化优化器...");
+            onFeedback?.Report("正在初始化优化器...");
 
             var dbInterpreter = DbInterpreterHelper.GetDbInterpreter(
                 dbType,
@@ -36,7 +36,7 @@ public class DefaultOptimizeService : IOptimizeService
 
             var optimizer = new Optimizer(dbInterpreter);
 
-            onFeedback?.Invoke("开始执行数据库优化（注意：优化语句按数据库方言自动提交，无法跨对象回滚）...");
+            onFeedback?.Report("开始执行数据库优化（注意：优化语句按数据库方言自动提交，无法跨对象回滚）...");
 
             var result = await optimizer.Optimize();
 
@@ -53,12 +53,12 @@ public class DefaultOptimizeService : IOptimizeService
                     ? $" ({detail.DataLengthBeforeOptimization:0.##}MB → {detail.DataLengthAfterOptimization:0.##}MB)"
                     : string.Empty;
                 var msg = string.IsNullOrWhiteSpace(detail.Message) ? null : $"：{detail.Message}";
-                onFeedback?.Invoke($"{prefix} {detail.ObjectType} {detail.ObjectName}{sizeInfo}{msg}");
+                onFeedback?.Report($"{prefix} {detail.ObjectType} {detail.ObjectName}{sizeInfo}{msg}");
             }
 
             if (!result.IsOK && !string.IsNullOrWhiteSpace(result.Message))
             {
-                onFeedback?.Invoke($"错误汇总：{result.Message}");
+                onFeedback?.Report($"错误汇总：{result.Message}");
             }
 
             var okCount = items.Count(i => i.IsOK);
@@ -68,7 +68,7 @@ public class DefaultOptimizeService : IOptimizeService
                 // 整体失败且无明细：抛出友好异常供上层展示为“优化失败”
                 throw new InvalidOperationException(result.Message ?? "优化失败：未返回任何优化明细。");
             }
-            onFeedback?.Invoke($"优化完成，共处理 {items.Count} 个对象（成功 {okCount}，失败 {failCount}）。");
+            onFeedback?.Report($"优化完成，共处理 {items.Count} 个对象（成功 {okCount}，失败 {failCount}）。");
             return (IReadOnlyList<OptimizeResultItem>)items;
         }, cancellationToken);
     }

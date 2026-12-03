@@ -84,15 +84,14 @@ public partial class DiagnoseViewModel : ToolViewModelBase
             return;
         }
 
-        IsBusy = true;
+        BeginBusy();
         StatusMessage = string.Empty;
         ClearResults();
 
-        var feedbackBuffer = new List<string>();
-        void CollectFeedback(string message) => feedbackBuffer.Add(message);
-
         try
         {
+            var progress = new Progress<string>(AppendLog);
+
             AppendLog($"连接：{SelectedConnection.Description}");
             AppendLog($"诊断类型：{diagnoseType.DisplayName}");
             AppendLog("开始诊断...");
@@ -103,12 +102,7 @@ public partial class DiagnoseViewModel : ToolViewModelBase
             {
                 var tableType = ParseTableDiagnoseType(diagnoseType.Value);
                 var results = await _diagnoseService.DiagnoseTableAsync(
-                    SelectedConnection, tableType, null, CollectFeedback);
-
-                foreach (var line in feedbackBuffer)
-                {
-                    AppendLog(line);
-                }
+                    SelectedConnection, tableType, null, progress, BusyToken);
 
                 foreach (var result in results)
                 {
@@ -121,12 +115,7 @@ public partial class DiagnoseViewModel : ToolViewModelBase
             {
                 var scriptType = ParseScriptDiagnoseType(diagnoseType.Value);
                 var results = await _diagnoseService.DiagnoseScriptAsync(
-                    SelectedConnection, scriptType, null, CollectFeedback);
-
-                foreach (var line in feedbackBuffer)
-                {
-                    AppendLog(line);
-                }
+                    SelectedConnection, scriptType, null, progress, BusyToken);
 
                 foreach (var result in results)
                 {
@@ -138,6 +127,11 @@ public partial class DiagnoseViewModel : ToolViewModelBase
 
             AppendLog(StatusMessage);
         }
+        catch (OperationCanceledException)
+        {
+            StatusMessage = "诊断已取消。";
+            AppendLog(StatusMessage);
+        }
         catch (Exception ex)
         {
             StatusMessage = $"诊断失败：{ex.Message}";
@@ -145,7 +139,7 @@ public partial class DiagnoseViewModel : ToolViewModelBase
         }
         finally
         {
-            IsBusy = false;
+            EndBusy();
         }
     }
 

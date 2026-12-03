@@ -56,25 +56,19 @@ public partial class IndexFragmentationViewModel : ToolViewModelBase
             return;
         }
 
-        IsBusy = true;
+        BeginBusy();
         StatusMessage = string.Empty;
         Results.Clear();
 
-        var feedbackBuffer = new List<string>();
-        void CollectFeedback(string message) => feedbackBuffer.Add(message);
-
         try
         {
+            var progress = new Progress<string>(AppendLog);
+
             AppendLog($"连接：{SelectedConnection.Description}");
             AppendLog("开始分析索引碎片...");
 
             var results = await _indexFragmentationService.GetIndexFragmentationsAsync(
-                SelectedConnection, CollectFeedback);
-
-            foreach (var line in feedbackBuffer)
-            {
-                AppendLog(line);
-            }
+                SelectedConnection, progress, BusyToken);
 
             foreach (var result in results)
             {
@@ -84,6 +78,11 @@ public partial class IndexFragmentationViewModel : ToolViewModelBase
             StatusMessage = $"分析完成，共 {results.Count} 个碎片索引。";
             AppendLog(StatusMessage);
         }
+        catch (OperationCanceledException)
+        {
+            StatusMessage = "分析已取消。";
+            AppendLog(StatusMessage);
+        }
         catch (Exception ex)
         {
             StatusMessage = $"分析失败：{ex.Message}";
@@ -91,7 +90,7 @@ public partial class IndexFragmentationViewModel : ToolViewModelBase
         }
         finally
         {
-            IsBusy = false;
+            EndBusy();
         }
     }
 
@@ -111,7 +110,7 @@ public partial class IndexFragmentationViewModel : ToolViewModelBase
             return;
         }
 
-        IsBusy = true;
+        BeginBusy();
         StatusMessage = string.Empty;
 
         try
@@ -119,7 +118,7 @@ public partial class IndexFragmentationViewModel : ToolViewModelBase
             AppendLog($"开始批量重建 {selected.Count} 个索引...");
 
             var rebuildResults = await _indexFragmentationService.RebuildIndexesAsync(
-                SelectedConnection, selected);
+                SelectedConnection, selected, BusyToken);
 
             int okCount = 0, failCount = 0;
             foreach (var r in rebuildResults)
@@ -145,7 +144,7 @@ public partial class IndexFragmentationViewModel : ToolViewModelBase
         }
         finally
         {
-            IsBusy = false;
+            EndBusy();
         }
     }
 

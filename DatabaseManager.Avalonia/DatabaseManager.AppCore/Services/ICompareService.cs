@@ -23,7 +23,7 @@ public interface ICompareService
         ConnectionItem source,
         ConnectionItem target,
         DatabaseObjectType databaseObjectType,
-        Action<string>? onFeedback = null,
+        IProgress<string>? onFeedback = null,
         CancellationToken cancellationToken = default);
 
     /// <summary>
@@ -50,7 +50,7 @@ public interface ICompareService
         ConnectionItem target,
         IReadOnlyList<string> tableNames,
         DataCompareDisplayMode displayMode = DataCompareDisplayMode.None,
-        Action<string>? onFeedback = null,
+        IProgress<string>? onFeedback = null,
         CancellationToken cancellationToken = default);
 
     /// <summary>
@@ -86,7 +86,7 @@ public interface ICompareService
         ConnectionItem source,
         ConnectionItem target,
         IReadOnlyList<DataCompareResultDetail> details,
-        Action<string>? onFeedback = null,
+        IProgress<string>? onFeedback = null,
         CancellationToken cancellationToken = default);
 }
 

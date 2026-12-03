@@ -56,6 +56,7 @@
             <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right">
                 <atom:Button Content="执行对比" ButtonType="Primary" Command="{Binding ExecuteCommand}"
                              IsEnabled="{Binding !IsBusy}" />
+                <atom:Button Content="取消" Command="{Binding CancelCommand}" IsEnabled="{Binding IsBusy}" />
                 <atom:Button Content="生成同步脚本..." Command="{Binding GenerateScriptsCommand}"
                              IsEnabled="{Binding !IsBusy}"
                              ToolTip.Tip="按勾选的表生成可审阅的同步脚本并预览，可在预览窗口执行" />

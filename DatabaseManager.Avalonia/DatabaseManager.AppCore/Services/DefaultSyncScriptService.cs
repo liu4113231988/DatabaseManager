@@ -18,11 +18,19 @@ public class DefaultSyncScriptService : ISyncScriptService
 {
     private const int DataPageSize = 100;
 
-    public async Task<IReadOnlyList<ScriptItem>> GenerateStructuralScriptsAsync(
+    public Task<IReadOnlyList<ScriptItem>> GenerateStructuralScriptsAsync(
         SchemaCompareContext context,
         IReadOnlyList<SchemaCompareItem> roots,
-        Action<string>? onFeedback = null,
+        IProgress<string>? onFeedback = null,
         CancellationToken cancellationToken = default)
+        // 解释器与脚本生成含同步阻塞调用，放到线程池避免占用 UI 线程。
+        => Task.Run(() => GenerateStructuralScriptsCoreAsync(context, roots, onFeedback, cancellationToken), cancellationToken);
+
+    private async Task<IReadOnlyList<ScriptItem>> GenerateStructuralScriptsCoreAsync(
+        SchemaCompareContext context,
+        IReadOnlyList<SchemaCompareItem> roots,
+        IProgress<string>? onFeedback,
+        CancellationToken cancellationToken)
     {
         var selected = CollectSelectedDifferences(roots);
         var items = new List<ScriptItem>();
@@ -44,7 +52,7 @@ public class DefaultSyncScriptService : ISyncScriptService
             var diff = item.Difference;
             var objectName = diff.TargetName ?? diff.SourceName ?? diff.Type;
 
-            onFeedback?.Invoke($"正在生成 [{item.DifferenceTypeText}] {objectName} 的变更脚本...");
+            onFeedback?.Report($"正在生成 [{item.DifferenceTypeText}] {objectName} 的变更脚本...");
 
             List<Script> scripts = diff.DatabaseObjectType switch
             {
@@ -68,11 +76,18 @@ public class DefaultSyncScriptService : ISyncScriptService
         return items;
     }
 
-    public async Task<IReadOnlyList<ScriptItem>> GenerateStructuralRollbackScriptsAsync(
+    public Task<IReadOnlyList<ScriptItem>> GenerateStructuralRollbackScriptsAsync(
         SchemaCompareContext context,
         IReadOnlyList<SchemaCompareItem> roots,
-        Action<string>? onFeedback = null,
+        IProgress<string>? onFeedback = null,
         CancellationToken cancellationToken = default)
+        => Task.Run(() => GenerateStructuralRollbackScriptsCoreAsync(context, roots, onFeedback, cancellationToken), cancellationToken);
+
+    private async Task<IReadOnlyList<ScriptItem>> GenerateStructuralRollbackScriptsCoreAsync(
+        SchemaCompareContext context,
+        IReadOnlyList<SchemaCompareItem> roots,
+        IProgress<string>? onFeedback,
+        CancellationToken cancellationToken)
     {
         var selected = CollectSelectedDifferences(roots);
         var items = new List<ScriptItem>();
@@ -94,7 +109,7 @@ public class DefaultSyncScriptService : ISyncScriptService
             var reversed = ReverseDifference(item.Difference);
             var objectName = reversed.TargetName ?? reversed.SourceName ?? reversed.Type;
 
-            onFeedback?.Invoke($"正在生成 [{reversed.DifferenceType}] {objectName} 的回滚脚本...");
+            onFeedback?.Report($"正在生成 [{reversed.DifferenceType}] {objectName} 的回滚脚本...");
 
             List<Script> scripts = reversed.DatabaseObjectType switch
             {
@@ -118,12 +133,20 @@ public class DefaultSyncScriptService : ISyncScriptService
         return items;
     }
 
-    public async Task<IReadOnlyList<ScriptItem>> GenerateDataSyncScriptsAsync(
+    public Task<IReadOnlyList<ScriptItem>> GenerateDataSyncScriptsAsync(
         ConnectionItem source,
         ConnectionItem target,
         IReadOnlyList<DataCompareResultItem> results,
-        Action<string>? onFeedback = null,
+        IProgress<string>? onFeedback = null,
         CancellationToken cancellationToken = default)
+        => Task.Run(() => GenerateDataSyncScriptsCoreAsync(source, target, results, onFeedback, cancellationToken), cancellationToken);
+
+    private async Task<IReadOnlyList<ScriptItem>> GenerateDataSyncScriptsCoreAsync(
+        ConnectionItem source,
+        ConnectionItem target,
+        IReadOnlyList<DataCompareResultItem> results,
+        IProgress<string>? onFeedback,
+        CancellationToken cancellationToken)
     {
         var items = new List<ScriptItem>();
 
@@ -136,7 +159,7 @@ public class DefaultSyncScriptService : ISyncScriptService
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            onFeedback?.Invoke($"正在生成表 {result.TableName} 的同步脚本...");
+            onFeedback?.Report($"正在生成表 {result.TableName} 的同步脚本...");
             var text = await dataCompare.GenerateScripts(new List<DataCompareResultDetail> { result.Detail }, cancellationToken);
 
             if (!string.IsNullOrWhiteSpace(text))
@@ -152,12 +175,20 @@ public class DefaultSyncScriptService : ISyncScriptService
         return items;
     }
 
-    public async Task<IReadOnlyList<ScriptItem>> GenerateDataRollbackScriptsAsync(
+    public Task<IReadOnlyList<ScriptItem>> GenerateDataRollbackScriptsAsync(
         ConnectionItem source,
         ConnectionItem target,
         IReadOnlyList<DataCompareResultItem> results,
-        Action<string>? onFeedback = null,
+        IProgress<string>? onFeedback = null,
         CancellationToken cancellationToken = default)
+        => Task.Run(() => GenerateDataRollbackScriptsCoreAsync(source, target, results, onFeedback, cancellationToken), cancellationToken);
+
+    private async Task<IReadOnlyList<ScriptItem>> GenerateDataRollbackScriptsCoreAsync(
+        ConnectionItem source,
+        ConnectionItem target,
+        IReadOnlyList<DataCompareResultItem> results,
+        IProgress<string>? onFeedback,
+        CancellationToken cancellationToken)
     {
         var items = new List<ScriptItem>();
 
@@ -170,7 +201,7 @@ public class DefaultSyncScriptService : ISyncScriptService
 
             var detail = result.Detail;
             var tableName = detail.TargetTable.Name;
-            onFeedback?.Invoke($"正在生成表 {tableName} 的回滚脚本...");
+            onFeedback?.Report($"正在生成表 {tableName} 的回滚脚本...");
 
             var sb = new StringBuilder();
 
@@ -180,7 +211,7 @@ public class DefaultSyncScriptService : ISyncScriptService
                 await AppendInsertRestoreScriptsAsync(sb, targetInterpreter, targetScriptGenerator,
                     detail.TargetTable, detail.TargetTableColumns, detail.OnlyInTargetKeyRows,
                     detail.KeyColumns, cancellationToken,
-                    msg => onFeedback?.Invoke($"[{tableName}] {msg}"));
+                    msg => onFeedback?.Report($"[{tableName}] {msg}"));
             }
 
             // 回滚 UPDATE：同步把目标行改成源值，回滚时以目标库当前值恢复。
@@ -189,7 +220,7 @@ public class DefaultSyncScriptService : ISyncScriptService
                 await AppendUpdateRestoreScriptsAsync(sb, targetInterpreter, targetScriptGenerator,
                     detail.TargetTable, detail.TargetTableColumns, detail.SameTableColumns,
                     detail.KeyColumns, detail.DifferentKeyRows, cancellationToken,
-                    msg => onFeedback?.Invoke($"[{tableName}] {msg}"));
+                    msg => onFeedback?.Report($"[{tableName}] {msg}"));
             }
 
             // 回滚 DELETE：同步会插入"仅源库有"的行，回滚时按主键删除目标库中的这些行。
@@ -216,7 +247,7 @@ public class DefaultSyncScriptService : ISyncScriptService
     public async Task<ScriptExecutionResult> ExecuteScriptsAsync(
         ConnectionItem target,
         IReadOnlyList<ScriptItem> scripts,
-        Action<string>? onFeedback = null,
+        IProgress<string>? onFeedback = null,
         CancellationToken cancellationToken = default)
     {
         var result = new ScriptExecutionResult();
@@ -242,7 +273,7 @@ public class DefaultSyncScriptService : ISyncScriptService
         {
             result.ExecutedCount = completed.Count;
             result.Message = $"{error}\n已确认完成：{Titles(completed)}\n失败：{Titles(failed)}\n未执行：{Titles(remaining)}";
-            onFeedback?.Invoke(result.Message);
+            onFeedback?.Report(result.Message);
             return result;
         }
 
@@ -250,7 +281,7 @@ public class DefaultSyncScriptService : ISyncScriptService
         if (structuralScripts.Count > 0)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            onFeedback?.Invoke($"开始在目标库执行 {structuralScripts.Count} 项结构脚本...");
+            onFeedback?.Report($"开始在目标库执行 {structuralScripts.Count} 项结构脚本...");
             try
             {
                 var runner = new ScriptRunner();
@@ -263,7 +294,7 @@ public class DefaultSyncScriptService : ISyncScriptService
                 return Failed($"结构脚本批次失败，请检查目标库中已生效的变更。{ex.Message}", structuralScripts, dataScripts);
             }
             completed.AddRange(structuralScripts);
-            onFeedback?.Invoke("结构脚本执行完成。");
+            onFeedback?.Report("结构脚本执行完成。");
         }
 
         // 数据脚本：按条目（表）逐个执行，每条内部按语句切分并包裹事务。
@@ -271,7 +302,7 @@ public class DefaultSyncScriptService : ISyncScriptService
         {
             cancellationToken.ThrowIfCancellationRequested();
             var dataScript = dataScripts[index];
-            onFeedback?.Invoke($"开始执行数据脚本 [{dataScript.Title}]...");
+            onFeedback?.Report($"开始执行数据脚本 [{dataScript.Title}]...");
             var runner = new ScriptRunner();
             runner.Subscribe(new FeedbackObserver(onFeedback));
             var execution = await runner.Run(ParseDatabaseType(target.DatabaseType), ToConnectionInfo(target), dataScript.SqlText, cancellationToken);
@@ -282,13 +313,13 @@ public class DefaultSyncScriptService : ISyncScriptService
             }
 
             completed.Add(dataScript);
-            onFeedback?.Invoke($"数据脚本 [{dataScript.Title}] 执行完成。");
+            onFeedback?.Report($"数据脚本 [{dataScript.Title}] 执行完成。");
         }
 
         result.IsSuccess = true;
         result.ExecutedCount = completed.Count;
         result.Message = $"已执行 {completed.Count} 项脚本。";
-        onFeedback?.Invoke(result.Message);
+        onFeedback?.Report(result.Message);
 
         return result;
     }
@@ -512,9 +543,9 @@ public class DefaultSyncScriptService : ISyncScriptService
     /// <summary>反馈观察者：将核心库 <see cref="FeedbackInfo"/> 转发到回调日志。</summary>
     private sealed class FeedbackObserver : IObserver<FeedbackInfo>
     {
-        private readonly Action<string>? _onFeedback;
+        private readonly IProgress<string>? _onFeedback;
 
-        public FeedbackObserver(Action<string>? onFeedback)
+        public FeedbackObserver(IProgress<string>? onFeedback)
         {
             _onFeedback = onFeedback;
         }
@@ -522,13 +553,13 @@ public class DefaultSyncScriptService : ISyncScriptService
         public void OnCompleted() { }
 
         public void OnError(Exception error)
-            => _onFeedback?.Invoke($"错误：{error.Message}");
+            => _onFeedback?.Report($"错误：{error.Message}");
 
         public void OnNext(FeedbackInfo value)
         {
             if (!string.IsNullOrWhiteSpace(value.Message))
             {
-                _onFeedback?.Invoke(value.Message);
+                _onFeedback?.Report(value.Message);
             }
         }
     }

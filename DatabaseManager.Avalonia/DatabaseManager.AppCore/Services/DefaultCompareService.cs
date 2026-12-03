@@ -13,20 +13,29 @@ namespace DatabaseManager.AppCore.Services;
 /// </summary>
 public class DefaultCompareService : ICompareService
 {
-    public async Task<SchemaCompareContext> CompareSchemaAsync(
+    public Task<SchemaCompareContext> CompareSchemaAsync(
         ConnectionItem source,
         ConnectionItem target,
         DatabaseObjectType databaseObjectType,
-        Action<string>? onFeedback = null,
+        IProgress<string>? onFeedback = null,
         CancellationToken cancellationToken = default)
+        // 解释器读取 Schema 含大量同步阻塞调用，整体放到线程池避免卡住 UI 线程。
+        => Task.Run(() => CompareSchemaCoreAsync(source, target, databaseObjectType, onFeedback, cancellationToken), cancellationToken);
+
+    private async Task<SchemaCompareContext> CompareSchemaCoreAsync(
+        ConnectionItem source,
+        ConnectionItem target,
+        DatabaseObjectType databaseObjectType,
+        IProgress<string>? onFeedback,
+        CancellationToken cancellationToken)
     {
         var emptyContext = new SchemaCompareContext { Source = source, Target = target, ErrorMessage = "结构对比失败，请检查连接、权限和日志。" };
 
-        onFeedback?.Invoke("正在校验源/目标连接...");
+        onFeedback?.Report("正在校验源/目标连接...");
 
         if (string.IsNullOrEmpty(source.Database) || string.IsNullOrEmpty(target.Database))
         {
-            onFeedback?.Invoke("错误：源/目标数据库不能为空。");
+            onFeedback?.Report("错误：源/目标数据库不能为空。");
             return emptyContext;
         }
 
@@ -35,19 +44,19 @@ public class DefaultCompareService : ICompareService
 
         if (sourceDbType == DatabaseType.Unknown || targetDbType == DatabaseType.Unknown)
         {
-            onFeedback?.Invoke("错误：源/目标数据库类型无效。");
+            onFeedback?.Report("错误：源/目标数据库类型无效。");
             return emptyContext;
         }
 
         if (sourceDbType != targetDbType)
         {
-            onFeedback?.Invoke($"错误：结构对比要求源与目标数据库类型相同（当前：源={source.DatabaseType}，目标={target.DatabaseType}）。");
+            onFeedback?.Report($"错误：结构对比要求源与目标数据库类型相同（当前：源={source.DatabaseType}，目标={target.DatabaseType}）。");
             return emptyContext;
         }
 
         if (IsSameDatabase(source, target))
         {
-            onFeedback?.Invoke("错误：源数据库与目标数据库不能相同。");
+            onFeedback?.Report("错误：源数据库与目标数据库不能相同。");
             return emptyContext;
         }
 
@@ -56,15 +65,15 @@ public class DefaultCompareService : ICompareService
             var sourceInterpreter = CreateInterpreter(source, sourceDbType, databaseObjectType);
             var targetInterpreter = CreateInterpreter(target, targetDbType, databaseObjectType);
 
-            onFeedback?.Invoke("正在读取源库对象信息...");
+            onFeedback?.Report("正在读取源库对象信息...");
             var sourceFilter = new SchemaInfoFilter { DatabaseObjectType = databaseObjectType };
             var sourceSchemaInfo = await sourceInterpreter.GetSchemaInfoAsync(sourceFilter);
 
-            onFeedback?.Invoke("正在读取目标库对象信息...");
+            onFeedback?.Report("正在读取目标库对象信息...");
             var targetFilter = new SchemaInfoFilter { DatabaseObjectType = databaseObjectType };
             var targetSchemaInfo = await targetInterpreter.GetSchemaInfoAsync(targetFilter);
 
-            onFeedback?.Invoke("开始对比结构差异...");
+            onFeedback?.Report("开始对比结构差异...");
 
             var schemaCompare = new SchemaCompare(
                 targetInterpreter.DatabaseType,
@@ -75,10 +84,10 @@ public class DefaultCompareService : ICompareService
 
             var differences = await schemaCompare.Compare();
 
-            onFeedback?.Invoke("对比完成，正在整理结果...");
+            onFeedback?.Report("对比完成，正在整理结果...");
 
             var roots = BuildTree(differences);
-            onFeedback?.Invoke($"对比完成，共发现 {CountDifferences(roots)} 处差异。");
+            onFeedback?.Report($"对比完成，共发现 {CountDifferences(roots)} 处差异。");
 
             return new SchemaCompareContext
             {
@@ -90,9 +99,13 @@ public class DefaultCompareService : ICompareService
                 Roots = roots,
             };
         }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
         catch (Exception ex)
         {
-            onFeedback?.Invoke($"对比过程出现异常：{ex.Message}");
+            onFeedback?.Report($"对比过程出现异常：{ex.Message}");
             return emptyContext;
         }
     }
@@ -258,9 +271,14 @@ public class DefaultCompareService : ICompareService
 
     // ---------- 数据对比（Data Compare） ----------
 
-    public async Task<IReadOnlyList<TableItem>> GetTablesAsync(
+    public Task<IReadOnlyList<TableItem>> GetTablesAsync(
         ConnectionItem connection,
         CancellationToken cancellationToken = default)
+        => Task.Run(() => GetTablesCoreAsync(connection, cancellationToken), cancellationToken);
+
+    private async Task<IReadOnlyList<TableItem>> GetTablesCoreAsync(
+        ConnectionItem connection,
+        CancellationToken cancellationToken)
     {
         var dbType = ParseDatabaseType(connection.DatabaseType);
         if (dbType == DatabaseType.Unknown || string.IsNullOrEmpty(connection.Database))
@@ -282,19 +300,28 @@ public class DefaultCompareService : ICompareService
             .ToList();
     }
 
-    public async Task<IReadOnlyList<DataCompareResultItem>> CompareDataAsync(
+    public Task<IReadOnlyList<DataCompareResultItem>> CompareDataAsync(
         ConnectionItem source,
         ConnectionItem target,
         IReadOnlyList<string> tableNames,
         DataCompareDisplayMode displayMode = DataCompareDisplayMode.None,
-        Action<string>? onFeedback = null,
+        IProgress<string>? onFeedback = null,
         CancellationToken cancellationToken = default)
+        => Task.Run(() => CompareDataCoreAsync(source, target, tableNames, displayMode, onFeedback, cancellationToken), cancellationToken);
+
+    private async Task<IReadOnlyList<DataCompareResultItem>> CompareDataCoreAsync(
+        ConnectionItem source,
+        ConnectionItem target,
+        IReadOnlyList<string> tableNames,
+        DataCompareDisplayMode displayMode,
+        IProgress<string>? onFeedback,
+        CancellationToken cancellationToken)
     {
-        onFeedback?.Invoke("正在校验源/目标连接...");
+        onFeedback?.Report("正在校验源/目标连接...");
 
         if (string.IsNullOrEmpty(source.Database) || string.IsNullOrEmpty(target.Database))
         {
-            onFeedback?.Invoke("错误：源/目标数据库不能为空。");
+            onFeedback?.Report("错误：源/目标数据库不能为空。");
             return Array.Empty<DataCompareResultItem>();
         }
 
@@ -303,25 +330,25 @@ public class DefaultCompareService : ICompareService
 
         if (sourceDbType == DatabaseType.Unknown || targetDbType == DatabaseType.Unknown)
         {
-            onFeedback?.Invoke("错误：源/目标数据库类型无效。");
+            onFeedback?.Report("错误：源/目标数据库类型无效。");
             return Array.Empty<DataCompareResultItem>();
         }
 
         if (sourceDbType != targetDbType)
         {
-            onFeedback?.Invoke($"错误：数据对比要求源与目标数据库类型相同（当前：源={source.DatabaseType}，目标={target.DatabaseType}）。");
+            onFeedback?.Report($"错误：数据对比要求源与目标数据库类型相同（当前：源={source.DatabaseType}，目标={target.DatabaseType}）。");
             return Array.Empty<DataCompareResultItem>();
         }
 
         if (IsSameDatabase(source, target))
         {
-            onFeedback?.Invoke("错误：源数据库与目标数据库不能相同。");
+            onFeedback?.Report("错误：源数据库与目标数据库不能相同。");
             return Array.Empty<DataCompareResultItem>();
         }
 
         if (tableNames is null || tableNames.Count == 0)
         {
-            onFeedback?.Invoke("错误：请至少选择一张表进行对比。");
+            onFeedback?.Report("错误：请至少选择一张表进行对比。");
             return Array.Empty<DataCompareResultItem>();
         }
 
@@ -353,13 +380,13 @@ public class DefaultCompareService : ICompareService
                 else
                 {
                     var display = string.IsNullOrEmpty(table.Schema) ? table.Name : $"{table.Schema}.{table.Name}";
-                    onFeedback?.Invoke($"警告：表 {display} 无主键，已跳过（无主键对比会触发全表扫描，性能风险高）。");
+                    onFeedback?.Report($"警告：表 {display} 无主键，已跳过（无主键对比会触发全表扫描，性能风险高）。");
                 }
             }
 
             if (tablesWithPk.Count == 0)
             {
-                onFeedback?.Invoke("错误：所选表均无主键，无法执行安全的数据对比。");
+                onFeedback?.Report("错误：所选表均无主键，无法执行安全的数据对比。");
                 return Array.Empty<DataCompareResultItem>();
             }
 
@@ -373,7 +400,7 @@ public class DefaultCompareService : ICompareService
                     string.Equals(t.Name, pk.TableName, StringComparison.OrdinalIgnoreCase)
                     && (string.IsNullOrEmpty(t.Schema) || string.Equals(t.Schema, pk.Schema, StringComparison.OrdinalIgnoreCase)))));
 
-            onFeedback?.Invoke($"开始对比 {tablesWithPk.Count} 张有主键表的数据差异...");
+            onFeedback?.Report($"开始对比 {tablesWithPk.Count} 张有主键表的数据差异...");
 
             var dataCompare = new DataCompare(sourceInterpreter, targetInterpreter, schemaInfo, new DataCompareOption
             {
@@ -386,16 +413,20 @@ public class DefaultCompareService : ICompareService
 
             var result = await dataCompare.Compare(cancellationToken);
 
-            onFeedback?.Invoke("对比完成。");
+            onFeedback?.Report("对比完成。");
 
             return result.Details
                 .OrderBy(d => d.Order)
                 .Select(d => new DataCompareResultItem(d))
                 .ToList();
         }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
         catch (Exception ex)
         {
-            onFeedback?.Invoke($"数据对比出现异常：{ex.Message}");
+            onFeedback?.Report($"数据对比出现异常：{ex.Message}");
             return Array.Empty<DataCompareResultItem>();
         }
     }
@@ -456,12 +487,20 @@ public class DefaultCompareService : ICompareService
         return (dataTable, new Dictionary<int, List<DataCompareValueInfo>>());
     }
 
-    public async Task<string> GenerateSyncScriptsAsync(
+    public Task<string> GenerateSyncScriptsAsync(
         ConnectionItem source,
         ConnectionItem target,
         IReadOnlyList<DataCompareResultDetail> details,
-        Action<string>? onFeedback = null,
+        IProgress<string>? onFeedback = null,
         CancellationToken cancellationToken = default)
+        => Task.Run(() => GenerateSyncScriptsCoreAsync(source, target, details, onFeedback, cancellationToken), cancellationToken);
+
+    private async Task<string> GenerateSyncScriptsCoreAsync(
+        ConnectionItem source,
+        ConnectionItem target,
+        IReadOnlyList<DataCompareResultDetail> details,
+        IProgress<string>? onFeedback,
+        CancellationToken cancellationToken)
     {
         if (details is null || details.Count == 0)
         {
@@ -476,9 +515,9 @@ public class DefaultCompareService : ICompareService
         var dataCompare = new DataCompare(sourceInterpreter, targetInterpreter, new SchemaInfo());
         dataCompare.Subscribe(new FeedbackObserver(onFeedback));
 
-        onFeedback?.Invoke("开始生成数据同步脚本...");
+        onFeedback?.Report("开始生成数据同步脚本...");
         var scripts = await dataCompare.GenerateScripts(details.ToList(), cancellationToken);
-        onFeedback?.Invoke("脚本生成完成。");
+        onFeedback?.Report("脚本生成完成。");
 
         return scripts;
     }
@@ -507,9 +546,9 @@ public class DefaultCompareService : ICompareService
     /// </summary>
     private sealed class FeedbackObserver : IObserver<FeedbackInfo>
     {
-        private readonly Action<string>? _onFeedback;
+        private readonly IProgress<string>? _onFeedback;
 
-        public FeedbackObserver(Action<string>? onFeedback)
+        public FeedbackObserver(IProgress<string>? onFeedback)
         {
             _onFeedback = onFeedback;
         }
@@ -517,13 +556,13 @@ public class DefaultCompareService : ICompareService
         public void OnCompleted() { }
 
         public void OnError(Exception error)
-            => _onFeedback?.Invoke($"错误：{error.Message}");
+            => _onFeedback?.Report($"错误：{error.Message}");
 
         public void OnNext(FeedbackInfo value)
         {
             if (!string.IsNullOrWhiteSpace(value.Message))
             {
-                _onFeedback?.Invoke(value.Message);
+                _onFeedback?.Report(value.Message);
             }
         }
     }

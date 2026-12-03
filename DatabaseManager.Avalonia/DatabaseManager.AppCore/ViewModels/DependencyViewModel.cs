@@ -92,7 +92,7 @@ public partial class DependencyViewModel : ToolViewModelBase
             return;
         }
 
-        IsBusy = true;
+        BeginBusy();
         StatusMessage = string.Empty;
         Nodes.Clear();
 
@@ -106,7 +106,7 @@ public partial class DependencyViewModel : ToolViewModelBase
             var nodes = await _dependencyService.FetchAsync(
                 SelectedConnection, SelectedObjectType,
                 string.IsNullOrWhiteSpace(Schema) ? null : Schema,
-                ObjectName.Trim(), SelectedDirection.DependOnThis);
+                ObjectName.Trim(), SelectedDirection.DependOnThis, BusyToken);
 
             foreach (var node in nodes)
             {
@@ -116,6 +116,11 @@ public partial class DependencyViewModel : ToolViewModelBase
             StatusMessage = $"分析完成，共 {nodes.Count} 个依赖对象。";
             AppendLog(StatusMessage);
         }
+        catch (OperationCanceledException)
+        {
+            StatusMessage = "分析已取消。";
+            AppendLog(StatusMessage);
+        }
         catch (Exception ex)
         {
             StatusMessage = $"分析失败：{ex.Message}";
@@ -123,7 +128,7 @@ public partial class DependencyViewModel : ToolViewModelBase
         }
         finally
         {
-            IsBusy = false;
+            EndBusy();
         }
     }
 

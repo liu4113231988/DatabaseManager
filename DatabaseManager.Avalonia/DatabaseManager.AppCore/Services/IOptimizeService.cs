@@ -16,6 +16,6 @@ public interface IOptimizeService
     /// <param name="cancellationToken">取消令牌。</param>
     Task<IReadOnlyList<OptimizeResultItem>> OptimizeAsync(
         ConnectionItem connection,
-        Action<string>? onFeedback = null,
+        IProgress<string>? onFeedback = null,
         CancellationToken cancellationToken = default);
 }

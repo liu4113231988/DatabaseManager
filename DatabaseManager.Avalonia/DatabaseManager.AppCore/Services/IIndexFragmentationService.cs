@@ -21,7 +21,7 @@ public interface IIndexFragmentationService
     /// <summary>获取各索引碎片率。</summary>
     Task<IReadOnlyList<IndexFragmentationItem>> GetIndexFragmentationsAsync(
         ConnectionItem connection,
-        Action<string>? onFeedback = null,
+        IProgress<string>? onFeedback = null,
         CancellationToken cancellationToken = default);
 
     /// <summary>批量重建勾选的索引（按顺序逐条执行，返回每条索引的执行结果）。</summary>

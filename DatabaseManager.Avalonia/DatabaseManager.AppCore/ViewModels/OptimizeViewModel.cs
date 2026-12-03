@@ -51,25 +51,19 @@ public partial class OptimizeViewModel : ToolViewModelBase
             return;
         }
 
-        IsBusy = true;
+        BeginBusy();
         StatusMessage = string.Empty;
         Results.Clear();
         Logs.Clear();
 
-        var feedbackBuffer = new List<string>();
-        void CollectFeedback(string message) => feedbackBuffer.Add(message);
-
         try
         {
+            var progress = new Progress<string>(AppendLog);
+
             AppendLog($"连接：{SelectedConnection.Description}");
             AppendLog("开始优化...");
 
-            var results = await _optimizeService.OptimizeAsync(SelectedConnection, CollectFeedback);
-
-            foreach (var line in feedbackBuffer)
-            {
-                AppendLog(line);
-            }
+            var results = await _optimizeService.OptimizeAsync(SelectedConnection, progress, BusyToken);
 
             foreach (var result in results)
             {
@@ -94,6 +88,11 @@ public partial class OptimizeViewModel : ToolViewModelBase
                 AppendLog(StatusMessage);
             }
         }
+        catch (OperationCanceledException)
+        {
+            StatusMessage = "优化已取消。";
+            AppendLog(StatusMessage);
+        }
         catch (Exception ex)
         {
             StatusMessage = $"优化失败：{ex.Message}";
@@ -101,7 +100,7 @@ public partial class OptimizeViewModel : ToolViewModelBase
         }
         finally
         {
-            IsBusy = false;
+            EndBusy();
         }
     }
 

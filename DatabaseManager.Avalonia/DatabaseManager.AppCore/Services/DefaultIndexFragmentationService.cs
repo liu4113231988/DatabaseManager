@@ -13,7 +13,7 @@ public class DefaultIndexFragmentationService : IIndexFragmentationService
 {
     public Task<IReadOnlyList<IndexFragmentationItem>> GetIndexFragmentationsAsync(
         ConnectionItem connection,
-        Action<string>? onFeedback = null,
+        IProgress<string>? onFeedback = null,
         CancellationToken cancellationToken = default)
     {
         return Task.Run(async () =>
@@ -29,7 +29,7 @@ public class DefaultIndexFragmentationService : IIndexFragmentationService
 
             var analysiser = new Analysiser(dbInterpreter);
 
-            onFeedback?.Invoke("正在获取索引碎片信息...");
+            onFeedback?.Report("正在获取索引碎片信息...");
 
             var results = await analysiser.GetIndexFragmentations();
 
@@ -37,7 +37,7 @@ public class DefaultIndexFragmentationService : IIndexFragmentationService
                 .Select(f => new IndexFragmentationItem(f, connection.Database))
                 .ToList();
 
-            onFeedback?.Invoke($"分析完成，共 {items.Count} 个碎片索引。");
+            onFeedback?.Report($"分析完成，共 {items.Count} 个碎片索引。");
             return (IReadOnlyList<IndexFragmentationItem>)items;
         }, cancellationToken);
     }

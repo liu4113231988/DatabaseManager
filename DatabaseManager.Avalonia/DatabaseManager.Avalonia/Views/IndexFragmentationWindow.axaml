@@ -40,6 +40,7 @@
             <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right">
                 <atom:Button Content="分析索引碎片" ButtonType="Primary" Command="{Binding AnalyzeCommand}"
                              IsEnabled="{Binding !IsBusy}" />
+                <atom:Button Content="取消" Command="{Binding CancelCommand}" IsEnabled="{Binding IsBusy}" />
                 <atom:Button Content="重建选中索引" ButtonType="Default" Command="{Binding RebuildCommand}"
                              IsEnabled="{Binding !IsBusy}" />
                 <atom:Button Content="刷新连接" Click="BtnRefresh_Click" IsEnabled="{Binding !IsBusy}" />

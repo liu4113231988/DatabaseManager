@@ -20,7 +20,7 @@ public class DefaultDiagnoseService : IDiagnoseService
         ConnectionItem connection,
         TableDiagnoseType diagnoseType,
         string? schema = null,
-        Action<string>? onFeedback = null,
+        IProgress<string>? onFeedback = null,
         CancellationToken cancellationToken = default)
     {
         return Task.Run(async () =>
@@ -32,7 +32,7 @@ public class DefaultDiagnoseService : IDiagnoseService
             }
 
             cancellationToken.ThrowIfCancellationRequested();
-            onFeedback?.Invoke("正在初始化诊断器...");
+            onFeedback?.Report("正在初始化诊断器...");
 
             // 信号量内部：获取单例 → 设置状态 → 执行诊断 → 读取结果，整段串行化避免竞态。
             await DbDiagnosisLock.WaitAsync(cancellationToken);
@@ -62,7 +62,7 @@ public class DefaultDiagnoseService : IDiagnoseService
                         detail.Sql);
                 }).ToList();
 
-                onFeedback?.Invoke($"表诊断完成，共检出 {items.Count} 处问题。");
+                onFeedback?.Report($"表诊断完成，共检出 {items.Count} 处问题。");
                 return (IReadOnlyList<TableDiagnoseResultItem>)items;
             }
             finally
@@ -76,7 +76,7 @@ public class DefaultDiagnoseService : IDiagnoseService
         ConnectionItem connection,
         ScriptDiagnoseType diagnoseType,
         string? schema = null,
-        Action<string>? onFeedback = null,
+        IProgress<string>? onFeedback = null,
         CancellationToken cancellationToken = default)
     {
         return Task.Run(async () =>
@@ -88,7 +88,7 @@ public class DefaultDiagnoseService : IDiagnoseService
             }
 
             cancellationToken.ThrowIfCancellationRequested();
-            onFeedback?.Invoke("正在初始化诊断器...");
+            onFeedback?.Report("正在初始化诊断器...");
 
             await DbDiagnosisLock.WaitAsync(cancellationToken);
             try
@@ -119,7 +119,7 @@ public class DefaultDiagnoseService : IDiagnoseService
                         details);
                 }).ToList();
 
-                onFeedback?.Invoke($"脚本诊断完成，共检出 {items.Count} 处对象异常。");
+                onFeedback?.Report($"脚本诊断完成，共检出 {items.Count} 处对象异常。");
                 return (IReadOnlyList<ScriptDiagnoseResultItem>)items;
             }
             finally
@@ -152,9 +152,9 @@ public class DefaultDiagnoseService : IDiagnoseService
     /// </summary>
     private sealed class FeedbackObserver
     {
-        private readonly Action<string>? _onFeedback;
+        private readonly IProgress<string>? _onFeedback;
 
-        public FeedbackObserver(Action<string>? onFeedback)
+        public FeedbackObserver(IProgress<string>? onFeedback)
         {
             _onFeedback = onFeedback;
         }
@@ -163,7 +163,7 @@ public class DefaultDiagnoseService : IDiagnoseService
         {
             if (!string.IsNullOrWhiteSpace(value.Message))
             {
-                _onFeedback?.Invoke(value.Message);
+                _onFeedback?.Report(value.Message);
             }
         }
     }

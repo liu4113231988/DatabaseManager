@@ -108,17 +108,16 @@ public partial class ScriptPreviewViewModel : ViewModelBase
         // 经任务中心登记：预览窗口中途关闭后脚本仍在执行且可从任务中心取消/观测。
         _taskCenter?.Run($"执行同步脚本（{selected.Count} 项）→ {TargetConnection?.Description}", "脚本执行", async (run, ct) =>
         {
-            // 反馈来自后台线程，经 Progress 切回 UI 线程更新日志集合。
-            IProgress<string> logProgress = new Progress<string>(AppendLog);
-            void CollectFeedback(string message)
+            // 反馈来自后台线程，经 Progress 切回 UI 线程更新日志集合并同步到任务中心。
+            IProgress<string> logProgress = new Progress<string>(message =>
             {
-                logProgress.Report(message);
+                AppendLog(message);
                 run.Report(message);
-            }
+            });
 
             try
             {
-                var result = await _syncScriptService!.ExecuteScriptsAsync(TargetConnection!, selected, CollectFeedback, ct);
+                var result = await _syncScriptService!.ExecuteScriptsAsync(TargetConnection!, selected, logProgress, ct);
                 if (!result.IsSuccess)
                     throw new InvalidOperationException(result.Message);
 
@@ -150,7 +149,7 @@ public partial class ScriptPreviewViewModel : ViewModelBase
             try
             {
                 IProgress<string> logProgress = new Progress<string>(AppendLog);
-                var result = await _syncScriptService!.ExecuteScriptsAsync(TargetConnection!, selected, logProgress.Report, CancellationToken.None);
+                var result = await _syncScriptService!.ExecuteScriptsAsync(TargetConnection!, selected, logProgress, CancellationToken.None);
                 StatusMessage = result.IsSuccess ? result.Message : $"执行失败：{result.Message}";
             }
             catch (Exception ex)

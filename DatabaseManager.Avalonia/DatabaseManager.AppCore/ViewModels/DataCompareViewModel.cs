@@ -130,7 +130,7 @@ public partial class DataCompareViewModel : ToolViewModelBase
         IsTablesLoading = true;
         try
         {
-            var tables = await Task.Run(() => _compareService.GetTablesAsync(connection));
+            var tables = await _compareService.GetTablesAsync(connection);
             if (version != _loadTableVersion)
                 return;
 
@@ -183,7 +183,7 @@ public partial class DataCompareViewModel : ToolViewModelBase
 
         var mode = SelectedMode?.Value ?? DataCompareDisplayMode.None;
 
-        IsBusy = true;
+        BeginBusy();
         StatusMessage = string.Empty;
         Logs.Clear();
         Results.Clear();
@@ -192,8 +192,7 @@ public partial class DataCompareViewModel : ToolViewModelBase
 
         try
         {
-            var feedbackBuffer = new List<string>();
-            void CollectFeedback(string message) => feedbackBuffer.Add(message);
+            var progress = new Progress<string>(AppendLog);
 
             AppendLog($"源：{SourceConnection.Description}");
             AppendLog($"目标：{TargetConnection.Description}");
@@ -206,14 +205,10 @@ public partial class DataCompareViewModel : ToolViewModelBase
                 TargetConnection,
                 selectedTables,
                 mode,
-                CollectFeedback);
+                progress,
+                BusyToken);
 
             _lastResults = results;
-
-            foreach (var line in feedbackBuffer)
-            {
-                AppendLog(line);
-            }
 
             foreach (var result in results)
             {
@@ -227,6 +222,11 @@ public partial class DataCompareViewModel : ToolViewModelBase
             StatusMessage = $"对比完成：{results.Count} 张表，差异 {diffCount} 条，仅源 {onlySource} 条，仅目标 {onlyTarget} 条。";
             AppendLog(StatusMessage);
         }
+        catch (OperationCanceledException)
+        {
+            StatusMessage = "对比已取消。";
+            AppendLog(StatusMessage);
+        }
         catch (Exception ex)
         {
             StatusMessage = $"对比失败：{ex.Message}";
@@ -234,7 +234,7 @@ public partial class DataCompareViewModel : ToolViewModelBase
         }
         finally
         {
-            IsBusy = false;
+            EndBusy();
         }
     }
 
@@ -375,21 +375,15 @@ public partial class DataCompareViewModel : ToolViewModelBase
             return;
         }
 
-        IsBusy = true;
+        BeginBusy();
         Scripts.Clear();
         try
         {
-            var feedbackBuffer = new List<string>();
-            void CollectFeedback(string message) => feedbackBuffer.Add(message);
+            var progress = new Progress<string>(AppendLog);
 
             var scripts = isRollback
-                ? await _syncScriptService.GenerateDataRollbackScriptsAsync(SourceConnection, TargetConnection, selectedItems, CollectFeedback)
-                : await _syncScriptService.GenerateDataSyncScriptsAsync(SourceConnection, TargetConnection, selectedItems, CollectFeedback);
-
-            foreach (var line in feedbackBuffer)
-            {
-                AppendLog(line);
-            }
+                ? await _syncScriptService.GenerateDataRollbackScriptsAsync(SourceConnection, TargetConnection, selectedItems, progress, BusyToken)
+                : await _syncScriptService.GenerateDataSyncScriptsAsync(SourceConnection, TargetConnection, selectedItems, progress, BusyToken);
 
             // 同步脚本页仍保留合并文本，便于快速查看。
             foreach (var script in scripts)
@@ -424,6 +418,11 @@ public partial class DataCompareViewModel : ToolViewModelBase
             AppendLog(StatusMessage);
             RequestScriptPreview?.Invoke(previewVm);
         }
+        catch (OperationCanceledException)
+        {
+            StatusMessage = "脚本生成已取消。";
+            AppendLog(StatusMessage);
+        }
         catch (Exception ex)
         {
             StatusMessage = $"生成脚本失败：{ex.Message}";
@@ -431,7 +430,7 @@ public partial class DataCompareViewModel : ToolViewModelBase
         }
         finally
         {
-            IsBusy = false;
+            EndBusy();
         }
     }
 

@@ -21,7 +21,7 @@ public interface IDiagnoseService
         ConnectionItem connection,
         TableDiagnoseType diagnoseType,
         string? schema = null,
-        Action<string>? onFeedback = null,
+        IProgress<string>? onFeedback = null,
         CancellationToken cancellationToken = default);
 
     /// <summary>
@@ -37,6 +37,6 @@ public interface IDiagnoseService
         ConnectionItem connection,
         ScriptDiagnoseType diagnoseType,
         string? schema = null,
-        Action<string>? onFeedback = null,
+        IProgress<string>? onFeedback = null,
         CancellationToken cancellationToken = default);
 }

@@ -19,6 +19,8 @@ public sealed class ScheduledOperations(IDbConnectionService connections, IExpor
     }
     public async Task<string> RunAsync(ScheduleDefinition step, TaskRun run, CancellationToken ct)
     {
+        // 对比/同步服务已改用 IProgress 回调，这里把 TaskRun 的日志回报适配为进度对象。
+        IProgress<string> progress = new Progress<string>(run.Report);
         var source = await ResolveAsync(step.ConnectionName, step.DatabaseName, ct);
         if (step.TaskType == ScheduleTaskTypes.Documentation)
         {
@@ -51,20 +53,20 @@ public sealed class ScheduledOperations(IDbConnectionService connections, IExpor
         IReadOnlyList<ScriptItem> scripts;
         if (step.TaskType == ScheduleTaskTypes.SchemaSync)
         {
-            var context = await compare.CompareSchemaAsync(source, target, DatabaseObjectType.Table, run.Report, ct);
+            var context = await compare.CompareSchemaAsync(source, target, DatabaseObjectType.Table, progress, ct);
             ct.ThrowIfCancellationRequested();
             if (context.ErrorMessage is not null) throw new InvalidOperationException(context.ErrorMessage);
-            scripts = await sync.GenerateStructuralScriptsAsync(context, context.Roots, run.Report, ct);
+            scripts = await sync.GenerateStructuralScriptsAsync(context, context.Roots, progress, ct);
         }
         else if (step.TaskType == ScheduleTaskTypes.DataSync)
         {
             var requestedTables = step.ExportTable!.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-            var results = await compare.CompareDataAsync(source, target, requestedTables, onFeedback: run.Report, cancellationToken: ct);
+            var results = await compare.CompareDataAsync(source, target, requestedTables, onFeedback: progress, cancellationToken: ct);
             ct.ThrowIfCancellationRequested();
             if (results.Count == 0) throw new InvalidOperationException("数据对比未返回指定表的结果，请检查表名、权限和日志。");
             if (requestedTables.Any(name => results.Count(r => r.TableName.Equals(name, StringComparison.OrdinalIgnoreCase)) != 1))
                 throw new InvalidOperationException("有指定表被跳过或存在同名表歧义，已停止同步；请检查表名和主键。");
-            scripts = await sync.GenerateDataSyncScriptsAsync(source, target, results, run.Report, ct);
+            scripts = await sync.GenerateDataSyncScriptsAsync(source, target, results, progress, ct);
         }
         else throw new InvalidOperationException("未知任务类型。");
         var folder = Path.Combine(AppContext.BaseDirectory, "Profiles", "schedule-scripts");
@@ -72,7 +74,7 @@ public sealed class ScheduledOperations(IDbConnectionService connections, IExpor
         var path = Path.Combine(folder, $"{DateTime.UtcNow:yyyyMMddHHmmss}-{Guid.NewGuid():N}.sql");
         await File.WriteAllTextAsync(path, string.Join(Environment.NewLine, scripts.Select(s => s.SqlText)), ct);
         run.Report($"本次同步脚本：{path}");
-        var executed = await sync.ExecuteScriptsAsync(target, scripts, run.Report, ct);
+        var executed = await sync.ExecuteScriptsAsync(target, scripts, progress, ct);
         if (!executed.IsSuccess) throw new InvalidOperationException(executed.Message);
         return executed.Message;
     }
