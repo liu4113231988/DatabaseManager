@@ -71,8 +71,9 @@ public partial class ConvertWindow : Window
 
     private void MainTabs_SelectionChanged(object? sender, SelectionChangedEventArgs e)
     {
+        // XAML 初始化阶段也可能触发选择变更，此时控件字段尚未赋值，不能访问 MainTabs。
         // 切换到“转换日志”页时，直接定位到最新日志。
-        if (MainTabs.SelectedIndex == 1)
+        if (sender is TabControl { SelectedIndex: 1 })
         {
             ScrollLogsToEnd();
         }
