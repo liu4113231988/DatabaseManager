@@ -10,7 +10,13 @@ public static class SshTunnelManager
 {
     private sealed record Tunnel(SshClient Client, ForwardedPortLocal Port, PrivateKeyFile? Key) : IDisposable
     {
-        public void Dispose() { Port.Dispose(); Client.Dispose(); Key?.Dispose(); }
+        // 单个资源释放失败不能阻断其余资源释放。
+        public void Dispose()
+        {
+            try { Port.Dispose(); } catch { /* 忽略 */ }
+            try { Client.Dispose(); } catch { /* 忽略 */ }
+            try { Key?.Dispose(); } catch { /* 忽略 */ }
+        }
     }
     private static readonly object Gate = new();
     private static readonly Dictionary<string, Tunnel> Tunnels = new();
@@ -74,6 +80,14 @@ public static class SshTunnelManager
     }
     public static void CloseAll()
     {
-        lock (Gate) { foreach (var tunnel in Tunnels.Values) tunnel.Dispose(); Tunnels.Clear(); Owners.Clear(); }
+        lock (Gate)
+        {
+            foreach (var tunnel in Tunnels.Values)
+            {
+                try { tunnel.Dispose(); } catch { /* 忽略单个隧道释放失败 */ }
+            }
+            Tunnels.Clear();
+            Owners.Clear();
+        }
     }
 }
