@@ -58,6 +58,9 @@ public partial class ConvertViewModel : ToolViewModelBase
     private bool _createSchemaIfNotExists;
 
     [ObservableProperty]
+    private bool _verifyAfterConvert = true;
+
+    [ObservableProperty]
     private bool _needPreview;
 
     [ObservableProperty]
@@ -505,6 +508,7 @@ public partial class ConvertViewModel : ToolViewModelBase
             BulkCopy = BulkCopy,
             ContinueWhenErrorOccurs = ContinueWhenErrorOccurs,
             CreateSchemaIfNotExists = CreateSchemaIfNotExists,
+            VerifyMode = VerifyAfterConvert ? ConvertVerifyMode.Checksum : ConvertVerifyMode.None,
             NeedPreview = NeedPreview,
             SchemaMappings = SchemaMappings
                 .Where(m => !string.IsNullOrWhiteSpace(m.SourceSchema) || !string.IsNullOrWhiteSpace(m.TargetSchema))
