@@ -442,8 +442,9 @@ public class DefaultCompareService : ICompareService
         var table = useSource ? detail.SourceTable : detail.TargetTable;
         var columns = useSource ? detail.SourceTableColumns : detail.TargetTableColumns;
 
+        await using var connection = interpreter.CreateConnection();
         var dataTable = await interpreter.GetPagedDataTableAsync(
-            interpreter.CreateConnection(),
+            connection,
             table,
             columns,
             null,
