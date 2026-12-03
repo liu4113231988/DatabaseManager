@@ -16,6 +16,9 @@ internal static class AppExceptionHandler
     private const int MaxUserMessageLength = 600;
     private static int _registered;
     private static int _dialogVisible;
+    private static readonly object PendingGate = new();
+    private static Exception? _pendingException;
+    private static string? _pendingContext;
 
     internal static string LogFilePath { get; } = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
@@ -57,7 +60,7 @@ internal static class AppExceptionHandler
         if (exception is OperationCanceledException)
             return;
 
-        WriteLog(exception, context);
+        WriteLog(exception, context, synchronous: !showDialog);
         if (showDialog)
             QueueDialog(exception, context);
     }
@@ -93,7 +96,15 @@ internal static class AppExceptionHandler
     private static void QueueDialog(Exception exception, string context)
     {
         if (Interlocked.Exchange(ref _dialogVisible, 1) != 0)
+        {
+            // 已有提示框时保留最新一条待展示异常，关闭后再提示，避免静默丢弃。
+            lock (PendingGate)
+            {
+                _pendingException = exception;
+                _pendingContext = context;
+            }
             return;
+        }
 
         try
         {
@@ -121,6 +132,19 @@ internal static class AppExceptionHandler
                 finally
                 {
                     Interlocked.Exchange(ref _dialogVisible, 0);
+
+                    Exception? pending;
+                    string? pendingContext;
+                    lock (PendingGate)
+                    {
+                        pending = _pendingException;
+                        pendingContext = _pendingContext;
+                        _pendingException = null;
+                        _pendingContext = null;
+                    }
+
+                    if (pending is not null)
+                        QueueDialog(pending, pendingContext ?? context);
                 }
             });
         }
@@ -131,24 +155,32 @@ internal static class AppExceptionHandler
         }
     }
 
-    private static void WriteLog(Exception exception, string context)
+    private static void WriteLog(Exception exception, string context, bool synchronous = false)
     {
-        try
+        var entry = new StringBuilder()
+            .AppendLine(new string('-', 80))
+            .AppendLine($"Time: {DateTimeOffset.Now:O}")
+            .AppendLine($"Context: {context}")
+            .AppendLine($"Thread: {Environment.CurrentManagedThreadId}")
+            .AppendLine(exception.ToString())
+            .ToString();
+
+        void Append()
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(LogFilePath)!);
-            var entry = new StringBuilder()
-                .AppendLine(new string('-', 80))
-                .AppendLine($"Time: {DateTimeOffset.Now:O}")
-                .AppendLine($"Context: {context}")
-                .AppendLine($"Thread: {Environment.CurrentManagedThreadId}")
-                .AppendLine(exception.ToString())
-                .ToString();
-            File.AppendAllText(LogFilePath, entry, Encoding.UTF8);
+            try
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(LogFilePath)!);
+                File.AppendAllText(LogFilePath, entry, Encoding.UTF8);
+            }
+            catch
+            {
+                // 异常处理本身绝不能再次使应用退出。
+            }
         }
-        catch
-        {
-            // 异常处理本身绝不能再次使应用退出。
-        }
+
+        // 应用终止路径需同步落盘；常规异常放到线程池，避免 UI 线程同步 I/O。
+        if (synchronous) Append();
+        else _ = Task.Run(Append);
     }
 
     private static Exception Unwrap(Exception exception)
