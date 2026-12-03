@@ -45,7 +45,7 @@ public class DefaultDbSchemaService : IDbSchemaService
         }
         else
         {
-            databases = (await interpreter.GetDatabasesAsync().WaitAsync(cancellationToken)).OrderBy(d => d.Name).ToList();
+            databases = (await WaitWithTokenAsync(interpreter.GetDatabasesAsync(), cancellationToken)).OrderBy(d => d.Name).ToList();
 
             if (RequiresDeferredSchemaDiscovery(connection.DatabaseType))
             {
@@ -216,35 +216,35 @@ public class DefaultDbSchemaService : IDbSchemaService
         };
 
         List<DbObjectTreeNode> nodes = new();
-        // 解释器层未全部透传取消令牌，这里用 WaitAsync 保证取消时等待立即中断。
+        // 解释器层未全部透传取消令牌，这里保证取消时等待立即中断并观察被放弃任务的异常。
         switch (objectType)
         {
             case DatabaseObjectType.Table:
-                var tables = await interpreter.GetTablesAsync(filter).WaitAsync(cancellationToken);
+                var tables = await WaitWithTokenAsync(interpreter.GetTablesAsync(filter), cancellationToken);
                 nodes.AddRange(tables.OrderBy(t => t.Name).Select(t => ToNode(t, databaseName, schema)));
                 break;
             case DatabaseObjectType.View:
-                var views = await interpreter.GetViewsAsync(filter).WaitAsync(cancellationToken);
+                var views = await WaitWithTokenAsync(interpreter.GetViewsAsync(filter), cancellationToken);
                 nodes.AddRange(views.OrderBy(v => v.Name).Select(v => ToNode(v, databaseName, schema)));
                 break;
             case DatabaseObjectType.Procedure:
-                var procedures = await interpreter.GetProceduresAsync(filter).WaitAsync(cancellationToken);
+                var procedures = await WaitWithTokenAsync(interpreter.GetProceduresAsync(filter), cancellationToken);
                 nodes.AddRange(procedures.OrderBy(p => p.Name).Select(p => ToNode(p, databaseName, schema)));
                 break;
             case DatabaseObjectType.Function:
-                var functions = await interpreter.GetFunctionsAsync(filter).WaitAsync(cancellationToken);
+                var functions = await WaitWithTokenAsync(interpreter.GetFunctionsAsync(filter), cancellationToken);
                 nodes.AddRange(functions.OrderBy(f => f.Name).Select(f => ToNode(f, databaseName, schema)));
                 break;
             case DatabaseObjectType.Sequence:
-                var sequences = await interpreter.GetSequencesAsync(filter).WaitAsync(cancellationToken);
+                var sequences = await WaitWithTokenAsync(interpreter.GetSequencesAsync(filter), cancellationToken);
                 nodes.AddRange(sequences.OrderBy(s => s.Name).Select(s => ToNode(s, databaseName, schema)));
                 break;
             case DatabaseObjectType.Type:
-                var types = await interpreter.GetUserDefinedTypesAsync(filter).WaitAsync(cancellationToken);
+                var types = await WaitWithTokenAsync(interpreter.GetUserDefinedTypesAsync(filter), cancellationToken);
                 nodes.AddRange(types.OrderBy(t => t.Name).Select(t => ToNode(t, databaseName, schema)));
                 break;
             case DatabaseObjectType.Trigger:
-                var triggers = await interpreter.GetTableTriggersAsync(filter).WaitAsync(cancellationToken);
+                var triggers = await WaitWithTokenAsync(interpreter.GetTableTriggersAsync(filter), cancellationToken);
                 nodes.AddRange(triggers.OrderBy(t => t.Name).Select(t => ToNode(t, databaseName, schema)));
                 break;
         }
@@ -289,7 +289,7 @@ public class DefaultDbSchemaService : IDbSchemaService
             filter.IsForView = true;
         }
 
-        var schemaInfo = await interpreter.GetSchemaInfoAsync(filter);
+        var schemaInfo = await WaitWithTokenAsync(interpreter.GetSchemaInfoAsync(filter), cancellationToken);
 
         List<DbObjectTreeNode> nodes = new();
 
@@ -661,7 +661,7 @@ public class DefaultDbSchemaService : IDbSchemaService
         using var dbConnection = interpreter.CreateConnection();
 
         // GetDatabasesAsync 会在需要时打开连接；之后的 ChangeDatabase 与 schema 查询复用它。
-        var databases = (await interpreter.GetDatabasesAsync(dbConnection).WaitAsync(cancellationToken))
+        var databases = (await WaitWithTokenAsync(interpreter.GetDatabasesAsync(dbConnection), cancellationToken))
             .OrderBy(d => d.Name)
             .ToList();
         var schemaLists = new List<DatabaseSchema>[databases.Count];
@@ -673,7 +673,7 @@ public class DefaultDbSchemaService : IDbSchemaService
             try
             {
                 dbConnection.ChangeDatabase(databases[i].Name);
-                schemaLists[i] = await interpreter.GetDatabaseSchemasAsync(dbConnection).WaitAsync(cancellationToken);
+                schemaLists[i] = await WaitWithTokenAsync(interpreter.GetDatabaseSchemasAsync(dbConnection), cancellationToken);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
@@ -688,6 +688,27 @@ public class DefaultDbSchemaService : IDbSchemaService
         return (databases, schemaLists);
     }
 
+    /// <summary>
+    /// 解释器 API 未透传取消令牌：取消时停止等待，并观察被放弃任务的异常，
+    /// 避免后台查询最终失败时产生未观察任务异常。
+    /// </summary>
+    private static async Task<T> WaitWithTokenAsync<T>(Task<T> task, CancellationToken cancellationToken)
+    {
+        if (!cancellationToken.CanBeCanceled)
+            return await task;
+
+        try
+        {
+            return await task.WaitAsync(cancellationToken);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            _ = task.ContinueWith(static t => _ = t.Exception, CancellationToken.None,
+                TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+            throw;
+        }
+    }
+
     private async Task<List<DatabaseSchema>> TryGetSchemasAsync(
         ConnectionItem connection,
         DbInterpreter interpreter,
@@ -700,16 +721,16 @@ public class DefaultDbSchemaService : IDbSchemaService
             if (connection.DatabaseType is DatabaseTypeNames.SqlServer or DatabaseTypeNames.Postgres or DatabaseTypeNames.KingbaseES)
             {
                 // 调用方已为目标库创建解释器；Schema 查询必须在该库自己的连接上执行。
-                return await interpreter.GetDatabaseSchemasAsync().WaitAsync(cancellationToken);
+                return await WaitWithTokenAsync(interpreter.GetDatabaseSchemasAsync(), cancellationToken);
             }
             if (connection.DatabaseType == DatabaseTypeNames.DuckDB)
             {
                 // DuckDB 的 Database 是文件路径或 :memory: 数据源，而非 catalog 名；复用原连接配置。
-                return await interpreter.GetDatabaseSchemasAsync().WaitAsync(cancellationToken);
+                return await WaitWithTokenAsync(interpreter.GetDatabaseSchemasAsync(), cancellationToken);
             }
             if (connection.DatabaseType is DatabaseTypeNames.Oracle or DatabaseTypeNames.DM)
             {
-                return await interpreter.GetDatabaseSchemasAsync().WaitAsync(cancellationToken);
+                return await WaitWithTokenAsync(interpreter.GetDatabaseSchemasAsync(), cancellationToken);
             }
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
