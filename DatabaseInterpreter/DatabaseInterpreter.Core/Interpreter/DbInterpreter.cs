@@ -782,12 +782,13 @@ namespace DatabaseInterpreter.Core
                 await dbConnection.OpenAsync();
             }
 
-            var cmd = dbConnection.CreateCommand();
+            using var cmd = dbConnection.CreateCommand();
 
             cmd.CommandText = sql;
             cmd.CommandTimeout = commandTimeoutSeconds ?? Setting.CommandTimeout;
 
-            DbDataReader reader = await cmd.ExecuteReaderAsync(cancellationToken);
+            // 必须显式释放 reader/command，否则 Npgsql 等驱动会认为同一连接上仍有命令在执行。
+            using DbDataReader reader = await cmd.ExecuteReaderAsync(cancellationToken);
 
             DataTable table = new DataTable();
             table.CaseSensitive = true;          
