@@ -28,6 +28,9 @@ public class QueryResult
     /// <summary>是否为非查询语句（仅受影响行数，无结果集）。</summary>
     public bool IsNonQuery { get; init; }
 
+    /// <summary>是否因用户取消而结束（区别于执行失败）。</summary>
+    public bool IsCancelled { get; init; }
+
     /// <summary>错误信息（若执行失败）。</summary>
     public string? ErrorMessage { get; init; }
 

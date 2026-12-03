@@ -452,6 +452,13 @@ public partial class QueryTabViewModel : ViewModelBase
                 ResetEditingState();
             }
         }
+        catch (OperationCanceledException)
+        {
+            StatusMessage = "查询已取消。";
+            HasResult = false;
+            ShowNoResult = true;
+            RefreshPage();
+        }
         catch (Exception ex)
         {
             historyError = ex.Message;
@@ -877,6 +884,16 @@ public partial class QueryTabViewModel : ViewModelBase
 
         // 新结果集重置视图层（筛选/排序针对的是上一次的结果集）。
         ResetView();
+
+        if (result.IsCancelled)
+        {
+            LastErrorLine = null;
+            StatusMessage = "查询已取消。";
+            HasResult = false;
+            ShowNoResult = true;
+            RefreshPage();
+            return;
+        }
 
         if (!result.IsSuccess)
         {

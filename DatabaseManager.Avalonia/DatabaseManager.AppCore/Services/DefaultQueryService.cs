@@ -58,7 +58,7 @@ public class DefaultQueryService : IQueryService
         }
         catch (OperationCanceledException)
         {
-            return new QueryResult { ErrorMessage = "查询已取消。" };
+            return new QueryResult { ErrorMessage = "查询已取消。", IsCancelled = true };
         }
     }
 
@@ -133,7 +133,7 @@ public class DefaultQueryService : IQueryService
         catch (OperationCanceledException)
         {
             sw.Stop();
-            return new QueryResult { ErrorMessage = "查询已取消。", ElapsedMilliseconds = sw.ElapsedMilliseconds };
+            return new QueryResult { ErrorMessage = "查询已取消。", IsCancelled = true, ElapsedMilliseconds = sw.ElapsedMilliseconds };
         }
         catch (Exception ex)
         {
@@ -163,7 +163,7 @@ public class DefaultQueryService : IQueryService
         catch (OperationCanceledException)
         {
             sw.Stop();
-            return new QueryResult { ErrorMessage = "查询已取消。", ElapsedMilliseconds = sw.ElapsedMilliseconds };
+            return new QueryResult { ErrorMessage = "查询已取消。", IsCancelled = true, ElapsedMilliseconds = sw.ElapsedMilliseconds };
         }
         catch (Exception ex)
         {
