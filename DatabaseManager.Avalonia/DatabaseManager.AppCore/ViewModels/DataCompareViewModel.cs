@@ -19,6 +19,7 @@ public partial class DataCompareViewModel : ToolViewModelBase
     private readonly IDbConnectionService _connectionService;
     private readonly ICompareService _compareService;
     private readonly ISyncScriptService _syncScriptService;
+    private readonly ITaskCenterService? _taskCenter;
 
     private ConnectionItem? _effectiveSource;
     private ConnectionItem? _effectiveTarget;
@@ -65,11 +66,13 @@ public partial class DataCompareViewModel : ToolViewModelBase
     /// <summary>由窗口注入的脚本预览窗口打开回调。</summary>
     public Action<ScriptPreviewViewModel>? RequestScriptPreview { get; set; }
 
-    public DataCompareViewModel(IDbConnectionService connectionService, ICompareService compareService, ISyncScriptService syncScriptService)
+    public DataCompareViewModel(IDbConnectionService connectionService, ICompareService compareService, ISyncScriptService syncScriptService,
+        ITaskCenterService? taskCenter = null)
     {
         _connectionService = connectionService;
         _compareService = compareService;
         _syncScriptService = syncScriptService;
+        _taskCenter = taskCenter;
 
         Modes = new[]
         {
@@ -405,7 +408,7 @@ public partial class DataCompareViewModel : ToolViewModelBase
                 return;
             }
 
-            var previewVm = new ScriptPreviewViewModel(_syncScriptService)
+            var previewVm = new ScriptPreviewViewModel(_syncScriptService, _taskCenter)
             {
                 TargetConnection = TargetConnection,
                 SourceDescription = isRollback

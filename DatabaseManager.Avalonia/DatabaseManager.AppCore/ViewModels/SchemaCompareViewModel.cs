@@ -17,6 +17,7 @@ public partial class SchemaCompareViewModel : ToolViewModelBase
     private readonly IDbConnectionService _connectionService;
     private readonly ICompareService _compareService;
     private readonly ISyncScriptService _syncScriptService;
+    private readonly ITaskCenterService? _taskCenter;
 
     /// <summary>最近一次结构对比的完整上下文（供生成变更/回滚脚本）。</summary>
     private SchemaCompareContext? _context;
@@ -49,11 +50,13 @@ public partial class SchemaCompareViewModel : ToolViewModelBase
     /// <summary>由窗口注入的脚本预览窗口打开回调。</summary>
     public Action<ScriptPreviewViewModel>? RequestScriptPreview { get; set; }
 
-    public SchemaCompareViewModel(IDbConnectionService connectionService, ICompareService compareService, ISyncScriptService syncScriptService)
+    public SchemaCompareViewModel(IDbConnectionService connectionService, ICompareService compareService, ISyncScriptService syncScriptService,
+        ITaskCenterService? taskCenter = null)
     {
         _connectionService = connectionService;
         _compareService = compareService;
         _syncScriptService = syncScriptService;
+        _taskCenter = taskCenter;
 
         ObjectTypes = new[]
         {
@@ -222,7 +225,7 @@ public partial class SchemaCompareViewModel : ToolViewModelBase
                 return;
             }
 
-            var previewVm = new ScriptPreviewViewModel(_syncScriptService)
+            var previewVm = new ScriptPreviewViewModel(_syncScriptService, _taskCenter)
             {
                 TargetConnection = _context.Target,
                 SourceDescription = isRollback

@@ -108,9 +108,11 @@ public partial class ScriptPreviewViewModel : ViewModelBase
         // 经任务中心登记：预览窗口中途关闭后脚本仍在执行且可从任务中心取消/观测。
         _taskCenter?.Run($"执行同步脚本（{selected.Count} 项）→ {TargetConnection?.Description}", "脚本执行", async (run, ct) =>
         {
+            // 反馈来自后台线程，经 Progress 切回 UI 线程更新日志集合。
+            IProgress<string> logProgress = new Progress<string>(AppendLog);
             void CollectFeedback(string message)
             {
-                AppendLog(message);
+                logProgress.Report(message);
                 run.Report(message);
             }
 
@@ -147,7 +149,8 @@ public partial class ScriptPreviewViewModel : ViewModelBase
             // 无任务中心（极端场景）：退化为内联执行。
             try
             {
-                var result = await _syncScriptService!.ExecuteScriptsAsync(TargetConnection!, selected, AppendLog);
+                IProgress<string> logProgress = new Progress<string>(AppendLog);
+                var result = await _syncScriptService!.ExecuteScriptsAsync(TargetConnection!, selected, logProgress.Report, CancellationToken.None);
                 StatusMessage = result.IsSuccess ? result.Message : $"执行失败：{result.Message}";
             }
             catch (Exception ex)
