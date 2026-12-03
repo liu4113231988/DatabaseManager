@@ -163,11 +163,21 @@ public partial class ObjectsExplorerViewModel : ViewModelBase
         IsLoading = true;
         connectionNode.IsLoading = true;
         StatusMessage = $"正在连接 {connection.Name}...";
-        connectionNode.LoadCts = new CancellationTokenSource();
+
+        // 取消并替换旧加载，避免旧 CTS 泄漏；旧任务的 finally 负责释放自己的实例。
+        connectionNode.LoadCts?.Cancel();
+        var cts = new CancellationTokenSource();
+        connectionNode.LoadCts = cts;
 
         try
         {
-            var nodes = await _schemaService.GetObjectTreeAsync(connection.Name, connectionNode.LoadCts.Token);
+            var nodes = await _schemaService.GetObjectTreeAsync(connection.Name, cts.Token);
+            cts.Token.ThrowIfCancellationRequested();
+
+            // 已被新的加载或断开取代时，不再回写旧结果。
+            if (!ReferenceEquals(connectionNode.LoadCts, cts))
+                return;
+
             connectionNode.ClearChildren();
             foreach (var node in nodes)
             {
@@ -194,21 +204,30 @@ public partial class ObjectsExplorerViewModel : ViewModelBase
         }
         catch (OperationCanceledException)
         {
-            connectionNode.IsConnectionActive = false;
-            StatusMessage = $"连接 {connection.Name} 已取消。";
+            if (ReferenceEquals(connectionNode.LoadCts, cts))
+            {
+                connectionNode.IsConnectionActive = false;
+                StatusMessage = $"连接 {connection.Name} 已取消。";
+            }
         }
         catch (Exception ex)
         {
-            connectionNode.IsConnectionActive = false;
-            StatusMessage = $"连接失败：{ex.Message}";
+            if (ReferenceEquals(connectionNode.LoadCts, cts))
+            {
+                connectionNode.IsConnectionActive = false;
+                StatusMessage = $"连接失败：{ex.Message}";
+            }
             throw;
         }
         finally
         {
-            connectionNode.IsLoading = false;
-            connectionNode.LoadCts?.Dispose();
-            connectionNode.LoadCts = null;
-            IsLoading = false;
+            if (ReferenceEquals(connectionNode.LoadCts, cts))
+            {
+                connectionNode.LoadCts = null;
+                connectionNode.IsLoading = false;
+                IsLoading = false;
+            }
+            cts.Dispose();
         }
     }
 
@@ -219,6 +238,10 @@ public partial class ObjectsExplorerViewModel : ViewModelBase
             return;
 
         var name = connectionNode.Name;
+        // 先取消进行中的加载，避免断开后旧结果仍回写到节点。
+        connectionNode.LoadCts?.Cancel();
+        connectionNode.LoadCts = null;
+        connectionNode.IsLoading = false;
         connectionNode.ClearChildren();
         connectionNode.IsConnectionActive = false;
         connectionNode.IsLoaded = false;
@@ -322,14 +345,18 @@ public partial class ObjectsExplorerViewModel : ViewModelBase
             return;
 
         databaseNode.IsLoading = true;
-        databaseNode.LoadCts = new CancellationTokenSource();
+        databaseNode.LoadCts?.Cancel();
+        var cts = new CancellationTokenSource();
+        databaseNode.LoadCts = cts;
 
         try
         {
             var nodes = await _schemaService.GetDatabaseChildrenAsync(
                 connectionName,
                 databaseNode.Name,
-                databaseNode.LoadCts.Token);
+                cts.Token);
+            cts.Token.ThrowIfCancellationRequested();
+            if (!ReferenceEquals(databaseNode.LoadCts, cts)) return;
 
             databaseNode.ClearChildren();
             foreach (var node in nodes)
@@ -341,22 +368,28 @@ public partial class ObjectsExplorerViewModel : ViewModelBase
         }
         catch (OperationCanceledException)
         {
-            databaseNode.ClearChildren();
-            databaseNode.AddChild(new DbObjectTreeNode
+            if (ReferenceEquals(databaseNode.LoadCts, cts))
             {
-                Name = "_Cancelled_",
-                Text = "（已取消加载，再次展开可重试）",
-                NodeType = DbObjectTreeNodeType.Folder,
-                IsPlaceholder = true,
-                IsLoaded = true,
-            });
-            StatusMessage = $"加载数据库 {databaseNode.Name} 已取消。";
+                databaseNode.ClearChildren();
+                databaseNode.AddChild(new DbObjectTreeNode
+                {
+                    Name = "_Cancelled_",
+                    Text = "（已取消加载，再次展开可重试）",
+                    NodeType = DbObjectTreeNodeType.Folder,
+                    IsPlaceholder = true,
+                    IsLoaded = true,
+                });
+                StatusMessage = $"加载数据库 {databaseNode.Name} 已取消。";
+            }
         }
         finally
         {
-            databaseNode.IsLoading = false;
-            databaseNode.LoadCts?.Dispose();
-            databaseNode.LoadCts = null;
+            if (ReferenceEquals(databaseNode.LoadCts, cts))
+            {
+                databaseNode.LoadCts = null;
+                databaseNode.IsLoading = false;
+            }
+            cts.Dispose();
         }
     }
 
@@ -376,16 +409,20 @@ public partial class ObjectsExplorerViewModel : ViewModelBase
         string? schema = schemaNode?.Name ?? folderNode.Schema;
 
         folderNode.IsLoading = true;
-        folderNode.LoadCts = new CancellationTokenSource();
+        folderNode.LoadCts?.Cancel();
+        var cts = new CancellationTokenSource();
+        folderNode.LoadCts = cts;
 
         try
         {
             var requests = _prefetchRequests.GetOrAdd(connectionName, _ => new());
             var key = (databaseName, schema, folderNode.DatabaseObjectType);
-            var request = requests.GetOrAdd(key, _ => CreateObjectRequest(connectionName, databaseName, schema, folderNode.DatabaseObjectType, folderNode.LoadCts.Token));
-            var nodes = await request.Value.WaitAsync(folderNode.LoadCts.Token);
+            var request = requests.GetOrAdd(key, _ => CreateObjectRequest(connectionName, databaseName, schema, folderNode.DatabaseObjectType, cts.Token));
+            var nodes = await request.Value.WaitAsync(cts.Token);
             requests.TryRemove(key, out _);
-            if (!_prefetchRequests.TryGetValue(connectionName, out var current) || !ReferenceEquals(current, requests))
+            cts.Token.ThrowIfCancellationRequested();
+            if (!ReferenceEquals(folderNode.LoadCts, cts)
+                || !_prefetchRequests.TryGetValue(connectionName, out var current) || !ReferenceEquals(current, requests))
                 return;
 
             FillFolder(folderNode, nodes);
@@ -393,18 +430,21 @@ public partial class ObjectsExplorerViewModel : ViewModelBase
         }
         catch (OperationCanceledException)
         {
-            ClearPrefetchCache(connectionName);
-            folderNode.ClearChildren();
-            folderNode.AddChild(new DbObjectTreeNode
+            if (ReferenceEquals(folderNode.LoadCts, cts))
             {
-                Name = "_Cancelled_",
-                Text = "（已取消加载，再次展开可重试）",
-                NodeType = DbObjectTreeNodeType.Folder,
-                IsPlaceholder = true,
-                IsLoaded = true,
-            });
-            folderNode.IsLoaded = false;
-            StatusMessage = $"加载 {folderNode.Name} 已取消。";
+                ClearPrefetchCache(connectionName);
+                folderNode.ClearChildren();
+                folderNode.AddChild(new DbObjectTreeNode
+                {
+                    Name = "_Cancelled_",
+                    Text = "（已取消加载，再次展开可重试）",
+                    NodeType = DbObjectTreeNodeType.Folder,
+                    IsPlaceholder = true,
+                    IsLoaded = true,
+                });
+                folderNode.IsLoaded = false;
+                StatusMessage = $"加载 {folderNode.Name} 已取消。";
+            }
             return;
         }
         catch
@@ -414,9 +454,12 @@ public partial class ObjectsExplorerViewModel : ViewModelBase
         }
         finally
         {
-            folderNode.IsLoading = false;
-            folderNode.LoadCts?.Dispose();
-            folderNode.LoadCts = null;
+            if (ReferenceEquals(folderNode.LoadCts, cts))
+            {
+                folderNode.LoadCts = null;
+                folderNode.IsLoading = false;
+            }
+            cts.Dispose();
         }
 
         // 主文件夹就绪后，后台并行预取同层其余类型文件夹。
@@ -708,7 +751,9 @@ public partial class ObjectsExplorerViewModel : ViewModelBase
         var childType = GetChildTypeByFolder(childFolder.Name);
 
         childFolder.IsLoading = true;
-        childFolder.LoadCts = new CancellationTokenSource();
+        childFolder.LoadCts?.Cancel();
+        var cts = new CancellationTokenSource();
+        childFolder.LoadCts = cts;
 
         try
         {
@@ -718,7 +763,9 @@ public partial class ObjectsExplorerViewModel : ViewModelBase
                 childType,
                 tableOrView,
                 isForView,
-                childFolder.LoadCts.Token);
+                cts.Token);
+            cts.Token.ThrowIfCancellationRequested();
+            if (!ReferenceEquals(childFolder.LoadCts, cts)) return;
 
             childFolder.ClearChildren();
             foreach (var node in nodes)
@@ -746,14 +793,20 @@ public partial class ObjectsExplorerViewModel : ViewModelBase
         }
         catch (OperationCanceledException)
         {
-            childFolder.ClearChildren();
-            StatusMessage = $"加载 {childFolder.Name} 已取消。";
+            if (ReferenceEquals(childFolder.LoadCts, cts))
+            {
+                childFolder.ClearChildren();
+                StatusMessage = $"加载 {childFolder.Name} 已取消。";
+            }
         }
         finally
         {
-            childFolder.IsLoading = false;
-            childFolder.LoadCts?.Dispose();
-            childFolder.LoadCts = null;
+            if (ReferenceEquals(childFolder.LoadCts, cts))
+            {
+                childFolder.LoadCts = null;
+                childFolder.IsLoading = false;
+            }
+            cts.Dispose();
         }
     }
 
