@@ -30,7 +30,8 @@ public class DefaultDbSchemaService : IDbSchemaService
         if (connection is null)
             return new List<DbObjectTreeNode>();
 
-        var interpreter = CreateCatalogInterpreter(connection);
+        // 创建解释器会同步建立 SSH 隧道（阻塞最长 15s），放到后台线程避免卡住 UI。
+        var interpreter = await Task.Run(() => CreateCatalogInterpreter(connection), cancellationToken);
 
         List<Database> databases;
         List<DatabaseSchema>[] schemaLists;

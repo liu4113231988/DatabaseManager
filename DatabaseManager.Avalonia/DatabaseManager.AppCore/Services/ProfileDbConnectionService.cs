@@ -79,7 +79,8 @@ public class ProfileDbConnectionService : IDbConnectionService, IConnectionImpor
         if (ConnectionHelper.ValidateEndpoint(connection) is { } error)
             throw new ArgumentException(error);
 
-        var connectionInfo = ConnectionHelper.ToConnectionInfo(connection);
+        // SSH 建连为同步阻塞操作（全局锁 + 最长 15s 超时），放到后台线程避免卡住 UI。
+        var connectionInfo = await Task.Run(() => ConnectionHelper.ToConnectionInfo(connection), cancellationToken);
 
         var dbType = ParseDatabaseType(connection.DatabaseType);
         if (dbType == DatabaseType.KingbaseES)
