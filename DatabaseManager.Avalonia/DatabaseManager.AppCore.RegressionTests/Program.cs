@@ -186,6 +186,7 @@ static class Program
         PackageCompatibilityChecks.Run();
         GeometryConversionChecks.Run();
         VerifyTableReferenceSorting();
+        TranslationChecks.Run();
         ExcelMigrationChecks.Run();
         WordExportChecks.Run();
         QueryConnectionContextChecks.RunAsync().GetAwaiter().GetResult();

@@ -224,6 +224,8 @@ namespace DatabaseConverter.Core
                     dbObj.Definition = this.ReplaceVariables(dbObj.Definition, triggerVariableMappings);
                 }
 
+                dbObj.Definition = this.RemoveResidualSqlServerVariables(dbObj.Definition);
+
                 if (script is RoutineScript)
                 {
                     if (this.sourceDbType == DatabaseType.Postgres)
@@ -356,6 +358,107 @@ namespace DatabaseConverter.Core
                     dbObj.Definition = anotherDefinition + Environment.NewLine + dbObj.Definition;
                 }
             };
+        }
+
+        /// <summary>
+        /// T-SQL 兜底清理：目标库不是 SqlServer 时，把翻译后仍残留的 @@ 全局变量与 @ 局部变量
+        /// 转换为目标库可接受的文本，避免生成脚本在目标库执行时报语法错误（例如 PostgreSQL 42601）。
+        /// 跳过单引号字符串、双引号与方括号标识符内容，避免误改其中的 @（如邮箱地址或含 @ 的列名）。
+        /// </summary>
+        private string RemoveResidualSqlServerVariables(string definition)
+        {
+            if (this.sourceDbType != DatabaseType.SqlServer || this.targetDbType == DatabaseType.SqlServer || string.IsNullOrEmpty(definition))
+            {
+                return definition;
+            }
+
+            StringBuilder sb = new StringBuilder(definition.Length);
+            HashSet<string> replacedNames = new HashSet<string>();
+            bool inSingleQuote = false;
+            bool inDoubleQuote = false;
+            bool inBracket = false;
+
+            for (int i = 0; i < definition.Length; i++)
+            {
+                char c = definition[i];
+
+                if (inSingleQuote || inDoubleQuote || inBracket)
+                {
+                    sb.Append(c);
+
+                    char quoteChar = inSingleQuote ? '\'' : (inDoubleQuote ? '"' : ']');
+
+                    // 成对引号（''、""、]]）表示转义，继续停留在当前引用块内。
+                    if (c == quoteChar && i + 1 < definition.Length && definition[i + 1] == quoteChar)
+                    {
+                        sb.Append(definition[i + 1]);
+                        i++;
+                        continue;
+                    }
+
+                    if (c == quoteChar)
+                    {
+                        inSingleQuote = false;
+                        inDoubleQuote = false;
+                        inBracket = false;
+                    }
+
+                    continue;
+                }
+
+                if (c == '\'')
+                {
+                    inSingleQuote = true;
+                    sb.Append(c);
+                    continue;
+                }
+
+                if (c == '"')
+                {
+                    inDoubleQuote = true;
+                    sb.Append(c);
+                    continue;
+                }
+
+                if (c == '[')
+                {
+                    inBracket = true;
+                    sb.Append(c);
+                    continue;
+                }
+
+                if (c == '@')
+                {
+                    bool isGlobal = i + 1 < definition.Length && definition[i + 1] == '@';
+                    int nameStart = i + (isGlobal ? 2 : 1);
+                    int nameEnd = nameStart;
+
+                    while (nameEnd < definition.Length && (char.IsLetterOrDigit(definition[nameEnd]) || definition[nameEnd] == '_' || definition[nameEnd] == '#' || definition[nameEnd] == '$'))
+                    {
+                        nameEnd++;
+                    }
+
+                    if (nameEnd > nameStart)
+                    {
+                        string name = definition.Substring(nameStart, nameEnd - nameStart);
+
+                        // 全局变量在映射表中没有对应项时用 0 兜底；局部变量统一加 V_ 前缀（与已转换变量保持一致）。
+                        sb.Append(isGlobal ? "0" : $"V_{name}");
+
+                        if (isGlobal && replacedNames.Add(name))
+                        {
+                            this.FeedbackInfo($"T-SQL 全局变量 \"@@{name}\" 在目标库无对应实现，已替换为 0。");
+                        }
+
+                        i = nameEnd - 1;
+                        continue;
+                    }
+                }
+
+                sb.Append(c);
+            }
+
+            return sb.ToString();
         }
 
         private SqlSyntaxError ParseSqlSyntaxError(SqlSyntaxError error, string definition)
