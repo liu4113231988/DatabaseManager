@@ -22,12 +22,21 @@ public class DefaultFullDataSearchService : IFullDataSearchService
         "enum", "citext", "long", "interval",
     };
 
-    public async Task<FullDataSearchResult> SearchAsync(
+    public Task<FullDataSearchResult> SearchAsync(
         ConnectionItem connection,
         string keyword,
         FullDataSearchOptions? options = null,
         Action<string>? onProgress = null,
         CancellationToken cancellationToken = default)
+        // 逐表扫描与逐行匹配耗时较长，整体放到线程池，避免占用 UI 线程。
+        => Task.Run(() => SearchCoreAsync(connection, keyword, options, onProgress, cancellationToken), cancellationToken);
+
+    private async Task<FullDataSearchResult> SearchCoreAsync(
+        ConnectionItem connection,
+        string keyword,
+        FullDataSearchOptions? options,
+        Action<string>? onProgress,
+        CancellationToken cancellationToken)
     {
         options ??= new FullDataSearchOptions();
         var result = new FullDataSearchResult();
