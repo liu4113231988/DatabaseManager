@@ -467,7 +467,10 @@ public partial class QueryTabViewModel : ViewModelBase
         }
         finally
         {
-            RecordHistory(effectiveSql, historyResult, historyError);
+            var historyConnectionName = ConnectionName;
+            var historyDatabaseName = DatabaseName;
+            // 历史写入涉及 SQLite 磁盘 I/O，放到线程池，避免阻塞 UI。
+            await Task.Run(() => RecordHistory(effectiveSql, historyResult, historyError, historyConnectionName, historyDatabaseName));
             _executionCts?.Dispose();
             _executionCts = null;
             IsExecuting = false;
@@ -475,7 +478,7 @@ public partial class QueryTabViewModel : ViewModelBase
     }
 
     /// <summary>把本次执行写入查询历史（服务缺失时忽略）。</summary>
-    private void RecordHistory(string sql, QueryResult? result, string? error)
+    private void RecordHistory(string sql, QueryResult? result, string? error, string connectionName, string databaseName)
     {
         if (_historyService is null)
         {
@@ -486,8 +489,8 @@ public partial class QueryTabViewModel : ViewModelBase
         {
             _historyService.Add(new QueryHistoryEntry
             {
-                ConnectionName = ConnectionName,
-                Database = DatabaseName,
+                ConnectionName = connectionName,
+                Database = databaseName,
                 SqlText = sql,
                 IsSuccess = result is { IsSuccess: true },
                 RowCount = result?.IsNonQuery == true ? result.RowCount : (result?.Rows.Count ?? 0),
