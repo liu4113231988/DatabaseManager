@@ -83,8 +83,8 @@ internal class ContentDialog : Control
 
         var buttonPanel = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Spacing = 8 };
 
-        var okButton = new Button { Content = PrimaryButtonText, MinWidth = 80, Padding = new Thickness(12, 6) };
-        var cancelBtn = new Button { Content = SecondaryButtonText, MinWidth = 80, Padding = new Thickness(12, 6) };
+        var okButton = new Button { Content = PrimaryButtonText, MinWidth = 80, Padding = new Thickness(12, 6), IsDefault = true };
+        var cancelBtn = new Button { Content = SecondaryButtonText, MinWidth = 80, Padding = new Thickness(12, 6), IsCancel = true };
 
         ContentDialogResult result = ContentDialogResult.None;
 
@@ -134,8 +134,8 @@ internal class InputDialog : Window
 
         var buttonPanel = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Spacing = 8 };
 
-        var okButton = new Button { Content = "确定", MinWidth = 80, Padding = new Thickness(12, 6) };
-        var cancelBtn = new Button { Content = "取消", MinWidth = 80, Padding = new Thickness(12, 6) };
+        var okButton = new Button { Content = "确定", MinWidth = 80, Padding = new Thickness(12, 6), IsDefault = true };
+        var cancelBtn = new Button { Content = "取消", MinWidth = 80, Padding = new Thickness(12, 6), IsCancel = true };
 
         okButton.Click += (_, _) => { _result = _textBox.Text; Close(); };
         cancelBtn.Click += (_, _) => { _result = null; Close(); };
