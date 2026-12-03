@@ -9,12 +9,15 @@ using Avalonia.Layout;
 using Avalonia.VisualTree;
 using DatabaseManager.AppCore.Models;
 using DatabaseManager.AppCore.ViewModels;
+using MsBox.Avalonia;
+using MsBox.Avalonia.Enums;
 
 namespace DatabaseManager.Avalonia.Views;
 
 public partial class TableDesignerWindow : Window
 {
     private TableDesignerViewModel? _vm;
+    private bool _closeConfirmed;
 
     public TableDesignerWindow()
     {
@@ -25,6 +28,26 @@ public partial class TableDesignerWindow : Window
     {
         DataContext = vm;
         _vm = vm;
+    }
+
+    protected override async void OnClosing(WindowClosingEventArgs e)
+    {
+        base.OnClosing(e);
+
+        if (e.Cancel || _closeConfirmed || _vm?.HasChanges != true)
+            return;
+
+        e.Cancel = true;
+        var box = MessageBoxManager.GetMessageBoxStandard(
+            "未保存的更改",
+            "表设计有未保存的更改，关闭将放弃这些修改。是否继续？",
+            ButtonEnum.YesNo,
+            MsBox.Avalonia.Enums.Icon.Warning);
+        if (await box.ShowWindowDialogAsync(this) == ButtonResult.Yes)
+        {
+            _closeConfirmed = true;
+            Close();
+        }
     }
 
     private void BtnClose_Click(object? sender, RoutedEventArgs e)
