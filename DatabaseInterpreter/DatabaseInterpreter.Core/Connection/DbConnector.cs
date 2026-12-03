@@ -3,9 +3,7 @@ using Microsoft.Data.SqlClient;
 using Microsoft.Data.Sqlite;
 using Npgsql;
 using Oracle.ManagedDataAccess.Client;
-#if !DATABASE_MANAGER_AOT
 using Kdbndp;
-#endif
 using System;
 using System.Data.Common;
 
@@ -34,7 +32,7 @@ namespace DatabaseInterpreter.Core
 
             string lowerProviderName = this._dbProvider.ProviderName.ToLower();
 #if DATABASE_MANAGER_AOT
-            if (lowerProviderName.Contains("kdbndp") || lowerProviderName.Contains("duckdb") || lowerProviderName.Contains("dmprovider"))
+            if (lowerProviderName.Contains("duckdb") || lowerProviderName.Contains("dmprovider"))
             {
                 throw new NotSupportedException($"Database provider '{this._dbProvider.ProviderName}' is not supported in the Native AOT preview.");
             }
@@ -61,12 +59,10 @@ namespace DatabaseInterpreter.Core
 
                 return dataSource.CreateConnection();
             }
-#if !DATABASE_MANAGER_AOT
             else if (lowerProviderName.Contains("kdbndp"))
             {
                 factory = KdbndpFactory.Instance;
             }
-#endif
             else if(lowerProviderName.Contains("sqlite"))
             {
                 factory = SqliteFactory.Instance;

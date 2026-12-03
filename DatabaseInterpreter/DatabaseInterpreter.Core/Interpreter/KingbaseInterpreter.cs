@@ -9,11 +9,7 @@ namespace DatabaseInterpreter.Core
     /// </summary>
     public class KingbaseInterpreter : PostgresInterpreter
     {
-#if DATABASE_MANAGER_AOT
-        public new const int DEFAULT_PORT = 54321;
-#else
         public new const int DEFAULT_PORT = KingbaseConnectionBuilder.DefaultPort;
-#endif
 
         public KingbaseInterpreter(ConnectionInfo connectionInfo, DbInterpreterOption option)
             : base(connectionInfo, option)
@@ -30,11 +26,7 @@ namespace DatabaseInterpreter.Core
 
         public override DbConnector GetDbConnector()
         {
-#if DATABASE_MANAGER_AOT
-            throw new NotSupportedException("KingbaseES/Kdbndp is not supported in the Native AOT preview.");
-#else
             return new DbConnector(new KingbaseProvider(), new KingbaseConnectionBuilder(), ConnectionInfo);
-#endif
         }
     }
 }

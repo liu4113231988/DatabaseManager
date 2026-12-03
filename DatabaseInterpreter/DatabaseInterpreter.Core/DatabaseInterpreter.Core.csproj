@@ -194,8 +194,7 @@
     <PackageReference Include="MySqlConnector" />
     <PackageReference Include="Npgsql" />
     <PackageReference Include="Npgsql.NetTopologySuite" />
-    <!-- 金仓驱动尚未完成 Native AOT 验收，原生预览版不加载其程序集。 -->
-    <PackageReference Include="SqlSugarCore.Kdbndp" Condition="'$(DatabaseManagerNativeAot)' != 'true'" />
+    <PackageReference Include="Kdbndp_V9" />
     <PackageReference Include="Oracle.ManagedDataAccess.Core" />
     <!-- One native bundle for both plaintext SQLite and SQLCipher-compatible encrypted files. -->
     <PackageReference Include="SQLite3MC.PCLRaw.bundle" />

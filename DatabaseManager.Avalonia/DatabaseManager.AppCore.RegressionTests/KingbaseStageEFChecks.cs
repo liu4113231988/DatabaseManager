@@ -34,7 +34,7 @@ internal static class KingbaseStageEFChecks
             "KingbaseES full-database search must use quoted identifiers, LIKE escaping and LIMIT.");
         Check(KingbaseSupportStatus.DatabaseType == DatabaseType.KingbaseES, "Release status must identify KingbaseES.");
         Check(!KingbaseSupportStatus.IsInstanceVerified, "Release status must not claim real-instance verification before V8 acceptance.");
-        Check(KingbaseSupportStatus.GetReleaseNote().Contains("SqlSugarCore.Kdbndp", StringComparison.Ordinal)
+        Check(KingbaseSupportStatus.GetReleaseNote().Contains("Kdbndp_V9", StringComparison.Ordinal)
               && KingbaseSupportStatus.GetReleaseNote().Contains("实例验收待补", StringComparison.Ordinal),
             "Release note must state code-level status and pending instance verification.");
         Check(KingbaseCompatibilityModes.GetAdminFeatureBlockReason("Oracle") is not null

@@ -8,7 +8,7 @@ namespace DatabaseManager.AppCore.Services;
 /// </summary>
 public static class KingbaseSupportStatus
 {
-    public const string DriverPackage = "SqlSugarCore.Kdbndp 9.3.8.413";
+    public const string DriverPackage = "Kdbndp_V9 10.0.1.1011";
     public const string DefaultPort = "54321";
 
     public static DatabaseType DatabaseType => DatabaseType.KingbaseES;

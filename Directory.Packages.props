@@ -24,6 +24,7 @@
     <PackageVersion Include="FontAwesome.Sharp" Version="6.6.0" />
     <PackageVersion Include="Hogimn.Sql.Formatter" Version="2.0.5" />
     <PackageVersion Include="Humanizer.Core" Version="3.0.10" />
+    <PackageVersion Include="Kdbndp_V9" Version="10.0.1.1011" />
     <PackageVersion Include="MessageBox.Avalonia" Version="12.1.0" />
     <PackageVersion Include="Microsoft.Data.SqlClient" Version="7.1.1" />
     <PackageVersion Include="Microsoft.Data.Sqlite.Core" Version="10.0.14" />
@@ -43,7 +44,6 @@
     <PackageVersion Include="SqlCodeEditor" Version="2.1.0" />
     <PackageVersion Include="SQLite3MC.PCLRaw.bundle" Version="2.6.1" />
     <PackageVersion Include="SqlParserSharp" Version="2.2.0" />
-    <PackageVersion Include="SqlSugarCore.Kdbndp" Version="9.3.8.413" />
     <PackageVersion Include="SSH.NET" Version="2026.0.0" />
     <PackageVersion Include="System.Data.Odbc" Version="10.0.14" />
     <PackageVersion Include="System.Security.Cryptography.ProtectedData" Version="10.0.14" />

@@ -13,7 +13,7 @@ KingbaseES 官方提供 ADO.NET 数据提供程序 `Kdbndp`，包含 `KdbndpConn
 
 ### 当前实现记录（A–D）
 
-- 已引入并实际编译 `SqlSugarCore.Kdbndp 9.3.8.413` 中的供应商驱动，新增 `KingbaseES`、`KingbaseProvider`、`KingbaseConnectionBuilder` 和独立解释器；默认端口为 `54321`，仍允许用户按实例配置覆盖。
+- 已引入并实际编译官方 `Kdbndp_V9 10.0.1.1011` 驱动，新增 `KingbaseES`、`KingbaseProvider`、`KingbaseConnectionBuilder` 和独立解释器；默认端口为 `54321`，仍允许用户按实例配置覆盖。Native AOT 已包含该驱动，真实实例验收仍待补。
 - 连接窗口已提供 `Auto / Postgres / Oracle / SqlServer` 模式标记，并随连接侧车信息持久化。该值只描述目标服务端，**不会**试图在客户端切换兼容模式。
 - `Auto` 与 `Postgres` 当前复用已接入的 PG catalog 路径；Oracle、SQL Server 模式在保存、测试和加载数据库前被拦截，且连接服务也会执行相同拦截，避免其他调用路径错误执行 PG 系统目录 SQL。
 - 对象树 Schema 枚举、执行计划与只读查询剖析已接入 PG 兼容路径。表、视图、列、索引、约束、触发器、序列、函数和过程仍须用真实 V8 基准库逐项验证，未验证前不可标记为已完全支持。
@@ -60,7 +60,7 @@ KingbaseES 官方提供 ADO.NET 数据提供程序 `Kdbndp`，包含 `KdbndpConn
 
 ### 阶段 A：技术预研与决策（2–4 人日）　✅ 代码级已完成 / 🔲 实例验证待补
 1. 获取目标客户实际使用的 KingbaseES 版本、兼容模式、部署 OS、字符集、TLS、认证方式和管理员权限模型。　🔲 待客户确认
-2. 从官方渠道取得与 .NET 8 匹配的 `Kdbndp` NuGet 包或离线包；核验许可证、发布源、签名、依赖及 Linux 运行兼容性。　✅ 已完成（驱动已引入并编译 `SqlSugarCore.Kdbndp 9.3.8.413`）
+2. 从官方渠道取得与 .NET 8 匹配的 `Kdbndp` NuGet 包或离线包；核验许可证、发布源、签名、依赖及 Linux 运行兼容性。　⚠️ 部分完成（已切换到官方 `Kdbndp_V9 10.0.1.1011`，并通过 Native AOT 发布与 SQLite 烟测；许可证、签名与 Linux 运行兼容性仍待核验）
 3. 建立两套隔离实例：普通业务账号与 DBA/监控账号；准备含 Schema、表、视图、函数、触发器、序列、注释、中文标识符和大字段的基准库。　🔲 待实例
 4. 执行最小驱动探针：打开连接、参数化 SELECT、事务提交回滚、异步 reader、多结果集、取消、超时、TLS。　🔲 待 V8 实例验证
 5. 输出“PG 兼容模式首期”ADR；若关键 catalog 或驱动异步行为不满足，暂停后续开发。　✅ 已完成（本计划即 ADR）
