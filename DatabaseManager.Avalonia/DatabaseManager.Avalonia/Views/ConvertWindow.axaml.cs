@@ -1,6 +1,8 @@
+using System.Collections.Specialized;
 using Avalonia.Controls;
 using Avalonia.Controls.Templates;
 using Avalonia.Interactivity;
+using Avalonia.Threading;
 using DatabaseManager.AppCore.Models;
 using DatabaseManager.AppCore.ViewModels;
 using MsBox.Avalonia;
@@ -36,6 +38,11 @@ public partial class ConvertWindow : Window
         ComboTarget.SelectionChanged += ComboTarget_SelectionChanged;
         ComboMode.SelectionChanged += ComboMode_SelectionChanged;
 
+        if (_vm is not null)
+        {
+            _vm.Logs.CollectionChanged += Logs_CollectionChanged;
+        }
+
         await RefreshAsync();
     }
 
@@ -47,6 +54,43 @@ public partial class ConvertWindow : Window
         ComboSource.SelectionChanged -= ComboSource_SelectionChanged;
         ComboTarget.SelectionChanged -= ComboTarget_SelectionChanged;
         ComboMode.SelectionChanged -= ComboMode_SelectionChanged;
+
+        if (_vm is not null)
+        {
+            _vm.Logs.CollectionChanged -= Logs_CollectionChanged;
+        }
+    }
+
+    private void Logs_CollectionChanged(object? sender, NotifyCollectionChangedEventArgs e)
+    {
+        if (e.Action == NotifyCollectionChangedAction.Add)
+        {
+            ScrollLogsToEnd();
+        }
+    }
+
+    private void MainTabs_SelectionChanged(object? sender, SelectionChangedEventArgs e)
+    {
+        // 切换到“转换日志”页时，直接定位到最新日志。
+        if (MainTabs.SelectedIndex == 1)
+        {
+            ScrollLogsToEnd();
+        }
+    }
+
+    /// <summary>把日志列表滚动到底部；延后到布局完成后执行，确保新增项已生成容器。</summary>
+    private void ScrollLogsToEnd()
+    {
+        if (_vm is null || _vm.Logs.Count == 0)
+            return;
+
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (_vm.Logs.Count > 0)
+            {
+                LogList.ScrollIntoView(_vm.Logs[^1]);
+            }
+        }, DispatcherPriority.Background);
     }
 
     /// <summary>

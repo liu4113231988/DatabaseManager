@@ -227,7 +227,8 @@ public partial class ConvertViewModel : ToolViewModelBase
 
             if (!result.IsSuccess)
             {
-                StatusMessage = result.Message;
+                // 错误详情只写入转换日志（保持多行可读），状态栏只给简短提示，避免单独占据一块面板。
+                StatusMessage = "生成预览失败，详见转换日志。";
                 AppendLog(result.Message);
                 HasPreview = false;
                 PreviewTables.Clear();
@@ -245,8 +246,8 @@ public partial class ConvertViewModel : ToolViewModelBase
         }
         catch (Exception ex)
         {
-            StatusMessage = $"生成预览失败：{ex.Message}";
-            AppendLog(StatusMessage);
+            StatusMessage = "生成预览失败，详见转换日志。";
+            AppendLog(ex.ToString());
             HasPreview = false;
             PreviewTables.Clear();
         }
@@ -466,12 +467,25 @@ public partial class ConvertViewModel : ToolViewModelBase
                     StatusMessage = "转换已取消。";
                     run.ResultSummary = "转换已取消。";
                 }
+                else if (result.ResultType == ConvertResultType.Error)
+                {
+                    // 错误详情（可能含多行 SQL/堆栈）作为日志追加，状态栏与任务摘要保持简短。
+                    StatusMessage = "转换失败，详见转换日志。";
+                    AppendLog(result.Message);
+                    run.ResultSummary = "转换失败，详见转换日志。";
+                }
                 else
                 {
                     StatusMessage = result.Message;
                     AppendLog(result.Message);
                     run.ResultSummary = result.Message;
                 }
+            }
+            catch (Exception ex)
+            {
+                StatusMessage = "转换失败，详见转换日志。";
+                AppendLog(ex.ToString());
+                throw;
             }
             finally
             {

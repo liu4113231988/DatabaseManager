@@ -99,7 +99,7 @@
         </Border>
 
         <!-- 中部：TabControl（预览 / 日志） -->
-        <TabControl x:Name="MainTabs">
+        <TabControl x:Name="MainTabs" SelectionChanged="MainTabs_SelectionChanged">
 
             <!-- Schema 预览页 -->
             <TabItem Header="Schema 预览" IsEnabled="{Binding HasPreview}">
@@ -168,7 +168,7 @@
             <!-- 日志页 -->
             <TabItem Header="转换日志">
                 <Border Classes="surface" Padding="4">
-                    <ListBox ItemsSource="{Binding Logs}"
+                    <ListBox x:Name="LogList" ItemsSource="{Binding Logs}"
                              ScrollViewer.HorizontalScrollBarVisibility="Disabled"
                              ScrollViewer.VerticalScrollBarVisibility="Auto">
                         <ListBox.ItemTemplate>

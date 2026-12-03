@@ -138,7 +138,8 @@ public class DefaultConvertService : IConvertService
         {
             result.ResultType = ConvertResultType.Error;
             result.Message = $"转换失败：{ex.Message}";
-            Feedback(result, onFeedback, result.Message);
+            // 完整异常（含堆栈、内部异常）作为一条日志反馈，便于界面多行展示与定位。
+            Feedback(result, onFeedback, ex.ToString());
             return result;
         }
     }
@@ -237,7 +238,8 @@ public class DefaultConvertService : IConvertService
             result.IsSuccess = false;
             result.ResultType = ConvertResultType.Error;
             result.Message = $"生成预览失败：{ex.Message}";
-            Feedback(result, onFeedback, result.Message);
+            // 完整异常（含堆栈、内部异常）作为一条日志反馈，便于界面多行展示与定位。
+            Feedback(result, onFeedback, ex.ToString());
             return result;
         }
     }
