@@ -139,10 +139,10 @@ namespace DatabaseManager.Forms
 
         private async void btnGenerate_Click(object sender, EventArgs e)
         {
-            await Task.Run(() => this.GenerateScripts());
+            await this.GenerateScripts();
         }
 
-        private async void GenerateScripts()
+        private async Task GenerateScripts()
         {
             SchemaInfo schemaInfo = this.tvDbObjects.GetSchemaInfo();
 

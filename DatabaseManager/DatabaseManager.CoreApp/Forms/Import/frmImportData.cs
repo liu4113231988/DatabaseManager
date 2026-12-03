@@ -24,6 +24,7 @@ namespace DatabaseManager.Forms
         private Table table;
         private CancellationTokenSource cancellationTokenSource;
         private List<Table> tables;
+        private bool isBusy = false;
 
         public DatabaseInterpreter.Utility.FeedbackHandler OnFeedback;
 
@@ -158,7 +159,7 @@ namespace DatabaseManager.Forms
             return true;
         }
 
-        private void btnOK_Click(object sender, EventArgs e)
+        private async void btnOK_Click(object sender, EventArgs e)
         {
             string filePath = this.txtFilePath.Text;
 
@@ -173,10 +174,10 @@ namespace DatabaseManager.Forms
                 return;
             }
 
-            Task.Run(() => { this.Import(); });
+            await this.Import();
         }
 
-        private async void Import()
+        private async Task Import()
         {
             string filePath = this.txtFilePath.Text;           
 
@@ -190,45 +191,66 @@ namespace DatabaseManager.Forms
                 }
             }
 
-            SourceFileInfo info = new SourceFileInfo();
+            this.isBusy = true;
+            this.btnOK.Enabled = false;
+            this.btnCancel.Enabled = true;
 
-            info.FilePath = filePath;
-            info.FirstRowIsColumnName = this.chkFirstRowIsColumnName.Checked;
-
-            DataImporter importer = new DataImporter();
-
-            importer.Subscribe(this);
-
-            this.cancellationTokenSource = new CancellationTokenSource();
-
-            var token = this.cancellationTokenSource.Token;
-
-            (bool Success, DataValidateResult ValidateResult) = await importer.Import(this.dbInterpreter, table, info, columnMappings, token);
-
-            if (!token.IsCancellationRequested)
+            try
             {
-                if (Success)
-                {
-                    MessageBox.Show("Import successfully.");
-                }
-                else
-                {
-                    MessageBox.Show("Import failed!");
+                SourceFileInfo info = new SourceFileInfo();
 
-                    if (ValidateResult != null && ValidateResult.IsValid == false)
+                info.FilePath = filePath;
+                info.FirstRowIsColumnName = this.chkFirstRowIsColumnName.Checked;
+
+                DataImporter importer = new DataImporter();
+
+                importer.Subscribe(this);
+
+                this.cancellationTokenSource = new CancellationTokenSource();
+
+                var token = this.cancellationTokenSource.Token;
+
+                (bool Success, DataValidateResult ValidateResult) = await importer.Import(this.dbInterpreter, table, info, columnMappings, token);
+
+                if (!token.IsCancellationRequested)
+                {
+                    if (Success)
                     {
-                        string resultFilePath = importer.WriteValidateResultToExcel(ValidateResult, table, info.FirstRowIsColumnName, columnMappings);
+                        MessageBox.Show("Import successfully.");
+                    }
+                    else
+                    {
+                        MessageBox.Show("Import failed!");
 
-                        if (File.Exists(resultFilePath))
+                        if (ValidateResult != null && ValidateResult.IsValid == false)
                         {
-                            FileHelper.OpenFile(resultFilePath);
+                            string resultFilePath = importer.WriteValidateResultToExcel(ValidateResult, table, info.FirstRowIsColumnName, columnMappings);
+
+                            if (File.Exists(resultFilePath))
+                            {
+                                FileHelper.OpenFile(resultFilePath);
+                            }
                         }
                     }
                 }
+                else
+                {
+                    this.Feedback("Task has been canceled.");
+                }
             }
-            else
+            catch (Exception ex)
             {
-                this.Feedback("Task has been canceled.");
+                string message = ExceptionHelper.GetExceptionDetails(ex);
+
+                LogHelper.LogError(message);
+
+                MessageBox.Show("Error:" + message);
+            }
+            finally
+            {
+                this.isBusy = false;
+                this.btnOK.Enabled = true;
+                this.btnCancel.Enabled = false;
             }
         }
 
@@ -238,6 +260,23 @@ namespace DatabaseManager.Forms
             {
                 await this.cancellationTokenSource.CancelAsync();
             }
+        }
+
+        protected override void OnFormClosing(FormClosingEventArgs e)
+        {
+            if (this.isBusy)
+            {
+                if (MessageBox.Show("The task is still running. Are you sure to cancel and close?", "Confirm", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) == DialogResult.Yes)
+                {
+                    this.cancellationTokenSource?.Cancel();
+                }
+                else
+                {
+                    e.Cancel = true;
+                }
+            }
+
+            base.OnFormClosing(e);
         }
 
         public void OnNext(FeedbackInfo value)

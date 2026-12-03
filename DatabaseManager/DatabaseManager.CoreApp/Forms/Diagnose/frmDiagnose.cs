@@ -14,6 +14,7 @@ namespace DatabaseManager.Forms
         private ConnectionInfo connectionInfo { get; set; }
         private string schema;
         private DbManager dbManager = null;
+        private bool isBusy = false;
 
         public frmDiagnose(DatabaseType databaseType, ConnectionInfo connectionInfo, string schema)
         {
@@ -99,6 +100,7 @@ namespace DatabaseManager.Forms
 
             try
             {
+                this.isBusy = true;
                 this.btnStart.Enabled = false;
 
                 TableDiagnoseResult result = await dbManager.DiagnoseTable(this.databaseType, this.connectionInfo, this.schema, diagnoseType);
@@ -125,6 +127,7 @@ namespace DatabaseManager.Forms
             }
             finally
             {
+                this.isBusy = false;
                 this.btnStart.Enabled = true;
             }
         }
@@ -150,6 +153,7 @@ namespace DatabaseManager.Forms
 
             try
             {
+                this.isBusy = true;
                 this.btnStart.Enabled = false;
 
                 List<ScriptDiagnoseResult> results = await dbManager.DiagnoseScript(this.databaseType, this.connectionInfo, this.schema, diagnoseType);
@@ -177,13 +181,31 @@ namespace DatabaseManager.Forms
             }
             finally
             {
+                this.isBusy = false;
                 this.btnStart.Enabled = true;
             }
         }
 
         private void btnClose_Click(object sender, EventArgs e)
         {
+            if (this.isBusy)
+            {
+                MessageBox.Show("The diagnose is still running. Please wait until it is completed.", "Information", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+
             this.Close();
+        }
+
+        protected override void OnFormClosing(FormClosingEventArgs e)
+        {
+            if (this.isBusy)
+            {
+                MessageBox.Show("The diagnose is still running. Please wait until it is completed.", "Information", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                e.Cancel = true;
+            }
+
+            base.OnFormClosing(e);
         }
     }
 }

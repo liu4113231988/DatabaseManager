@@ -17,6 +17,7 @@ namespace DatabaseManager
     {
         private ConnectionInfo connectionInfo;
         private CancellationTokenSource cancellationTokenSource;
+        private bool isBusy = false;
 
         public frmCodeGenerator()
         {
@@ -95,7 +96,7 @@ namespace DatabaseManager
             }
         }
 
-        private void btnGenerate_Click(object sender, EventArgs e)
+        private async void btnGenerate_Click(object sender, EventArgs e)
         {
             string outputFolder = this.txtOutputFolder.Text;
 
@@ -113,62 +114,81 @@ namespace DatabaseManager
                 return;
             }
 
-            Task.Run(async () => { this.Generate(schemaInfo); });
+            await this.Generate(schemaInfo);
         }
 
-        private async void Generate(SchemaInfo schemaInfo)
+        private async Task Generate(SchemaInfo schemaInfo)
         {
-            string outputFolder = this.txtOutputFolder.Text;
+            this.isBusy = true;
+            this.btnGenerate.Enabled = false;
+            this.btnCancel.Enabled = true;
 
-            CodeGenerateOption option = new CodeGenerateOption();
-            option.OutputFolder = this.txtOutputFolder.Text.Trim();
-            option.Language = (ProgrammingLanguage)Enum.Parse(typeof(ProgrammingLanguage), this.cboLanguage.Text);
-            option.Namespace = this.txtNamespance.Text.Trim();
-            option.GenerateComments = this.chkGenerateComments.Checked;
-            option.Tables = schemaInfo.Tables;
-            option.Views = schemaInfo.Views;
-
-            this.cancellationTokenSource = new CancellationTokenSource();
-
-            var token = this.cancellationTokenSource.Token;
-
-            DbInterpreterOption dbInterpreterOption = new DbInterpreterOption() 
-            { 
-                ObjectFetchMode = option.GenerateComments? DatabaseObjectFetchMode.Details: DatabaseObjectFetchMode.Simple
-            };
-
-            DbInterpreter dbInterpreter = DbInterpreterHelper.GetDbInterpreter(this.dbConnectionProfile.DatabaseType, this.connectionInfo, dbInterpreterOption);
-
-            if(option.GenerateComments && schemaInfo.Tables.Any())
+            try
             {
-                SchemaInfoFilter filter = new SchemaInfoFilter()
+                CodeGenerateOption option = new CodeGenerateOption();
+                option.OutputFolder = this.txtOutputFolder.Text.Trim();
+                option.Language = (ProgrammingLanguage)Enum.Parse(typeof(ProgrammingLanguage), this.cboLanguage.Text);
+                option.Namespace = this.txtNamespance.Text.Trim();
+                option.GenerateComments = this.chkGenerateComments.Checked;
+                option.Tables = schemaInfo.Tables;
+                option.Views = schemaInfo.Views;
+
+                this.cancellationTokenSource = new CancellationTokenSource();
+
+                var token = this.cancellationTokenSource.Token;
+
+                DbInterpreterOption dbInterpreterOption = new DbInterpreterOption()
                 {
-                    TableNames = schemaInfo.Tables.Select(item => item.Name).ToArray()                   
+                    ObjectFetchMode = option.GenerateComments ? DatabaseObjectFetchMode.Details : DatabaseObjectFetchMode.Simple
                 };
 
-                option.Tables = await dbInterpreter.GetTablesAsync(filter);               
-            }            
+                DbInterpreter dbInterpreter = DbInterpreterHelper.GetDbInterpreter(this.dbConnectionProfile.DatabaseType, this.connectionInfo, dbInterpreterOption);
 
-            CodeGenerator codeGenerator = new CodeGenerator(dbInterpreter, option);
-
-            codeGenerator.Subscribe(this);
-
-            CodeGenerateResult result = await codeGenerator.Generate(token);
-
-            if (!token.IsCancellationRequested)
-            {
-                if (result.IsOK)
+                if (option.GenerateComments && schemaInfo.Tables.Any())
                 {
-                    MessageBox.Show("Generated successfully.");
+                    SchemaInfoFilter filter = new SchemaInfoFilter()
+                    {
+                        TableNames = schemaInfo.Tables.Select(item => item.Name).ToArray()
+                    };
+
+                    option.Tables = await dbInterpreter.GetTablesAsync(filter);
+                }
+
+                CodeGenerator codeGenerator = new CodeGenerator(dbInterpreter, option);
+
+                codeGenerator.Subscribe(this);
+
+                CodeGenerateResult result = await codeGenerator.Generate(token);
+
+                if (!token.IsCancellationRequested)
+                {
+                    if (result.IsOK)
+                    {
+                        MessageBox.Show("Generated successfully.");
+                    }
+                    else
+                    {
+                        MessageBox.Show("Generated failed.");
+                    }
                 }
                 else
                 {
-                    MessageBox.Show("Generated failed.");
+                    MessageBox.Show("Task has been canceled.");
                 }
             }
-            else
+            catch (Exception ex)
             {
-                MessageBox.Show("Task has been canceled.");
+                string message = ExceptionHelper.GetExceptionDetails(ex);
+
+                LogHelper.LogError(message);
+
+                MessageBox.Show("Error:" + message);
+            }
+            finally
+            {
+                this.isBusy = false;
+                this.btnGenerate.Enabled = true;
+                this.btnCancel.Enabled = false;
             }
         }
 
@@ -195,6 +215,23 @@ namespace DatabaseManager
             {
                 await this.cancellationTokenSource.CancelAsync();
             }
+        }
+
+        protected override void OnFormClosing(FormClosingEventArgs e)
+        {
+            if (this.isBusy)
+            {
+                if (MessageBox.Show("The task is still running. Are you sure to cancel and close?", "Confirm", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) == DialogResult.Yes)
+                {
+                    this.cancellationTokenSource?.Cancel();
+                }
+                else
+                {
+                    e.Cancel = true;
+                }
+            }
+
+            base.OnFormClosing(e);
         }
 
         private void dbConnectionProfile_ProfileSelectedChanged(object sender, DatabaseInterpreter.Model.ConnectionInfo connectionInfo)

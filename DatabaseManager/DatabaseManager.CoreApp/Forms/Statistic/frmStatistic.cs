@@ -14,6 +14,7 @@ namespace DatabaseManager.Forms
         private ConnectionInfo connectionInfo { get; set; }
         private string schema;
         private DbStatistic statistic;
+        private bool isBusy = false;
 
         public frmStatistic(DatabaseType databaseType, ConnectionInfo connectionInfo, string schema)
         {
@@ -33,6 +34,9 @@ namespace DatabaseManager.Forms
 
         private async void btnStart_Click(object sender, EventArgs e)
         {
+            this.isBusy = true;
+            this.btnStart.Enabled = false;
+
             try
             {
                 if (this.rbTableRowCount.Checked)
@@ -68,11 +72,33 @@ namespace DatabaseManager.Forms
 
                 MessageBox.Show(errMsg);               
             }
+            finally
+            {
+                this.isBusy = false;
+                this.btnStart.Enabled = true;
+            }
         }
 
         private void btnClose_Click(object sender, EventArgs e)
         {
+            if (this.isBusy)
+            {
+                MessageBox.Show("The statistic is still running. Please wait until it is completed.", "Information", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+
             this.Close();
+        }
+
+        protected override void OnFormClosing(FormClosingEventArgs e)
+        {
+            if (this.isBusy)
+            {
+                MessageBox.Show("The statistic is still running. Please wait until it is completed.", "Information", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                e.Cancel = true;
+            }
+
+            base.OnFormClosing(e);
         }
     }
 }

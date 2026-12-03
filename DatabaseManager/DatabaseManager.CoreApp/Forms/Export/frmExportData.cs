@@ -28,6 +28,7 @@ namespace DatabaseManager.Forms
         private List<TableColumn> columns;
         private bool showScope = true;
         private DataTable dataTable;        
+        private bool isBusy = false;
 
         public DatabaseInterpreter.Utility.FeedbackHandler OnFeedback;
         public ExportDataRequiredHandler ExportDataRequired;
@@ -189,7 +190,7 @@ namespace DatabaseManager.Forms
             }
         }
 
-        private void btnOK_Click(object sender, EventArgs e)
+        private async void btnOK_Click(object sender, EventArgs e)
         {
             string filePath = this.txtFilePath.Text;
 
@@ -210,124 +211,156 @@ namespace DatabaseManager.Forms
                 }
             }
 
-            Task.Run(() =>
-            {
-                this.ExportData();
-            });
+            await this.ExportData();
         }
 
-        private async void ExportData()
+        private async Task ExportData()
         {
+            this.isBusy = true;
             this.btnOK.Enabled = false;
             this.btnCancel.Enabled = true;
 
-            this.option.FileType = (ExportFileType)Enum.Parse(typeof(ExportFileType), this.cboFileType.Text);
-            this.option.ShowColumnNames = this.chkShowColumnName.Checked;
-            this.option.FilePath = this.txtFilePath.Text;
-
-            this.option.ExportAllThatMeetCondition = this.rbAllPages.Checked;
-
-            if (this.rbPageNumberRange.Checked)
+            try
             {
-                this.option.PageNumbers = this.GetPageNumbers();
-            }
+                this.option.FileType = (ExportFileType)Enum.Parse(typeof(ExportFileType), this.cboFileType.Text);
+                this.option.ShowColumnNames = this.chkShowColumnName.Checked;
+                this.option.FilePath = this.txtFilePath.Text;
 
-            List<DataExportColumn> columns = new List<DataExportColumn>();
+                this.option.ExportAllThatMeetCondition = this.rbAllPages.Checked;
 
-            List<string> displayNames = new List<string>();
-
-            foreach (DataGridViewRow row in this.dgvColumns.Rows)
-            {
-                bool isChecked = Convert.ToBoolean(row.Cells[this.colSelect.Name].Value);
-
-                if (isChecked)
+                if (this.rbPageNumberRange.Checked)
                 {
-                    DataExportColumn column = new DataExportColumn();
+                    this.option.PageNumbers = this.GetPageNumbers();
+                }
 
-                    column.ColumnName = DataGridViewHelper.GetCellStringValue(row.Cells[this.colColumnName.Name]);
-                    column.DisplayName = DataGridViewHelper.GetCellStringValue(row.Cells[this.colDisplayName.Name]);
+                List<DataExportColumn> columns = new List<DataExportColumn>();
 
-                    if (this.columns != null)
+                List<string> displayNames = new List<string>();
+
+                foreach (DataGridViewRow row in this.dgvColumns.Rows)
+                {
+                    bool isChecked = Convert.ToBoolean(row.Cells[this.colSelect.Name].Value);
+
+                    if (isChecked)
                     {
-                        column.DataType = this.columns.FirstOrDefault(item => item.Name == column.ColumnName)?.DataType;
-                    }
+                        DataExportColumn column = new DataExportColumn();
 
-                    columns.Add(column);
+                        column.ColumnName = DataGridViewHelper.GetCellStringValue(row.Cells[this.colColumnName.Name]);
+                        column.DisplayName = DataGridViewHelper.GetCellStringValue(row.Cells[this.colDisplayName.Name]);
 
-                    if (!string.IsNullOrEmpty(column.DisplayName))
-                    {
-                        if (displayNames.Contains(column.DisplayName))
+                        if (this.columns != null)
                         {
-                            MessageBox.Show($@"Display name ""{column.DisplayName}"" is duplicated.");
-                            return;
+                            column.DataType = this.columns.FirstOrDefault(item => item.Name == column.ColumnName)?.DataType;
+                        }
+
+                        columns.Add(column);
+
+                        if (!string.IsNullOrEmpty(column.DisplayName))
+                        {
+                            if (displayNames.Contains(column.DisplayName))
+                            {
+                                MessageBox.Show($@"Display name ""{column.DisplayName}"" is duplicated.");
+                                return;
+                            }
+                            else
+                            {
+                                displayNames.Add(column.DisplayName);
+                            }
+                        }
+                    }
+                }
+
+                if (columns.Count == 0)
+                {
+                    MessageBox.Show("No column selected.");
+                    return;
+                }
+
+                DataExporter exporter = new DataExporter();
+
+                exporter.Subscribe(this);
+
+                this.cancellationTokenSource = new CancellationTokenSource();
+
+                var token = this.cancellationTokenSource.Token;
+
+                DataExportResult result = null;
+
+                if (this.tableOrView != null)
+                {
+                    result = await exporter.Export(this.dbInterpreter, this.tableOrView, columns, this.option, token);
+                }
+                else if (this.dataTable != null)
+                {
+                    if (this.dataTable.Rows.Count == 0)
+                    {
+                        if (this.ExportDataRequired != null)
+                        {
+                            DataTable table = await this.ExportDataRequired(option, columns);
+
+                            this.Feedback("Start to export...");
+
+                            result = await Task.Run(() => exporter.Export(table, columns, option));
+
+                            this.Feedback("End export.");
+                        }
+                    }
+                }
+
+                if (!token.IsCancellationRequested)
+                {
+                    if (result != null)
+                    {
+                        if (result.IsOK)
+                        {
+                            MessageBox.Show("Export successfully.");
+
+                            this.Feedback("");
                         }
                         else
                         {
-                            displayNames.Add(column.DisplayName);
+                            MessageBox.Show("Export failed.");
+
+                            this.Feedback(new FeedbackInfo() { Message = result.Message, InfoType = FeedbackInfoType.Error });
                         }
                     }
                 }
-            }
-
-            if (columns.Count == 0)
-            {
-                MessageBox.Show("No column selected.");
-                return;
-            }
-
-            DataExporter exporter = new DataExporter();
-
-            exporter.Subscribe(this);
-
-            this.cancellationTokenSource = new CancellationTokenSource();
-
-            var token = this.cancellationTokenSource.Token;
-
-            DataExportResult result = null;
-
-            if (this.tableOrView != null)
-            {
-                result = await exporter.Export(this.dbInterpreter, this.tableOrView, columns, this.option, token);
-            }
-            else if (this.dataTable != null)
-            {
-                if (this.dataTable.Rows.Count == 0)
+                else
                 {
-                    if (this.ExportDataRequired != null)
-                    {
-                        DataTable table = await this.ExportDataRequired(option, columns);
-
-                        this.Feedback("Start to export...");
-
-                        result = exporter.Export(table, columns, option);
-
-                        this.Feedback("End export.");
-                    }
+                    this.Feedback("Task has been canceled.");
                 }
             }
-
-            if (!token.IsCancellationRequested)
+            catch (Exception ex)
             {
-                if (result.IsOK)
-                {
-                    MessageBox.Show("Export successfully.");
+                string message = ExceptionHelper.GetExceptionDetails(ex);
 
-                    this.Feedback("");
+                LogHelper.LogError(message);
+
+                MessageBox.Show("Error:" + message);
+            }
+            finally
+            {
+                this.isBusy = false;
+                this.btnOK.Enabled = true;
+                this.btnCancel.Enabled = false;
+            }
+        }
+
+        protected override void OnFormClosing(FormClosingEventArgs e)
+        {
+            if (this.isBusy)
+            {
+                if (MessageBox.Show("The task is still running. Are you sure to cancel and close?", "Confirm", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) == DialogResult.Yes)
+                {
+                    this.cancellationTokenSource?.Cancel();
                 }
                 else
                 {
-                    MessageBox.Show("Export failed.");
-
-                    this.Feedback(new FeedbackInfo() { Message = result.Message, InfoType = FeedbackInfoType.Error });
+                    e.Cancel = true;
                 }
             }
-            else
-            {
-                this.Feedback("Task has been canceled.");
-            }
 
-            this.btnOK.Enabled = true;
-            this.btnCancel.Enabled = false;
+            base.OnFormClosing(e);
         }
 
         private List<long> GetPageNumbers()

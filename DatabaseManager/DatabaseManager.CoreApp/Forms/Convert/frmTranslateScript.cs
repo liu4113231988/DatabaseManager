@@ -19,6 +19,7 @@ namespace DatabaseManager.Forms
     public partial class frmTranslateScript : Form
     {
         private bool isPasting = false;
+        private bool isBusy = false;
         private delegate void AddNodeDelegate();
 
         public frmTranslateScript()
@@ -75,11 +76,11 @@ namespace DatabaseManager.Forms
             this.StartTranslate();
         }
 
-        private void StartTranslate()
+        private async void StartTranslate()
         {
             if (this.ValidateInputs())
             {
-                Task.Run(() => this.Translate());
+                await this.Translate();
             }
         }
 
@@ -111,40 +112,27 @@ namespace DatabaseManager.Forms
             return true;
         }
 
-        private void Translate()
+        private async Task Translate()
         {
             string sourceDbTypeName = this.cboSourceDbType.Text;
             string targetDbTypeName = this.cboTargetDbType.Text;
             string sourceScript = this.txtSource.Text.Trim();
 
+            var sourceDbType = (DatabaseType)Enum.Parse(typeof(DatabaseType), sourceDbTypeName);
+            var targetDbType = (DatabaseType)Enum.Parse(typeof(DatabaseType), targetDbTypeName);
+
+            this.isBusy = true;
             this.btnTranlate.Enabled = false;
             this.ClearSelection(this.txtSource);
             this.txtTarget.Text = "";
 
-            var sourceDbType = (DatabaseType)Enum.Parse(typeof(DatabaseType), sourceDbTypeName);
-            var targetDbType = (DatabaseType)Enum.Parse(typeof(DatabaseType), targetDbTypeName);
-
             try
             {
-                TranslateManager translateManager = new TranslateManager();
-
-                TranslateResult result = translateManager.Translate(sourceDbType, targetDbType, sourceScript);
+                TranslateResult result = await Task.Run(() => new TranslateManager().Translate(sourceDbType, targetDbType, sourceScript));
 
                 string resultData = result.Data?.ToString();
 
-                Action setTargetText = () =>
-                {
-                     this.txtTarget.Text = resultData;
-                };
-
-                if(this.txtTarget.InvokeRequired)
-                {
-                    this.txtTarget.Invoke(setTargetText);
-                }
-                else
-                {
-                    setTargetText();
-                }                 
+                this.txtTarget.Text = resultData;
 
                 if (result.HasError)
                 {
@@ -163,7 +151,7 @@ namespace DatabaseManager.Forms
 
                 if (this.chkValidateScriptsAfterTranslated.Checked)
                 {
-                    this.ValidateScripts(targetDbType);
+                    await this.ValidateScripts(targetDbType);
                 }
 
                 this.SetHighlighting(this.txtTarget, this.cboTargetDbType.Text);
@@ -176,11 +164,12 @@ namespace DatabaseManager.Forms
             }
             finally
             {
+                this.isBusy = false;
                 this.btnTranlate.Enabled = true;
             }
         }
 
-        private async void ValidateScripts(DatabaseType databaseType, bool showMessageBox = false)
+        private async Task ValidateScripts(DatabaseType databaseType, bool showMessageBox = false)
         {
             string script = this.txtTarget.Text.Trim();
 
@@ -216,7 +205,24 @@ namespace DatabaseManager.Forms
 
         private void btnClose_Click(object sender, EventArgs e)
         {
+            if (this.isBusy)
+            {
+                MessageBox.Show("The translation is still running. Please wait until it is completed.", "Information", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+
             this.Close();
+        }
+
+        protected override void OnFormClosing(FormClosingEventArgs e)
+        {
+            if (this.isBusy)
+            {
+                MessageBox.Show("The translation is still running. Please wait until it is completed.", "Information", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                e.Cancel = true;
+            }
+
+            base.OnFormClosing(e);
         }
 
         private DatabaseType GetDatabaseType(string type)
@@ -286,7 +292,7 @@ namespace DatabaseManager.Forms
             txtEditor.ActiveTextAreaControl.SelectionManager.ClearSelection();
         }
 
-        private void tsmiValidateScripts_Click(object sender, EventArgs e)
+        private async void tsmiValidateScripts_Click(object sender, EventArgs e)
         {
             if (string.IsNullOrEmpty(this.cboTargetDbType.Text))
             {
@@ -297,7 +303,7 @@ namespace DatabaseManager.Forms
 
             var targetDbType = (DatabaseType)Enum.Parse(typeof(DatabaseType), this.cboTargetDbType.Text);
 
-            this.ValidateScripts(targetDbType, true);
+            await this.ValidateScripts(targetDbType, true);
         }
 
         private void targetContextMenuStrip_Opening(object sender, CancelEventArgs e)

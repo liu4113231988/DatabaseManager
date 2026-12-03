@@ -28,6 +28,7 @@ namespace DatabaseManager.Forms.Compare
         private CancellationTokenSource cancellationTokenSource;
         private List<SchemaMappingInfo> schemaMappings = new List<SchemaMappingInfo>();
         private frmExportData exportDataForm;
+        private bool isBusy = false;
 
         public frmDataCompareResult(DbInterpreter sourceDbInterpreter, DbInterpreter targetDbInterpreter, DataCompareResult result, DataCompareOption option)
         {
@@ -573,7 +574,7 @@ namespace DatabaseManager.Forms.Compare
             return true;
         }
 
-        private void tsbGenerateScript_Click(object sender, EventArgs e)
+        private async void tsbGenerateScript_Click(object sender, EventArgs e)
         {
             if (!this.ValidateSelectedItems())
             {
@@ -584,43 +585,58 @@ namespace DatabaseManager.Forms.Compare
 
             if (result == DialogResult.OK)
             {
-                Task.Run(() => { this.GenerateScripts(this.saveFileDialog1.FileName); });
+                await this.GenerateScripts(this.saveFileDialog1.FileName);
             }
         }
 
-        private async void GenerateScripts(string filePath)
+        private async Task GenerateScripts(string filePath)
         {
-            this.Feedback("");
-
-            var details = this.GetSelectedDataCompareResultDetails().Where(item => !item.IsIndentical).ToList();
-
-            DataCompare dataCompare = new DataCompare(this.sourceDbInterpreter, this.targetDbInterpreter, null, this.option);
-
-            dataCompare.Subscribe(this);
-
-            this.cancellationTokenSource = new CancellationTokenSource();
-
-            var token = this.cancellationTokenSource.Token;
-
+            this.isBusy = true;
             this.tsbCancel.Enabled = true;
 
-            string script = await dataCompare.GenerateScripts(details, token);
-
-            if (!token.IsCancellationRequested)
+            try
             {
-                File.WriteAllText(filePath, script);
+                this.Feedback("");
 
-                MessageBox.Show("Generation is finished.");
+                var details = this.GetSelectedDataCompareResultDetails().Where(item => !item.IsIndentical).ToList();
+
+                DataCompare dataCompare = new DataCompare(this.sourceDbInterpreter, this.targetDbInterpreter, null, this.option);
+
+                dataCompare.Subscribe(this);
+
+                this.cancellationTokenSource = new CancellationTokenSource();
+
+                var token = this.cancellationTokenSource.Token;
+
+                string script = await dataCompare.GenerateScripts(details, token);
+
+                if (!token.IsCancellationRequested)
+                {
+                    File.WriteAllText(filePath, script);
+
+                    MessageBox.Show("Generation is finished.");
+                }
+                else
+                {
+                    this.Feedback("Task has been canceled.");
+                }
             }
-            else
+            catch (Exception ex)
             {
-                this.Feedback("Task has been canceled.");
-            }
+                string message = ExceptionHelper.GetExceptionDetails(ex);
 
-            this.tsbCancel.Enabled = false;
+                LogHelper.LogError(message);
+
+                MessageBox.Show("Error:" + message);
+            }
+            finally
+            {
+                this.isBusy = false;
+                this.tsbCancel.Enabled = false;
+            }
         }
 
-        private void tsbSynchronize_Click(object sender, EventArgs e)
+        private async void tsbSynchronize_Click(object sender, EventArgs e)
         {
             if (!this.ValidateSelectedItems())
             {
@@ -634,80 +650,95 @@ namespace DatabaseManager.Forms.Compare
                 return;
             }
 
-            Task.Run(() => { this.Synchronize(); });
+            await this.Synchronize();
         }
 
-        private async void Synchronize()
+        private async Task Synchronize()
         {
-            this.Feedback("");
-
-            DbInterpreter sourceInterpreter = DbInterpreterHelper.GetDbInterpreter(this.sourceDbInterpreter.DatabaseType, this.sourceDbInterpreter.ConnectionInfo);
-            DbInterpreter targetInterpreter = DbInterpreterHelper.GetDbInterpreter(this.targetDbInterpreter.DatabaseType, this.targetDbInterpreter.ConnectionInfo);
-
-            DatabaseType sourceDatabaseType = this.sourceDbInterpreter.DatabaseType;
-            DatabaseType targetDatabaseType = this.targetDbInterpreter.DatabaseType;
-
-            (List<string> SourceSchemas, List<string> TargetSchemas) schemasResult = await DbConverter.GetSourceAndTargetSchemas(sourceDatabaseType, targetDatabaseType, sourceDbInterpreter.ConnectionInfo, targetDbInterpreter.ConnectionInfo); ;
-
-            List<string> sourceSchemas = schemasResult.SourceSchemas;
-            List<string> targetSchemas = schemasResult.TargetSchemas;
-
-            if (this.schemaMappings.Count == 0 && sourceDatabaseType == targetDatabaseType)
-            {
-                if (SettingManager.Setting.AutoMapSchemaIfSourceAndTargetIsSameDatabaseType)
-                {
-                    this.schemaMappings = DbConverter.GetAutoMappedSchemas(sourceSchemas, targetSchemas);
-                }
-            }
-
-            bool isTargetHasOnlyOneSchema = targetSchemas.Count == 1;
-
-            if (!isTargetHasOnlyOneSchema)
-            {
-                frmSchemaMapping form = new frmSchemaMapping()
-                {
-                    Mappings = this.schemaMappings,
-                    SourceSchemas = sourceSchemas,
-                    TargetSchemas = targetSchemas
-                };
-
-                if (form.ShowDialog() == DialogResult.OK)
-                {
-                    this.schemaMappings = form.Mappings;
-                }
-            }
-
-            var details = this.GetSelectedDataCompareResultDetails().Where(item => !item.IsIndentical).ToList();
-
-            DataCompare dataCompare = new DataCompare(this.sourceDbInterpreter, this.targetDbInterpreter, null, this.option);
-
-            dataCompare.Subscribe(this);
-
-            this.cancellationTokenSource = new CancellationTokenSource();
-
-            var token = this.cancellationTokenSource.Token;
-
+            this.isBusy = true;
             this.tsbCancel.Enabled = true;
 
-            DataSynchronizeResult result = await dataCompare.Synchronize(details, token, schemaMappings);
-
-            if (!token.IsCancellationRequested)
+            try
             {
-                if (result.IsOK)
+                this.Feedback("");
+
+                DbInterpreter sourceInterpreter = DbInterpreterHelper.GetDbInterpreter(this.sourceDbInterpreter.DatabaseType, this.sourceDbInterpreter.ConnectionInfo);
+                DbInterpreter targetInterpreter = DbInterpreterHelper.GetDbInterpreter(this.targetDbInterpreter.DatabaseType, this.targetDbInterpreter.ConnectionInfo);
+
+                DatabaseType sourceDatabaseType = this.sourceDbInterpreter.DatabaseType;
+                DatabaseType targetDatabaseType = this.targetDbInterpreter.DatabaseType;
+
+                (List<string> SourceSchemas, List<string> TargetSchemas) schemasResult = await DbConverter.GetSourceAndTargetSchemas(sourceDatabaseType, targetDatabaseType, sourceDbInterpreter.ConnectionInfo, targetDbInterpreter.ConnectionInfo); ;
+
+                List<string> sourceSchemas = schemasResult.SourceSchemas;
+                List<string> targetSchemas = schemasResult.TargetSchemas;
+
+                if (this.schemaMappings.Count == 0 && sourceDatabaseType == targetDatabaseType)
                 {
-                    MessageBox.Show("Synchronization is finished.");
+                    if (SettingManager.Setting.AutoMapSchemaIfSourceAndTargetIsSameDatabaseType)
+                    {
+                        this.schemaMappings = DbConverter.GetAutoMappedSchemas(sourceSchemas, targetSchemas);
+                    }
+                }
+
+                bool isTargetHasOnlyOneSchema = targetSchemas.Count == 1;
+
+                if (!isTargetHasOnlyOneSchema)
+                {
+                    frmSchemaMapping form = new frmSchemaMapping()
+                    {
+                        Mappings = this.schemaMappings,
+                        SourceSchemas = sourceSchemas,
+                        TargetSchemas = targetSchemas
+                    };
+
+                    if (form.ShowDialog() == DialogResult.OK)
+                    {
+                        this.schemaMappings = form.Mappings;
+                    }
+                }
+
+                var details = this.GetSelectedDataCompareResultDetails().Where(item => !item.IsIndentical).ToList();
+
+                DataCompare dataCompare = new DataCompare(this.sourceDbInterpreter, this.targetDbInterpreter, null, this.option);
+
+                dataCompare.Subscribe(this);
+
+                this.cancellationTokenSource = new CancellationTokenSource();
+
+                var token = this.cancellationTokenSource.Token;
+
+                DataSynchronizeResult result = await dataCompare.Synchronize(details, token, schemaMappings);
+
+                if (!token.IsCancellationRequested)
+                {
+                    if (result.IsOK)
+                    {
+                        MessageBox.Show("Synchronization is finished.");
+                    }
+                    else
+                    {
+                        MessageBox.Show(result.Message, "Synchronization is failed!");
+                    }
                 }
                 else
                 {
-                    MessageBox.Show(result.Message, "Synchronization is failed!");
+                    this.Feedback("Task has been canceled.");
                 }
             }
-            else
+            catch (Exception ex)
             {
-                this.Feedback("Task has been canceled.");
-            }
+                string message = ExceptionHelper.GetExceptionDetails(ex);
 
-            this.tsbCancel.Enabled = false;
+                LogHelper.LogError(message);
+
+                MessageBox.Show("Error:" + message);
+            }
+            finally
+            {
+                this.isBusy = false;
+                this.tsbCancel.Enabled = false;
+            }
         }
 
         private void Feedback(string message, bool forExporting = false)
@@ -799,7 +830,24 @@ namespace DatabaseManager.Forms.Compare
             }
         }
 
-        private void btnExportDifferent_Click(object sender, EventArgs e)
+        protected override void OnFormClosing(FormClosingEventArgs e)
+        {
+            if (this.isBusy)
+            {
+                if (MessageBox.Show("The task is still running. Are you sure to cancel and close?", "Confirm", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) == DialogResult.Yes)
+                {
+                    this.cancellationTokenSource?.Cancel();
+                }
+                else
+                {
+                    e.Cancel = true;
+                }
+            }
+
+            base.OnFormClosing(e);
+        }
+
+        private async void btnExportDifferent_Click(object sender, EventArgs e)
         {
             var detail = this.GetSelectedDataCompareResultDetail();
 
@@ -822,23 +870,40 @@ namespace DatabaseManager.Forms.Compare
 
             if (result == DialogResult.OK)
             {
-                Task.Run(() => { this.ExportDifferentData(detail); });
+                await this.ExportDifferentData(detail);
             }
         }
 
-        private async void ExportDifferentData(DataCompareResultDetail detail)
+        private async Task ExportDifferentData(DataCompareResultDetail detail)
         {
-            string filePath = this.saveFileDialog1.FileName;
+            this.isBusy = true;
 
-            DataExportResult exportResult = await DataCompare.ExportDifferentData(this.sourceDbInterpreter, this.targetDbInterpreter, detail, (int)this.paginationDifferent.TotalCount, 1, filePath);
-
-            if (exportResult.IsOK)
+            try
             {
-                FileHelper.SelectFileInExplorer(exportResult.FilePath);
+                string filePath = this.saveFileDialog1.FileName;
+
+                DataExportResult exportResult = await DataCompare.ExportDifferentData(this.sourceDbInterpreter, this.targetDbInterpreter, detail, (int)this.paginationDifferent.TotalCount, 1, filePath);
+
+                if (exportResult.IsOK)
+                {
+                    FileHelper.SelectFileInExplorer(exportResult.FilePath);
+                }
+                else
+                {
+                    MessageBox.Show(exportResult.Message);
+                }
             }
-            else
+            catch (Exception ex)
             {
-                MessageBox.Show(exportResult.Message);
+                string message = ExceptionHelper.GetExceptionDetails(ex);
+
+                LogHelper.LogError(message);
+
+                MessageBox.Show("Error:" + message);
+            }
+            finally
+            {
+                this.isBusy = false;
             }
         }
 

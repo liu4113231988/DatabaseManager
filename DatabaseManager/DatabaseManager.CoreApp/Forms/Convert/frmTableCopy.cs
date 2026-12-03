@@ -25,6 +25,7 @@ namespace DatabaseManager
         private ConnectionInfo targetDbConnectionInfo;
         private DbConverter dbConverter = null;
         private CancellationTokenSource cancellationTokenSource;
+        private bool isBusy = false;
 
         public DatabaseType DatabaseType { get; set; }
         public ConnectionInfo ConnectionInfo { get; set; }
@@ -57,7 +58,7 @@ namespace DatabaseManager
 
         private async void btnExecute_Click(object sender, EventArgs e)
         {
-            Task.Run(() => this.CopyTable());
+            await this.CopyTable();
         }
 
         private async Task<bool> TestTargetConnection()
@@ -81,7 +82,7 @@ namespace DatabaseManager
             }
         }
 
-        private async void CopyTable()
+        private async Task CopyTable()
         {
             string name = this.txtName.Text.Trim();
 
@@ -90,13 +91,16 @@ namespace DatabaseManager
                 return;
             }
 
-            if (await this.TestTargetConnection() == false)
-            {
-                return;
-            }
+            this.isBusy = true;
+            this.btnExecute.Enabled = false;
 
             try
             {
+                if (await this.TestTargetConnection() == false)
+                {
+                    return;
+                }
+
                 GenerateScriptMode scriptMode = this.GetGenerateScriptMode();
 
                 bool isTableExisted = false;
@@ -162,8 +166,6 @@ namespace DatabaseManager
                 }
 
                 source.TableNameMappings.Add(this.Table.Name, name);
-
-                this.btnExecute.Enabled = false;
 
                 using (this.dbConverter = new DbConverter(source, target))
                 {
@@ -271,6 +273,7 @@ namespace DatabaseManager
             }
             finally
             {
+                this.isBusy = false;
                 this.btnExecute.Enabled = true;
             }
         }
@@ -300,9 +303,39 @@ namespace DatabaseManager
             MessageBox.Show(errMsg, "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
 
-        private void btnCancel_Click(object sender, EventArgs e)
+        private async void btnCancel_Click(object sender, EventArgs e)
         {
+            if (this.isBusy)
+            {
+                if (MessageBox.Show("The task is still running. Are you sure to cancel it?", "Confirm", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) == DialogResult.Yes)
+                {
+                    if (this.cancellationTokenSource != null)
+                    {
+                        await this.cancellationTokenSource.CancelAsync();
+                    }
+                }
+
+                return;
+            }
+
             this.Close();
+        }
+
+        protected override void OnFormClosing(FormClosingEventArgs e)
+        {
+            if (this.isBusy)
+            {
+                if (MessageBox.Show("The task is still running. Are you sure to cancel and close?", "Confirm", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) == DialogResult.Yes)
+                {
+                    this.cancellationTokenSource?.Cancel();
+                }
+                else
+                {
+                    e.Cancel = true;
+                }
+            }
+
+            base.OnFormClosing(e);
         }
 
         private void rbSameDatabase_CheckedChanged(object sender, EventArgs e)

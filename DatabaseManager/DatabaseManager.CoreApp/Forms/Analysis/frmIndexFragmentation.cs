@@ -14,6 +14,7 @@ namespace DatabaseManager.Forms
     public partial class frmIndexFragmentation : Form
     {
         private DbInterpreter dbInterpreter;
+        private bool isBusy = false;
 
         public frmIndexFragmentation(DbInterpreter dbInterpreter)
         {
@@ -31,6 +32,8 @@ namespace DatabaseManager.Forms
 
         private async void LoadData()
         {
+            this.isBusy = true;
+
             try
             {
                 Analysiser analysiser = new Analysiser(this.dbInterpreter);
@@ -47,6 +50,7 @@ namespace DatabaseManager.Forms
             }
             finally
             {
+                this.isBusy = false;
                 this.loadingPanel.HideLoading();
             }
         }
@@ -127,19 +131,43 @@ namespace DatabaseManager.Forms
 
                 var indexFragmentation = selectedRow.DataBoundItem as IndexFragmentation;
 
-                var res = await analysiser.RebuildIndex(indexFragmentation);
+                this.isBusy = true;
 
-                if (res.IsOK)
+                try
                 {
-                    MessageBox.Show("Rebuild scucceed.");
+                    var res = await analysiser.RebuildIndex(indexFragmentation);
 
-                    this.LoadData();
+                    if (res.IsOK)
+                    {
+                        MessageBox.Show("Rebuild scucceed.");
+
+                        this.LoadData();
+                    }
+                    else
+                    {
+                        MessageBox.Show(res.Message, "Rebuild failed");
+                    }
                 }
-                else
+                catch (Exception ex)
                 {
-                    MessageBox.Show(res.Message, "Rebuild failed");
+                    MessageBox.Show(ex.Message);
+                }
+                finally
+                {
+                    this.isBusy = false;
                 }
             }
+        }
+
+        protected override void OnFormClosing(FormClosingEventArgs e)
+        {
+            if (this.isBusy)
+            {
+                MessageBox.Show("The task is still running. Please wait until it is completed.", "Information", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                e.Cancel = true;
+            }
+
+            base.OnFormClosing(e);
         }
 
         private void contextMenuStrip1_Opening(object sender, CancelEventArgs e)

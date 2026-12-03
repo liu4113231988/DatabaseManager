@@ -24,6 +24,7 @@ namespace DatabaseManager.Forms
         private ConnectionInfo connectionInfo;
         private CancellationTokenSource cancellationTokenSource;
         private GenerateColumnDocumentationOption option = new GenerateColumnDocumentationOption();
+        private bool isBusy = false;
 
         public DatabaseInterpreter.Utility.FeedbackHandler OnFeedback;
 
@@ -110,7 +111,7 @@ namespace DatabaseManager.Forms
             }
         }
 
-        private void btnOK_Click(object sender, EventArgs e)
+        private async void btnOK_Click(object sender, EventArgs e)
         {
             string filePath = this.txtFilePath.Text;
 
@@ -135,99 +136,109 @@ namespace DatabaseManager.Forms
                 return;
             }
 
-            Task.Run(() =>
-            {
-                this.Generate();
-            });
+            await this.Generate();
         }
 
-        private async void Generate()
+        private async Task Generate()
         {
+            this.isBusy = true;
             this.btnOK.Enabled = false;
             this.btnCancel.Enabled = true;
 
-            option.ShowTableComment = this.chkShowTableComment.Checked;
-            option.FilePath = this.txtFilePath.Text;
-
-            List<CustomProperty> properties = new List<CustomProperty>();
-
-            List<string> displayNames = new List<string>();
-
-            foreach (DataGridViewRow row in this.dgvProperties.Rows)
+            try
             {
-                bool isChecked = Convert.ToBoolean(row.Cells[this.colSelect.Name].Value);
+                option.ShowTableComment = this.chkShowTableComment.Checked;
+                option.FilePath = this.txtFilePath.Text;
 
-                if (isChecked)
+                List<CustomProperty> properties = new List<CustomProperty>();
+
+                List<string> displayNames = new List<string>();
+
+                foreach (DataGridViewRow row in this.dgvProperties.Rows)
                 {
-                    CustomProperty property = new CustomProperty();
+                    bool isChecked = Convert.ToBoolean(row.Cells[this.colSelect.Name].Value);
 
-                    property.PropertyName = row.Cells[this.colSelect.Name].Tag.ToString();
-                    property.DisplayName = DataGridViewHelper.GetCellStringValue(row.Cells[this.colDisplayName.Name]);
-
-                    properties.Add(property);
-
-                    if (!string.IsNullOrEmpty(property.DisplayName))
+                    if (isChecked)
                     {
-                        if (displayNames.Contains(property.DisplayName))
+                        CustomProperty property = new CustomProperty();
+
+                        property.PropertyName = row.Cells[this.colSelect.Name].Tag.ToString();
+                        property.DisplayName = DataGridViewHelper.GetCellStringValue(row.Cells[this.colDisplayName.Name]);
+
+                        properties.Add(property);
+
+                        if (!string.IsNullOrEmpty(property.DisplayName))
                         {
-                            MessageBox.Show($@"Display name ""{property.DisplayName}"" is duplicated.");
-                            return;
-                        }
-                        else
-                        {
-                            displayNames.Add(property.DisplayName);
+                            if (displayNames.Contains(property.DisplayName))
+                            {
+                                MessageBox.Show($@"Display name ""{property.DisplayName}"" is duplicated.");
+                                return;
+                            }
+                            else
+                            {
+                                displayNames.Add(property.DisplayName);
+                            }
                         }
                     }
                 }
-            }
 
-            if (properties.Count == 0)
-            {
-                MessageBox.Show("No property selected.");
-                return;
-            }
-
-            option.Properties = properties;
-            option.GridColumnHeaderBackgroundColor = this.GetColor(this.txtBackColor.Text);
-            option.GridColumnHeaderForegroundColor = this.GetColor(this.txtForeColor.Text);
-            option.GridColumnHeaderFontIsBold = this.chkColumnHeaderIsBold.Checked;
-
-            DocumentationGenerator generator = new DocumentationGenerator();
-
-            generator.Subscribe(this);
-
-            this.cancellationTokenSource = new CancellationTokenSource();
-
-            var token = this.cancellationTokenSource.Token;
-
-            DocumentationGenerateResult result = null;
-
-            DbInterpreter dbInterpreter = DbInterpreterHelper.GetDbInterpreter(this.databaseType, this.connectionInfo);
-
-            result = await generator.Generate(dbInterpreter, option, token);
-
-            if (!token.IsCancellationRequested)
-            {
-                if (result.IsOK)
+                if (properties.Count == 0)
                 {
-                    MessageBox.Show("Generate successfully.");
+                    MessageBox.Show("No property selected.");
+                    return;
+                }
 
-                    this.Feedback("");
+                option.Properties = properties;
+                option.GridColumnHeaderBackgroundColor = this.GetColor(this.txtBackColor.Text);
+                option.GridColumnHeaderForegroundColor = this.GetColor(this.txtForeColor.Text);
+                option.GridColumnHeaderFontIsBold = this.chkColumnHeaderIsBold.Checked;
+
+                DocumentationGenerator generator = new DocumentationGenerator();
+
+                generator.Subscribe(this);
+
+                this.cancellationTokenSource = new CancellationTokenSource();
+
+                var token = this.cancellationTokenSource.Token;
+
+                DbInterpreter dbInterpreter = DbInterpreterHelper.GetDbInterpreter(this.databaseType, this.connectionInfo);
+
+                DocumentationGenerateResult result = await generator.Generate(dbInterpreter, option, token);
+
+                if (!token.IsCancellationRequested)
+                {
+                    if (result.IsOK)
+                    {
+                        MessageBox.Show("Generate successfully.");
+
+                        this.Feedback("");
+                    }
+                    else
+                    {
+                        MessageBox.Show("Generate failed.");
+
+                        this.Feedback(new FeedbackInfo() { Message = result.Message, InfoType = FeedbackInfoType.Error });
+                    }
                 }
                 else
                 {
-                    MessageBox.Show("Generate failed.");
-
-                    this.Feedback(new FeedbackInfo() { Message = result.Message, InfoType = FeedbackInfoType.Error });
+                    this.Feedback("Task has been canceled.");
                 }
             }
-            else
+            catch (Exception ex)
             {
-                this.Feedback("Task has been canceled.");
-            }
+                string message = ExceptionHelper.GetExceptionDetails(ex);
 
-            this.btnOK.Enabled = true;
-            this.btnCancel.Enabled = false;
+                LogHelper.LogError(message);
+
+                MessageBox.Show("Error:" + message);
+            }
+            finally
+            {
+                this.isBusy = false;
+                this.btnOK.Enabled = true;
+                this.btnCancel.Enabled = false;
+            }
         }
 
         private bool IsValidColor(string color)
@@ -271,6 +282,23 @@ namespace DatabaseManager.Forms
             {
                 await this.cancellationTokenSource.CancelAsync();
             }
+        }
+
+        protected override void OnFormClosing(FormClosingEventArgs e)
+        {
+            if (this.isBusy)
+            {
+                if (MessageBox.Show("The task is still running. Are you sure to cancel and close?", "Confirm", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) == DialogResult.Yes)
+                {
+                    this.cancellationTokenSource?.Cancel();
+                }
+                else
+                {
+                    e.Cancel = true;
+                }
+            }
+
+            base.OnFormClosing(e);
         }
 
         private void btnSelectPath_Click(object sender, EventArgs e)

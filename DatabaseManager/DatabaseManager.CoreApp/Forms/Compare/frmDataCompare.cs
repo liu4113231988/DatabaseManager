@@ -24,6 +24,7 @@ namespace DatabaseManager.Forms
         private SchemaInfo targetSchemaInfo;
         private DataCompare dataCompare;
         private CancellationTokenSource cancellationTokenSource;
+        private bool isBusy = false;
 
         public frmDataCompare()
         {
@@ -66,7 +67,7 @@ namespace DatabaseManager.Forms
             }
         }
 
-        private void btnCompare_Click(object sender, EventArgs e)
+        private async void btnCompare_Click(object sender, EventArgs e)
         {
             if (this.useSourceConnector)
             {
@@ -101,7 +102,7 @@ namespace DatabaseManager.Forms
                 return;
             }            
 
-            Task.Run(() => { this.Compare(); });
+            await this.Compare();
         }
 
         private bool ValidateSource(SchemaInfo schemaInfo)
@@ -121,7 +122,7 @@ namespace DatabaseManager.Forms
             return true;
         }
 
-        private async void Compare()
+        private async Task Compare()
         {
             DatabaseType dbType;
 
@@ -162,6 +163,7 @@ namespace DatabaseManager.Forms
             this.btnCompare.Text = "...";
             this.btnCompare.Enabled = false;
             this.btnCancel.Enabled = true;
+            this.isBusy = true;
 
             try
             {
@@ -223,6 +225,7 @@ namespace DatabaseManager.Forms
             }
             finally
             {
+                this.isBusy = false;
                 this.btnCompare.Text = "Compare";
                 this.btnCompare.Enabled = true;
                 this.btnCancel.Enabled = false;
@@ -266,6 +269,23 @@ namespace DatabaseManager.Forms
             this.btnCancel.Enabled = false;
             this.btnCompare.Enabled = true;
             this.btnCompare.Text = "Compare";
+        }
+
+        protected override void OnFormClosing(FormClosingEventArgs e)
+        {
+            if (this.isBusy)
+            {
+                if (MessageBox.Show("The task is still running. Are you sure to cancel and close?", "Confirm", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) == DialogResult.Yes)
+                {
+                    this.cancellationTokenSource?.Cancel();
+                }
+                else
+                {
+                    e.Cancel = true;
+                }
+            }
+
+            base.OnFormClosing(e);
         }
 
         private void sourceDbProfile_DatabaseTypeSelectedChanged(object sender, EventArgs e)

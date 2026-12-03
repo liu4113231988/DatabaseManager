@@ -39,6 +39,7 @@ namespace DatabaseManager.Forms
         private SchemaInfo sourceSchemaInfo;
         private SchemaInfo targetSchemaInfo;
         private CancellationTokenSource cancellationTokenSource;
+        private bool isBusy = false;
 
         public frmSchemaCompare()
         {
@@ -172,11 +173,11 @@ namespace DatabaseManager.Forms
 
                 var databaseObjectType = ItemsSelectorHelper.GetDatabaseObjectTypeByCheckItems(selector.CheckedItem);
 
-                await Task.Run(() => this.Compare(databaseObjectType));
+                await this.Compare(databaseObjectType);
             }
         }
 
-        private async void Compare(DatabaseObjectType databaseObjectType)
+        private async Task Compare(DatabaseObjectType databaseObjectType)
         {
             DatabaseType dbType;
 
@@ -239,6 +240,7 @@ namespace DatabaseManager.Forms
 
             this.btnCompare.Text = "...";
             this.btnCompare.Enabled = false;
+            this.isBusy = true;
 
             try
             {
@@ -292,6 +294,7 @@ namespace DatabaseManager.Forms
             }
             finally
             {
+                this.isBusy = false;
                 this.btnCompare.Text = "Compare";
                 this.btnCompare.Enabled = true;
             }
@@ -482,6 +485,7 @@ namespace DatabaseManager.Forms
             }
 
             this.tsbCancel.Enabled = true;
+            this.isBusy = true;
 
             try
             {
@@ -553,6 +557,7 @@ namespace DatabaseManager.Forms
             }
             finally
             {
+                this.isBusy = false;
                 this.tsbCancel.Enabled = false;
             }
         }
@@ -1082,6 +1087,23 @@ namespace DatabaseManager.Forms
             {
                 await this.cancellationTokenSource.CancelAsync();
             }
+        }
+
+        protected override void OnFormClosing(FormClosingEventArgs e)
+        {
+            if (this.isBusy)
+            {
+                if (MessageBox.Show("The task is still running. Are you sure to cancel and close?", "Confirm", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) == DialogResult.Yes)
+                {
+                    this.cancellationTokenSource?.Cancel();
+                }
+                else
+                {
+                    e.Cancel = true;
+                }
+            }
+
+            base.OnFormClosing(e);
         }
     }
 }

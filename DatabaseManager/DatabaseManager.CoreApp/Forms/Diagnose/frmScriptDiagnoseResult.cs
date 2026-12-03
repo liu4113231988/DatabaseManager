@@ -18,6 +18,7 @@ namespace DatabaseManager.Forms
     public partial class frmScriptDiagnoseResult : Form
     {
         private bool isRemovingTreeNode = false;
+        private bool isBusy = false;
         private List<ScriptDiagnoseResult> results;
         public DatabaseType DatabaseType { get; set; }
         public ConnectionInfo ConnectionInfo { get; set; }
@@ -192,6 +193,8 @@ namespace DatabaseManager.Forms
 
         private async Task CorrectScripts(IEnumerable<ScriptDiagnoseResult> results)
         {
+            this.isBusy = true;
+
             try
             {
                 DbInterpreter dbInterpreter = DbInterpreterHelper.GetDbInterpreter(this.DatabaseType, this.ConnectionInfo, new DbInterpreterOption());
@@ -213,10 +216,22 @@ namespace DatabaseManager.Forms
             }
             finally
             {
+                this.isBusy = false;
                 this.isRemovingTreeNode = false;
                 this.btnCorrect.Enabled = true;
                 this.btnCorrectAll.Enabled = true;
             }
+        }
+
+        protected override void OnFormClosing(FormClosingEventArgs e)
+        {
+            if (this.isBusy)
+            {
+                MessageBox.Show("The task is still running. Please wait until it is completed.", "Information", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                e.Cancel = true;
+            }
+
+            base.OnFormClosing(e);
         }
 
         private void RemoveNodesAfterCorrected(IEnumerable<ScriptDiagnoseResult> results)
