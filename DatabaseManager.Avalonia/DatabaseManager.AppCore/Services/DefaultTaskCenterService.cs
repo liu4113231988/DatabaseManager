@@ -102,6 +102,9 @@ public class DefaultTaskCenterService : ITaskCenterService
 
         PersistHistory(run);
 
+        // 任务结束后不再需要取消令牌，及时释放其内部等待句柄。
+        try { run.Cts.Dispose(); } catch { /* 忽略 */ }
+
         TaskFinished?.Invoke(run);
         RunsChanged?.Invoke();
     }
