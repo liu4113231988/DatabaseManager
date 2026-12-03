@@ -113,6 +113,53 @@ static class Program
         finally { visuals.Remove(id); }
     }
 
+    /// <summary>
+    /// 循环外键（互相引用、根表可达的环路、自引用）下按引用排序必须结束且不丢表。
+    /// 旧实现会在环路中无限递归导致栈溢出，并把循环表从排序结果中漏掉。
+    /// </summary>
+    private static void VerifyTableReferenceSorting()
+    {
+        var tables = new[] { "Root", "Child", "Ping", "Pong", "Self" }
+            .Select(name => new Table { Schema = "dbo", Name = name })
+            .ToList();
+
+        var foreignKeys = new List<TableForeignKey>
+        {
+            CreateForeignKey("Child", "Root"),
+            CreateForeignKey("Ping", "Child"),
+            CreateForeignKey("Child", "Ping"),
+            CreateForeignKey("Self", "Self"),
+        };
+
+        List<Table> sorted;
+        try
+        {
+            sorted = TableReferenceHelper.ResortTables(tables, foreignKeys)
+                .WaitAsync(TimeSpan.FromSeconds(10))
+                .GetAwaiter().GetResult();
+        }
+        catch (TimeoutException)
+        {
+            throw new InvalidOperationException("循环外键排序未能在 10 秒内结束，仍存在无限递归。");
+        }
+
+        AssertTrue(sorted.Count == tables.Count, $"循环外键排序必须保留全部表，期望 {tables.Count}，实际 {sorted.Count}。");
+        AssertTrue(sorted.Select(item => item.Name).Distinct().Count() == tables.Count, "循环外键排序结果不能重复。");
+        AssertTrue(sorted.Any(item => item.Name == "Root"), "根表必须保留在排序结果中。");
+
+        Console.WriteLine("Table reference checks passed: cyclic foreign keys terminate and keep every table.");
+    }
+
+    private static TableForeignKey CreateForeignKey(string tableName, string referencedTableName)
+        => new TableForeignKey
+        {
+            Name = $"fk_{tableName}_{referencedTableName}",
+            Schema = "dbo",
+            TableName = tableName,
+            ReferencedSchema = "dbo",
+            ReferencedTableName = referencedTableName,
+        };
+
     private static int Main()
     {
         if (Environment.GetEnvironmentVariable("DBM_TEST_SQL_COMPLETION_PERF") == "1")
@@ -138,6 +185,7 @@ static class Program
         SqlFormattingChecks.Run();
         PackageCompatibilityChecks.Run();
         GeometryConversionChecks.Run();
+        VerifyTableReferenceSorting();
         ExcelMigrationChecks.Run();
         WordExportChecks.Run();
         QueryConnectionContextChecks.RunAsync().GetAwaiter().GetResult();

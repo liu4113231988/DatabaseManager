@@ -102,6 +102,12 @@ namespace DatabaseInterpreter.Core
 
             sortedTables.AddRange(hasNoRelationToForeignKeyTables.OrderBy(item => item.Name));
 
+            // 循环引用的表不会落入上面的任一顺序分支，这里补齐到末尾，避免转换时静默漏表。
+            foreach (var table in tables.Where(item => !sortedTables.Contains(item)).OrderBy(item => item.Name))
+            {
+                sortedTables.Add(table);
+            }
+
             int i = 1;
 
             foreach (var table in sortedTables)
@@ -132,78 +138,98 @@ namespace DatabaseInterpreter.Core
 
         private static List<(string Schema, string TableName)> GetSortedTableInfos(List<(string, string)> tableInfos, List<TableForeignKey> tableForeignKeys)
         {
-            List<(string, string)> sortedTableInfos = new List<(string, string)>();
+            List<(string, string)> sortedTableInfos = tableInfos.Distinct().ToList();
 
-            for (int i = 0; i <= tableInfos.Count - 1; i++)
+            // 外键存在环时，按引用关系重排无法收敛：原递归实现会在两种顺序间反复递归直到栈溢出。
+            // 改为循环重排，同一顺序再次出现即停止，并限制最大轮数，保证一定能返回。
+            HashSet<string> checkedStates = new HashSet<string>();
+            int maxPasses = sortedTableInfos.Count + 5;
+
+            for (int pass = 0; pass < maxPasses && sortedTableInfos.Count > 1; pass++)
             {
-                (string Schema, string TableName) tableInfo = tableInfos[i];
+                string state = string.Join("|", sortedTableInfos.Select(item => $"{item.Item1}.{item.Item2}"));
 
-                IEnumerable<TableForeignKey> foreignKeys = tableForeignKeys.Where(item => (item.TableName == tableInfo.TableName && item.Schema == tableInfo.Schema) && !(item.TableName == item.ReferencedTableName && item.Schema == item.ReferencedSchema));
-
-                if (foreignKeys.Any())
+                if (!checkedStates.Add(state))
                 {
-                    foreach (TableForeignKey foreignKey in foreignKeys)
-                    {
-                        int referencedTableIndex = tableInfos.IndexOf((foreignKey.ReferencedSchema, foreignKey.ReferencedTableName));
+                    break;
+                }
 
-                        if (referencedTableIndex >= 0 && referencedTableIndex > i)
+                List<(string, string)> reorderedTableInfos = new List<(string, string)>();
+                bool needSort = false;
+
+                for (int i = 0; i <= sortedTableInfos.Count - 1; i++)
+                {
+                    (string Schema, string TableName) tableInfo = sortedTableInfos[i];
+
+                    IEnumerable<TableForeignKey> foreignKeys = tableForeignKeys.Where(item => item.TableName == tableInfo.TableName && item.Schema == tableInfo.Schema && !(item.TableName == item.ReferencedTableName && item.Schema == item.ReferencedSchema));
+
+                    if (foreignKeys.Any())
+                    {
+                        foreach (TableForeignKey foreignKey in foreignKeys)
                         {
-                            sortedTableInfos.Add((foreignKey.ReferencedSchema, foreignKey.ReferencedTableName));
+                            int referencedTableIndex = sortedTableInfos.IndexOf((foreignKey.ReferencedSchema, foreignKey.ReferencedTableName));
+
+                            if (referencedTableIndex >= 0 && referencedTableIndex > i)
+                            {
+                                needSort = true;
+
+                                var referencedTableInfo = (foreignKey.ReferencedSchema, foreignKey.ReferencedTableName);
+
+                                if (!reorderedTableInfos.Contains(referencedTableInfo))
+                                {
+                                    reorderedTableInfos.Add(referencedTableInfo);
+                                }
+                            }
                         }
                     }
+
+                    reorderedTableInfos.Add(tableInfo);
                 }
 
-                sortedTableInfos.Add(tableInfo);
-            }
-
-            sortedTableInfos = sortedTableInfos.Distinct().ToList();
-
-            bool needSort = false;
-
-            for (int i = 0; i <= sortedTableInfos.Count - 1; i++)
-            {
-                (string Schema, string TableName) tableInfo = sortedTableInfos[i];
-
-                IEnumerable<TableForeignKey> foreignKeys = tableForeignKeys.Where(item => item.TableName == tableInfo.TableName && item.Schema == tableInfo.Schema && !(item.TableName == item.ReferencedTableName && item.Schema == item.ReferencedSchema));
-
-                if (foreignKeys.Any())
+                if (!needSort)
                 {
-                    foreach (TableForeignKey foreignKey in foreignKeys)
-                    {
-                        int referencedTableIndex = sortedTableInfos.IndexOf((foreignKey.ReferencedSchema, foreignKey.ReferencedTableName));
-
-                        if (referencedTableIndex >= 0 && referencedTableIndex > i)
-                        {
-                            needSort = true;
-                            break;
-                        }
-                    }
+                    return sortedTableInfos;
                 }
 
-                if (needSort)
-                {
-                    return GetSortedTableInfos(sortedTableInfos, tableForeignKeys);
-                }
+                sortedTableInfos = reorderedTableInfos.Distinct().ToList();
             }
 
             return sortedTableInfos;
         }
 
+        /// <summary>
+        /// 获取指定表的子表（通过外键引用该表的表）。使用队列迭代遍历引用链，
+        /// 并用 visited 截止环路，避免外键互相引用时无限递归导致栈溢出。
+        /// </summary>
         private static List<(string Schema, string TableName)> GetForeignTables(string schema, string tableName, List<TableForeignKey> tableForeignKeys, IEnumerable<(string, string)> sortedTableInfos)
         {
             List<(string, string)> tableInfos = new List<(string, string)>();
 
-            IEnumerable<(string Schema, string TableName)> foreignTableInfos = tableForeignKeys.Where(item => item.ReferencedTableName == tableName && !(item.TableName == tableName && item.Schema == schema) && !sortedTableInfos.Contains((item.Schema, item.TableName))).Select(item => (item.Schema, item.TableName));
+            Queue<(string Schema, string TableName)> pending = new Queue<(string Schema, string TableName)>();
+            HashSet<(string, string)> visited = new HashSet<(string, string)> { (schema, tableName) };
 
-            tableInfos.AddRange(foreignTableInfos);
+            pending.Enqueue((schema, tableName));
 
-            IEnumerable<string> childForeignTableNames = tableForeignKeys.Where(item => foreignTableInfos.Contains((item.ReferencedSchema, item.ReferencedTableName))).Select(item => item.TableName);
-
-            if (childForeignTableNames.Count() > 0)
+            while (pending.Count > 0)
             {
-                List<(string, string)> childInfos = foreignTableInfos.SelectMany(item => GetForeignTables(item.Schema, item.TableName, tableForeignKeys, sortedTableInfos)).ToList();
+                (string Schema, string TableName) current = pending.Dequeue();
 
-                tableInfos.AddRange(childInfos.Where(item => !tableInfos.Contains(item)));
+                List<(string, string)> foreignTableInfos = tableForeignKeys
+                    .Where(item => item.ReferencedTableName == current.TableName
+                                && !(item.TableName == current.TableName && item.Schema == current.Schema)
+                                && !sortedTableInfos.Contains((item.Schema, item.TableName))
+                                && !visited.Contains((item.Schema, item.TableName)))
+                    .Select(item => (item.Schema, item.TableName))
+                    .Distinct()
+                    .ToList();
+
+                foreach (var foreignTableInfo in foreignTableInfos)
+                {
+                    visited.Add(foreignTableInfo);
+                    tableInfos.Add(foreignTableInfo);
+
+                    pending.Enqueue(foreignTableInfo);
+                }
             }
 
             return tableInfos;

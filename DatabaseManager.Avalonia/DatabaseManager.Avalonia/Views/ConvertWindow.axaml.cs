@@ -3,6 +3,8 @@ using Avalonia.Controls.Templates;
 using Avalonia.Interactivity;
 using DatabaseManager.AppCore.Models;
 using DatabaseManager.AppCore.ViewModels;
+using MsBox.Avalonia;
+using MsBox.Avalonia.Enums;
 
 namespace DatabaseManager.Avalonia.Views;
 
@@ -13,6 +15,7 @@ namespace DatabaseManager.Avalonia.Views;
 public partial class ConvertWindow : Window
 {
     private readonly ConvertViewModel? _vm;
+    private bool _closeConfirmed;
 
     public ConvertWindow()
     {
@@ -44,6 +47,39 @@ public partial class ConvertWindow : Window
         ComboSource.SelectionChanged -= ComboSource_SelectionChanged;
         ComboTarget.SelectionChanged -= ComboTarget_SelectionChanged;
         ComboMode.SelectionChanged -= ComboMode_SelectionChanged;
+    }
+
+    /// <summary>
+    /// 转换任务尚未完成时关闭窗口给出提示，避免用户误以为任务已结束：
+    /// 「是」取消任务并关闭；「否」任务在后台继续并关闭（可在任务中心查看）；「取消」留在窗口。
+    /// </summary>
+    protected override async void OnClosing(WindowClosingEventArgs e)
+    {
+        base.OnClosing(e);
+
+        if (e.Cancel || _closeConfirmed || _vm is not { IsConverting: true })
+            return;
+
+        e.Cancel = true;
+
+        var box = MessageBoxManager.GetMessageBoxStandard(
+            "转换任务尚未完成",
+            "转换任务仍在执行中。\n\n「是」取消任务并关闭窗口；\n「否」让任务在后台继续并在任务中心查看进度；\n「取消」留在当前窗口。",
+            ButtonEnum.YesNoCancel,
+            MsBox.Avalonia.Enums.Icon.Warning);
+
+        var result = await box.ShowWindowDialogAsync(this);
+
+        if (result == ButtonResult.Cancel)
+            return;
+
+        if (result == ButtonResult.Yes)
+        {
+            _vm.CancelExecuteCommand.Execute(null);
+        }
+
+        _closeConfirmed = true;
+        Close();
     }
 
     private async Task RefreshAsync()

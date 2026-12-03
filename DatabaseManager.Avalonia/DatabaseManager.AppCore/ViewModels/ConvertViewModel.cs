@@ -63,6 +63,10 @@ public partial class ConvertViewModel : ToolViewModelBase
     [ObservableProperty]
     private bool _isPreviewing;
 
+    /// <summary>是否正在执行转换（用于关闭窗口时的未完成确认）。</summary>
+    [ObservableProperty]
+    private bool _isConverting;
+
     [ObservableProperty]
     private bool _hasPreview;
 
@@ -205,8 +209,9 @@ public partial class ConvertViewModel : ToolViewModelBase
         StatusMessage = string.Empty;
         _previewCompleted = false;
 
-        var feedbackBuffer = new List<string>();
-        void CollectFeedback(string message) => feedbackBuffer.Add(message);
+        // 预览在后台线程执行：Progress 在创建时捕获 UI 上下文，逐条封送回 UI 线程实时追加日志。
+        IProgress<string> logProgress = new Progress<string>(AppendLog);
+        void CollectFeedback(string message) => logProgress.Report(message);
 
         try
         {
@@ -219,11 +224,6 @@ public partial class ConvertViewModel : ToolViewModelBase
                 TargetConnection,
                 options,
                 CollectFeedback);
-
-            foreach (var line in feedbackBuffer)
-            {
-                AppendLog(line);
-            }
 
             if (!result.IsSuccess)
             {
@@ -423,6 +423,7 @@ public partial class ConvertViewModel : ToolViewModelBase
         var modeName = SelectedMode.DisplayName;
 
         // 经任务中心登记：窗口中途关闭后任务仍可观测/取消。
+        IsConverting = true;
         _currentRun = _taskCenter.Run($"转换 {sourceDescription} → {targetDescription}（{modeName}）", "转换", async (run, ct) =>
         {
             try
@@ -433,12 +434,12 @@ public partial class ConvertViewModel : ToolViewModelBase
                 // 若已生成预览并编辑，则基于编辑后的目标 Schema 执行转换。
                 var editedSchema = BuildEditedTargetSchema();
 
-                // 转换过程反馈在后台线程触发：先收集到临时缓冲，回 UI 线程后刷入 Logs，
+                // 转换过程反馈在后台线程触发：Progress 封送回 UI 线程实时刷入 Logs，
                 // 同时经 run.Report 封送进任务中心的任务日志。
-                var feedbackBuffer = new List<string>();
+                IProgress<string> logProgress = new Progress<string>(AppendLog);
                 void CollectFeedback(string message)
                 {
-                    feedbackBuffer.Add(message);
+                    logProgress.Report(message);
                     run.Report(message);
                 }
 
@@ -460,11 +461,6 @@ public partial class ConvertViewModel : ToolViewModelBase
                     editedSchema,
                     ct);
 
-                foreach (var line in feedbackBuffer)
-                {
-                    AppendLog(line);
-                }
-
                 if (result.IsCanceled)
                 {
                     StatusMessage = "转换已取消。";
@@ -481,6 +477,7 @@ public partial class ConvertViewModel : ToolViewModelBase
             {
                 _currentRun = null;
                 IsBusy = false;
+                IsConverting = false;
             }
         });
     }

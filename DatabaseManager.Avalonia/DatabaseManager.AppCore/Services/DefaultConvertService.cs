@@ -38,7 +38,7 @@ public class DefaultConvertService : IConvertService
         return types;
     }
 
-    public async Task<ConvertResult> ConvertAsync(
+    public Task<ConvertResult> ConvertAsync(
         ConnectionItem source,
         ConnectionItem target,
         string mode,
@@ -46,6 +46,20 @@ public class DefaultConvertService : IConvertService
         Action<string>? onFeedback = null,
         SchemaInfo? targetSchemaInfo = null,
         CancellationToken cancellationToken = default)
+    {
+        // 转换包含大量同步的元数据解析、结构翻译与脚本生成。整体放到线程池执行，
+        // 避免这些同步计算占用 UI 线程导致窗口“无响应”；反馈由调用方封送回 UI 线程。
+        return Task.Run(() => ConvertCoreAsync(source, target, mode, options, onFeedback, targetSchemaInfo, cancellationToken));
+    }
+
+    private async Task<ConvertResult> ConvertCoreAsync(
+        ConnectionItem source,
+        ConnectionItem target,
+        string mode,
+        ConvertOptions? options,
+        Action<string>? onFeedback,
+        SchemaInfo? targetSchemaInfo,
+        CancellationToken cancellationToken)
     {
         options ??= new ConvertOptions();
         var result = new ConvertResult { Mode = mode };
@@ -77,6 +91,8 @@ public class DefaultConvertService : IConvertService
                     DatabaseObjectType.Function | DatabaseObjectType.Procedure |
                     DatabaseObjectType.Type | DatabaseObjectType.Sequence,
             });
+
+            Feedback(result, onFeedback, $"已读取源库对象：{schemaInfo.Tables.Count} 张表、{schemaInfo.Views.Count} 个视图、{schemaInfo.TableColumns.Count} 个列。");
 
             var sourceInfo = new DbConveterInfo { DbInterpreter = sourceInterpreter };
             var targetInfo = new DbConveterInfo { DbInterpreter = targetInterpreter };
@@ -127,12 +143,23 @@ public class DefaultConvertService : IConvertService
         }
     }
 
-    public async Task<ConvertPreviewResult> PreviewAsync(
+    public Task<ConvertPreviewResult> PreviewAsync(
         ConnectionItem source,
         ConnectionItem target,
         ConvertOptions? options = null,
         Action<string>? onFeedback = null,
         CancellationToken cancellationToken = default)
+    {
+        // 与转换同理：预览也需要读取元数据并同步翻译结构，放到线程池避免阻塞 UI 线程。
+        return Task.Run(() => PreviewCoreAsync(source, target, options, onFeedback, cancellationToken));
+    }
+
+    private async Task<ConvertPreviewResult> PreviewCoreAsync(
+        ConnectionItem source,
+        ConnectionItem target,
+        ConvertOptions? options,
+        Action<string>? onFeedback,
+        CancellationToken cancellationToken)
     {
         options ??= new ConvertOptions();
         var result = new ConvertPreviewResult();
@@ -154,6 +181,8 @@ public class DefaultConvertService : IConvertService
                     DatabaseObjectType.Function | DatabaseObjectType.Procedure |
                     DatabaseObjectType.Type | DatabaseObjectType.Sequence,
             });
+
+            Feedback(result, onFeedback, $"已读取源库对象：{schemaInfo.Tables.Count} 张表、{schemaInfo.Views.Count} 个视图、{schemaInfo.TableColumns.Count} 个列。");
 
             var sourceInfo = new DbConveterInfo { DbInterpreter = sourceInterpreter };
             var targetInfo = new DbConveterInfo { DbInterpreter = targetInterpreter };
