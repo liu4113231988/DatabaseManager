@@ -35,13 +35,15 @@ public class DefaultQueryService : IQueryService
     }
 
     /// <summary>后台脚本使用独立自动提交连接，不复用交互查询的事务或连接状态。</summary>
-    public Task<QueryResult> ExecuteStandaloneAsync(ConnectionItem connection, string sql,
+    public async Task<QueryResult> ExecuteStandaloneAsync(ConnectionItem connection, string sql,
         CancellationToken cancellationToken = default, int commandTimeoutSeconds = 600)
     {
         if (string.IsNullOrWhiteSpace(sql))
-            return Task.FromResult(new QueryResult { ErrorMessage = "SQL 语句不能为空。" });
-        return ExecuteAutoCommitAsync(connection.Name, CreateInterpreter(connection), sql,
-            cancellationToken, commandTimeoutSeconds);
+            return new QueryResult { ErrorMessage = "SQL 语句不能为空。" };
+        var interpreter = CreateInterpreter(connection);
+        // 读取与物化可能耗时较长，放到线程池执行，避免占用 UI 上下文。
+        return await Task.Run(() => ExecuteAutoCommitAsync(connection.Name, interpreter, sql,
+            cancellationToken, commandTimeoutSeconds), cancellationToken);
     }
 
     public async Task<QueryResult> ExecuteAsync(
@@ -50,8 +52,9 @@ public class DefaultQueryService : IQueryService
     {
         try
         {
-            return await InConnectionAsync(connectionName,
-                () => ExecuteCoreAsync(connectionName, sql, cancellationToken, commandTimeoutSeconds, databaseName), cancellationToken);
+            // 大结果集读取在 UI 上下文同步占用会卡住界面，统一在线程池中执行。
+            return await Task.Run(() => InConnectionAsync(connectionName,
+                () => ExecuteCoreAsync(connectionName, sql, cancellationToken, commandTimeoutSeconds, databaseName), cancellationToken), cancellationToken);
         }
         catch (OperationCanceledException)
         {

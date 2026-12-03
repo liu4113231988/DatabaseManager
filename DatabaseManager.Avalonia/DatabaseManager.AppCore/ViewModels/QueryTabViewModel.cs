@@ -206,7 +206,7 @@ public partial class QueryTabViewModel : ViewModelBase
         SelectedResultSnapshot = ResultSnapshots.FirstOrDefault();
     }
 
-    private void LoadResultSets(QueryResult result)
+    private async Task LoadResultSetsAsync(QueryResult result)
     {
         _loadingResults = true;
         foreach (var item in ResultSnapshots.Where(s => !s.IsPinned).ToArray()) ResultSnapshots.Remove(item);
@@ -216,7 +216,7 @@ public partial class QueryTabViewModel : ViewModelBase
         SelectedResultSnapshot = ResultSnapshots.FirstOrDefault(s => !s.IsPinned);
         _displayedSnapshot = SelectedResultSnapshot;
         _loadingResults = false;
-        ApplyResult(result);
+        await ApplyResultAsync(result);
         if (result.WarningMessage is not null) StatusMessage += " " + result.WarningMessage;
         if (!HasResult && ResultSnapshots.FirstOrDefault(s => s.IsPinned) is { } pinned)
         {
@@ -225,7 +225,7 @@ public partial class QueryTabViewModel : ViewModelBase
             SelectedResultSnapshot = pinned;
             _displayedSnapshot = pinned;
             _loadingResults = false;
-            ApplyResult(pinned.Result);
+            await ApplyResultAsync(pinned.Result);
             StatusMessage = executionStatus + " 当前显示此前固定的快照。";
         }
     }
@@ -440,7 +440,7 @@ public partial class QueryTabViewModel : ViewModelBase
             var timeout = Math.Clamp(CommandTimeoutSeconds, 0, 3600);
             var result = await _queryService.ExecuteAsync(connectionName, effectiveSql, _executionCts.Token, timeout, databaseName);
             historyResult = result;
-            LoadResultSets(result);
+            await LoadResultSetsAsync(result);
 
             // 执行成功且返回结果集时，尝试启用内联编辑。
             if (HasResult && result.IsSuccess && !result.IsNonQuery && SelectedResultSnapshot?.IsPinned != true && result.ResultSets.Count <= 1 && !isSelection && !result.IsTruncated)
@@ -747,7 +747,9 @@ public partial class QueryTabViewModel : ViewModelBase
 
         try
         {
-            await File.WriteAllTextAsync(filePath, BuildResultExportText(format));
+            // 导出文本可能很大，构建过程放到线程池，避免阻塞 UI。
+            var text = await Task.Run(() => BuildResultExportText(format));
+            await File.WriteAllTextAsync(filePath, text);
             StatusMessage = $"结果已导出：{filePath}（{_allRows.Count} 行）";
         }
         catch (Exception ex)
@@ -848,6 +850,27 @@ public partial class QueryTabViewModel : ViewModelBase
     #endregion
 
     private void ApplyResult(QueryResult result)
+        => ApplyResultCore(result, BuildResultRows(result));
+
+    /// <summary>大结果集的行对象构建放到线程池，避免阻塞 UI。</summary>
+    private async Task ApplyResultAsync(QueryResult result)
+    {
+        var rows = await Task.Run(() => BuildResultRows(result));
+        ApplyResultCore(result, rows);
+    }
+
+    private static List<QueryResultRow> BuildResultRows(QueryResult result)
+    {
+        if (!result.IsSuccess || result.IsNonQuery || result.Rows.Count == 0)
+            return new List<QueryResultRow>();
+
+        var rows = new List<QueryResultRow>(result.Rows.Count);
+        foreach (var row in result.Rows)
+            rows.Add(new QueryResultRow(result.Columns, row));
+        return rows;
+    }
+
+    private void ApplyResultCore(QueryResult result, List<QueryResultRow> rows)
     {
         Columns.Clear();
         _allRows.Clear();
@@ -882,10 +905,7 @@ public partial class QueryTabViewModel : ViewModelBase
             Columns.Add(col);
         }
 
-        foreach (var row in result.Rows)
-        {
-            _allRows.Add(new QueryResultRow(result.Columns, row));
-        }
+        _allRows.AddRange(rows);
 
         StatusMessage = $"查询完成，返回 {result.RowCount} 行，耗时 {result.ElapsedMilliseconds} ms。" + (result.IsTruncated ? " 结果已达到容量限制，仅显示部分数据。" : "");
         HasResult = true;
