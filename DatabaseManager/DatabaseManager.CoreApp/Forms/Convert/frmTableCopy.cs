@@ -102,25 +102,18 @@ namespace DatabaseManager
                 bool isTableExisted = false;
                 bool isDifferentTableName = false;
 
-                Action checkTableName = async () =>
+                if (scriptMode.HasFlag(GenerateScriptMode.Schema))
                 {
-                    if (scriptMode.HasFlag(GenerateScriptMode.Schema))
-                    {
-                        isTableExisted = await this.IsNameExisted(name);
-                    }
+                    isTableExisted = await this.IsNameExisted(name);
 
-                    if (isTableExisted)
+                    while (isTableExisted)
                     {
                         name = name + "_copy";
                         isDifferentTableName = true;
-                    }
-                };
 
-                do
-                {
-                    checkTableName();
+                        isTableExisted = await this.IsNameExisted(name);
+                    }
                 }
-                while (isTableExisted);
 
                 SchemaInfo schemaInfo = new SchemaInfo();
                 schemaInfo.Tables.Add(this.Table);
