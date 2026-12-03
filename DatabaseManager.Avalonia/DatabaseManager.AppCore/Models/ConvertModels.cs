@@ -28,8 +28,52 @@ public class ConvertOptions
     /// <summary>是否在预览后执行转换。</summary>
     public bool NeedPreview { get; set; }
 
+    /// <summary>
+    /// 转换后的数据校验模式。默认不校验，避免影响既有调用方的耗时；
+    /// 交互式转换可在界面上开启。
+    /// </summary>
+    public ConvertVerifyMode VerifyMode { get; set; } = ConvertVerifyMode.None;
+
     /// <summary>Schema 映射（源 Schema → 目标 Schema）。</summary>
     public List<SchemaMappingInfo> SchemaMappings { get; set; } = new();
+}
+
+/// <summary>转换后校验模式。</summary>
+public enum ConvertVerifyMode
+{
+    /// <summary>不校验。</summary>
+    None = 0,
+
+    /// <summary>只比较源/目标表行数。</summary>
+    RowCount = 1,
+
+    /// <summary>比较行数，并逐行计算与数据库方言无关的内容校验和。</summary>
+    Checksum = 2,
+}
+
+/// <summary>单张表的转换后校验结果。</summary>
+public class ConvertTableVerification
+{
+    /// <summary>源表名（含 Schema）。</summary>
+    public string SourceTable { get; set; } = string.Empty;
+
+    /// <summary>目标表名（含 Schema）。</summary>
+    public string TargetTable { get; set; } = string.Empty;
+
+    /// <summary>源表行数。</summary>
+    public long SourceRows { get; set; } = -1;
+
+    /// <summary>目标表行数。</summary>
+    public long TargetRows { get; set; } = -1;
+
+    /// <summary>是否完成校验且一致。</summary>
+    public bool IsVerified { get; set; }
+
+    /// <summary>是否因不支持的类型/缺少对象而跳过校验。</summary>
+    public bool IsSkipped { get; set; }
+
+    /// <summary>校验说明（不一致时会给出第一处差异）。</summary>
+    public string Message { get; set; } = string.Empty;
 }
 
 /// <summary>
@@ -48,6 +92,9 @@ public class ConvertResult
 
     /// <summary>转换过程中产生的反馈日志（供 UI 展示）。</summary>
     public List<string> Logs { get; } = new();
+
+    /// <summary>转换后的逐表校验结果（未开启校验时为空）。</summary>
+    public List<ConvertTableVerification> TableVerifications { get; } = new();
 
     /// <summary>转换模式。</summary>
     public string Mode { get; set; } = string.Empty;

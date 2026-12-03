@@ -125,6 +125,16 @@ public class DefaultConvertService : IConvertService
             };
             result.Message = convertResult.Message;
 
+            // 数据写入目标库后再做逐表校验；只生成预览/脚本或仅结构模式没有可校验的数据。
+            if (options.VerifyMode != ConvertVerifyMode.None
+                && options.ExecuteScriptOnTargetServer
+                && (scriptMode & GenerateScriptMode.Data) != 0
+                && convertResult.InfoType != DbConvertResultInfoType.Error
+                && !cancellationToken.IsCancellationRequested)
+            {
+                await ApplyVerificationAsync(result, sourceInterpreter, targetInterpreter, schemaInfo, options, onFeedback, cancellationToken);
+            }
+
             return result;
         }
         catch (OperationCanceledException)
@@ -295,6 +305,64 @@ public class DefaultConvertService : IConvertService
     }
 
     #region Helpers
+
+    private static async Task ApplyVerificationAsync(
+        ConvertResult result,
+        DbInterpreter sourceInterpreter,
+        DbInterpreter targetInterpreter,
+        SchemaInfo sourceSchemaInfo,
+        ConvertOptions options,
+        Action<string>? onFeedback,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            Feedback(result, onFeedback, "正在校验转换结果（逐表行数/内容校验和）...");
+
+            var verifier = new ConvertVerifier(
+                sourceInterpreter,
+                targetInterpreter,
+                sourceSchemaInfo,
+                options.SchemaMappings,
+                options.VerifyMode,
+                message => Feedback(result, onFeedback, message),
+                cancellationToken);
+
+            var tableResults = await verifier.VerifyAsync();
+            result.TableVerifications.AddRange(tableResults);
+
+            int verified = tableResults.Count(item => item.IsVerified);
+            int skipped = tableResults.Count(item => item.IsSkipped);
+            int failed = tableResults.Count(item => !item.IsVerified && !item.IsSkipped);
+            string summary = $"数据校验完成：一致 {verified} 张，不一致 {failed} 张，跳过 {skipped} 张。";
+
+            Feedback(result, onFeedback, summary);
+
+            result.Message = string.IsNullOrWhiteSpace(result.Message)
+                ? summary
+                : $"{result.Message} {summary}";
+
+            if (failed > 0)
+            {
+                result.ResultType = ConvertResultType.Warning;
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            // 校验失败不回滚已完成的转换，只标记为警告并保留完整错误日志。
+            result.ResultType = ConvertResultType.Warning;
+            string message = $"数据校验失败：{ex.Message}";
+            Feedback(result, onFeedback, message);
+            Feedback(result, onFeedback, ex.ToString());
+            result.Message = string.IsNullOrWhiteSpace(result.Message)
+                ? message
+                : $"{result.Message} {message}";
+        }
+    }
 
     private static bool ValidateConnections(
         ConnectionItem source,
