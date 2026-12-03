@@ -1,4 +1,5 @@
 using System.Data.Common;
+using DatabaseConverter.Core;
 using DatabaseInterpreter.Core;
 using DatabaseInterpreter.Model;
 using DatabaseManager.AppCore.Models;
@@ -10,6 +11,7 @@ internal static class KingbaseStageEFChecks
     public static async Task RunAsync()
     {
         VerifyCapabilityMatrix();
+        VerifyConfigFiles();
         VerifyUserAndPermissionSql();
         VerifyBackupAndRestore();
         await VerifyModeGatesAsync();
@@ -44,6 +46,23 @@ internal static class KingbaseStageEFChecks
         Check(!KingbaseSupportStatus.IsAdminFeatureEnabled("Oracle")
               && KingbaseSupportStatus.IsAdminFeatureEnabled("Postgres"),
             "Admin capability flag must follow compatibility mode.");
+    }
+
+    private static void VerifyConfigFiles()
+    {
+        Check(DataTypeManager.GetDataTypeSpecifications(DatabaseType.KingbaseES).Any(),
+            "KingbaseES data type specification must be shipped.");
+        Check(FunctionManager.GetFunctionSpecifications(DatabaseType.KingbaseES).Any(),
+            "KingbaseES function specification must be shipped.");
+        Check(KeywordManager.GetKeywords(DatabaseType.KingbaseES).Any(),
+            "KingbaseES keyword list must be shipped.");
+        Check(CreateTableOptionManager.GetCreateTableOption(DatabaseType.KingbaseES) is not null,
+            "KingbaseES create-table option must be shipped.");
+
+        Check(DataTypeMappingManager.GetDataTypeMappings(DatabaseType.KingbaseES, DatabaseType.Postgres).Count == 0,
+            "KingbaseES to Postgres must share the PG mappings without a dedicated file.");
+        Check(DataTypeMappingManager.GetDataTypeMappings(DatabaseType.KingbaseES, DatabaseType.MySql).Count > 0,
+            "KingbaseES cross-family conversion must fall back to Postgres mappings.");
     }
 
     private static void VerifyUserAndPermissionSql()

@@ -23,6 +23,7 @@
     <None Remove="Config\DataTypeSpecification\MySql.xml" />
     <None Remove="Config\DataTypeSpecification\Oracle.xml" />
     <None Remove="Config\DataTypeSpecification\Postgres.xml" />
+    <None Remove="Config\DataTypeSpecification\KingbaseES.xml" />
     <None Remove="Config\DataTypeSpecification\Sqlite.xml" />
     <None Remove="Config\DataTypeSpecification\SqlServer.xml" />
     <None Remove="Config\FunctionSpecification\DM.xml" />
@@ -30,6 +31,7 @@
     <None Remove="Config\FunctionSpecification\MySql.xml" />
     <None Remove="Config\FunctionSpecification\Oracle.xml" />
     <None Remove="Config\FunctionSpecification\Postgres.xml" />
+    <None Remove="Config\FunctionSpecification\KingbaseES.xml" />
     <None Remove="Config\FunctionSpecification\Sqlite.xml" />
     <None Remove="Config\FunctionSpecification\SqlServer.xml" />
     <None Remove="Config\Keyword\DM.txt" />
@@ -37,6 +39,7 @@
     <None Remove="Config\Keyword\MySql.txt" />
     <None Remove="Config\Keyword\Oracle.txt" />
     <None Remove="Config\Keyword\Postgres.txt" />
+    <None Remove="Config\Keyword\KingbaseES.txt" />
     <None Remove="Config\Keyword\Sqlite.txt" />
     <None Remove="Config\Keyword\SqlServer.txt" />
     <None Remove="Config\Option\CreateTableOption\DM.xml" />
@@ -44,6 +47,7 @@
     <None Remove="Config\Option\CreateTableOption\MySql.xml" />
     <None Remove="Config\Option\CreateTableOption\Oracle.xml" />
     <None Remove="Config\Option\CreateTableOption\Postgres.xml" />
+    <None Remove="Config\Option\CreateTableOption\KingbaseES.xml" />
     <None Remove="Config\Option\CreateTableOption\Sqlite.xml" />
     <None Remove="Config\Option\CreateTableOption\SqlServer.xml" />
     <None Remove="DatabaseInterpreter.Core.csproj.Backup.tmp" />
@@ -67,6 +71,10 @@
 	  <PackageCopyToOutput>true</PackageCopyToOutput>
     </Content>
     <Content Include="Config\DataTypeSpecification\Postgres.xml">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+	  <PackageCopyToOutput>true</PackageCopyToOutput>
+    </Content>
+    <Content Include="Config\DataTypeSpecification\KingbaseES.xml">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
 	  <PackageCopyToOutput>true</PackageCopyToOutput>
     </Content>
@@ -98,6 +106,10 @@
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
 	  <PackageCopyToOutput>true</PackageCopyToOutput>
     </Content>
+    <Content Include="Config\FunctionSpecification\KingbaseES.xml">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+	  <PackageCopyToOutput>true</PackageCopyToOutput>
+    </Content>
     <Content Include="Config\FunctionSpecification\Sqlite.xml">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
 	  <PackageCopyToOutput>true</PackageCopyToOutput>
@@ -126,6 +138,10 @@
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
 	  <PackageCopyToOutput>true</PackageCopyToOutput>
     </Content>
+    <Content Include="Config\Keyword\KingbaseES.txt">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+	  <PackageCopyToOutput>true</PackageCopyToOutput>
+    </Content>
     <Content Include="Config\Keyword\Sqlite.txt">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
 	  <PackageCopyToOutput>true</PackageCopyToOutput>
@@ -151,6 +167,10 @@
 	  <PackageCopyToOutput>true</PackageCopyToOutput>
     </Content>
     <Content Include="Config\Option\CreateTableOption\Postgres.xml">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+	  <PackageCopyToOutput>true</PackageCopyToOutput>
+    </Content>
+    <Content Include="Config\Option\CreateTableOption\KingbaseES.xml">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
 	  <PackageCopyToOutput>true</PackageCopyToOutput>
     </Content>

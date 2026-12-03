@@ -25,6 +25,11 @@ namespace DatabaseConverter.Core
             return Path.Combine(DataTypeMappingFolder, $"{sourceDatabaseType}2{targetDatabaseType}.xml");
         }
 
+        private static DatabaseType GetDataTypeMappingDatabaseType(DatabaseType databaseType)
+        {
+            return databaseType == DatabaseType.KingbaseES ? DatabaseType.Postgres : databaseType;
+        }
+
         public static string GetDataTypeMappingCustomSubFolder(DatabaseType sourceDatabaseType, DatabaseType targetDatabaseType, string folder = null)
         {
             if(folder == null)
@@ -44,7 +49,16 @@ namespace DatabaseConverter.Core
         {
             if (filePath == null)
             {
-                filePath = GetDataTypeMappingFilePath(sourceDatabaseType, targetDatabaseType);
+                DatabaseType mappingSourceType = GetDataTypeMappingDatabaseType(sourceDatabaseType);
+                DatabaseType mappingTargetType = GetDataTypeMappingDatabaseType(targetDatabaseType);
+
+                // KingbaseES 的 PG 兼容模式直接复用 Postgres 的映射；同族之间无需转换。
+                if (mappingSourceType == mappingTargetType)
+                {
+                    return new List<DataTypeMapping>();
+                }
+
+                filePath = GetDataTypeMappingFilePath(mappingSourceType, mappingTargetType);
             }
 
             if (!File.Exists(filePath))
