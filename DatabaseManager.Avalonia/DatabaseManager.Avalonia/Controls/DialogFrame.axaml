@@ -1,0 +1,33 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:Class="DatabaseManager.Avalonia.Controls.DialogFrame"
+             x:Name="Root">
+
+    <!-- 对话框外壳：统一标题区、内容区、页脚与蓝条状态条 -->
+    <DockPanel Background="{DynamicResource AppWindowBgBrush}">
+        <Border DockPanel.Dock="Top" Background="{DynamicResource AppSurfaceBrush}"
+                BorderBrush="{DynamicResource AppBorderBrush}" BorderThickness="0,0,0,1" Padding="20,14,20,12">
+            <StackPanel Spacing="2">
+                <TextBlock Text="{Binding #Root.Title}" FontSize="16" FontWeight="SemiBold"
+                           Foreground="{DynamicResource AppTextBrush}" />
+                <TextBlock Text="{Binding #Root.Subtitle}" FontSize="11"
+                           IsVisible="{Binding #Root.Subtitle, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
+                           Foreground="{DynamicResource AppTextSecondaryBrush}" />
+            </StackPanel>
+        </Border>
+
+        <!-- 底部先声明状态条再声明页脚，使页脚位于状态条上方 -->
+        <Border DockPanel.Dock="Bottom" Background="{DynamicResource AppStatusBarBrush}" Padding="14,4"
+                IsVisible="{Binding #Root.ShowStatusBar}">
+            <TextBlock Text="{Binding #Root.StatusMessage}" Foreground="{DynamicResource AppStatusBarTextBrush}"
+                       FontSize="11" VerticalAlignment="Center" TextWrapping="Wrap" />
+        </Border>
+        <Border DockPanel.Dock="Bottom" Background="{DynamicResource AppSubtleBrush}"
+                BorderBrush="{DynamicResource AppBorderBrush}" BorderThickness="0,1,0,0" Padding="20,12"
+                IsVisible="{Binding #Root.Footer, Converter={x:Static ObjectConverters.IsNotNull}}">
+            <ContentPresenter Content="{Binding #Root.Footer}" HorizontalAlignment="Right" />
+        </Border>
+
+        <ContentPresenter Content="{Binding #Root.Body}" Margin="16" />
+    </DockPanel>
+</UserControl>
