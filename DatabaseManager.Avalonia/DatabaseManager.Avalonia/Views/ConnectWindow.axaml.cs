@@ -38,9 +38,16 @@ public partial class ConnectWindow : Window
         ComboAuthentication.SelectionChanged += (_, _) => UpdateAuthenticationFields();
 
         _vm = vm;
-        _isAdd = connection is null;
         _working = connection ?? ConnectionItem.New(string.Empty);
+        // 连接管理窗口的「新增」也会传入新建项，故用 Id 判断新增/编辑，避免新增走编辑的重名校验分支。
+        _isAdd = string.IsNullOrEmpty(_working.Id);
         _visualService = (App.Current as App)?.Services?.GetService(typeof(IConnectionVisualService)) as IConnectionVisualService;
+
+        Title = _isAdd ? "新建数据库连接" : "编辑数据库连接";
+        TxtTitle.Text = Title;
+        TxtSubtitle.Text = _isAdd
+            ? "填写连接参数；可点击「测试连接」先验证参数是否正确"
+            : "修改连接参数；可点击「测试连接」验证参数是否正确";
 
         LoadDatabaseTypes();
 

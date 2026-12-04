@@ -17,8 +17,8 @@
         <Border DockPanel.Dock="Top" Background="{DynamicResource AppSurfaceBrush}"
                 BorderBrush="{DynamicResource AppBorderBrush}" BorderThickness="0,0,0,1" Padding="24,16">
             <StackPanel Spacing="2">
-                <TextBlock Text="新建数据库连接" FontSize="16" FontWeight="SemiBold" Foreground="{DynamicResource AppTextBrush}" />
-                <TextBlock Text="填写连接参数；可点击「测试连接」先验证参数是否正确" FontSize="11"
+                <TextBlock x:Name="TxtTitle" Text="新建数据库连接" FontSize="16" FontWeight="SemiBold" Foreground="{DynamicResource AppTextBrush}" />
+                <TextBlock x:Name="TxtSubtitle" Text="填写连接参数；可点击「测试连接」先验证参数是否正确" FontSize="11"
                            Foreground="{DynamicResource AppTextSecondaryBrush}" />
             </StackPanel>
         </Border>
