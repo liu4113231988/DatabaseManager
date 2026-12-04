@@ -20,9 +20,8 @@ public partial class ExecutionPlanWindow : Window
     {
         DataContext = vm;
         _vm = vm;
-        vm.ConfirmAnalyze = async () => await MsBox.Avalonia.MessageBoxManager.GetMessageBoxStandard(
-            "实际执行 SQL", "ANALYZE 会执行当前 SQL，并可能修改数据。是否继续？",
-            MsBox.Avalonia.Enums.ButtonEnum.YesNo).ShowWindowDialogAsync(this) == MsBox.Avalonia.Enums.ButtonResult.Yes;
+        vm.ConfirmAnalyze = async () => await ConfirmDialog.ShowAsync(
+            this, "实际执行 SQL", "ANALYZE 会执行当前 SQL，并可能修改数据。是否继续？");
     }
 
     protected override void OnOpened(EventArgs e)

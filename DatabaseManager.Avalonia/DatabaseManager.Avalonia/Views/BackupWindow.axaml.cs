@@ -147,14 +147,12 @@ public partial class BackupWindow : Window
         if (_vm?.SelectedConnection is null || string.IsNullOrWhiteSpace(_vm.RestoreFilePath))
             return;
 
-        var box = MessageBoxManager.GetMessageBoxStandard(
+        if (await ConfirmDialog.ShowAsync(
+            this,
             "确认恢复数据库",
             _vm.RestoreFromDirectory
                 ? $"DuckDB 恢复会把备份目录导入目标数据库「{_vm.SelectedConnection.Database}」，目标库需为空库或不存在同名表。此操作不可撤销。\n\n请确认备份来源可靠。是否继续？"
-                : $"恢复会覆盖目标数据库「{_vm.SelectedConnection.Database}」，此操作不可撤销。\n\n请确认备份文件来源可靠，并已停止相关业务写入。是否继续？",
-            ButtonEnum.YesNo,
-            MsBox.Avalonia.Enums.Icon.Warning);
-        if (await box.ShowWindowDialogAsync(this) == ButtonResult.Yes)
+                : $"恢复会覆盖目标数据库「{_vm.SelectedConnection.Database}」，此操作不可撤销。\n\n请确认备份文件来源可靠，并已停止相关业务写入。是否继续？"))
             await _vm.RestoreCommand.ExecuteAsync(null);
     }
 

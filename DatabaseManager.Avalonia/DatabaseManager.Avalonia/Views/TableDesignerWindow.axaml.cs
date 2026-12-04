@@ -38,12 +38,10 @@ public partial class TableDesignerWindow : Window
             return;
 
         e.Cancel = true;
-        var box = MessageBoxManager.GetMessageBoxStandard(
+        if (await ConfirmDialog.ShowAsync(
+            this,
             "未保存的更改",
-            "表设计有未保存的更改，关闭将放弃这些修改。是否继续？",
-            ButtonEnum.YesNo,
-            MsBox.Avalonia.Enums.Icon.Warning);
-        if (await box.ShowWindowDialogAsync(this) == ButtonResult.Yes)
+            "表设计有未保存的更改，关闭将放弃这些修改。是否继续？"))
         {
             _closeConfirmed = true;
             Close();

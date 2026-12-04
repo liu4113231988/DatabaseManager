@@ -432,10 +432,8 @@ public partial class UserManagementWindow : Window
         bool cascade = false;
         if (!user.IsRole && SelectedDatabaseType == DatabaseType.Oracle)
         {
-            var answer = await MessageBoxManager
-                .GetMessageBoxStandard("删除用户", $"是否级联删除（CASCADE，同时删除其对象）？\n「是」= CASCADE，「否」= 仅删除用户。", ButtonEnum.YesNo, MsBox.Avalonia.Enums.Icon.Warning)
-                .ShowWindowDialogAsync(this);
-            cascade = answer == ButtonResult.Yes;
+            cascade = await ConfirmDialog.ShowAsync(
+                this, "删除用户", $"是否级联删除（CASCADE，同时删除其对象）？\n「是」= CASCADE，「否」= 仅删除用户。");
         }
 
         string sql = user.IsRole
@@ -457,10 +455,9 @@ public partial class UserManagementWindow : Window
         try
         {
             string prompt = destructive ? "该操作不可撤销，确定执行吗？" : "确定执行吗？";
-            var confirm = await MessageBoxManager.GetMessageBoxStandard(title,
-                    $"操作范围：{scope}\n\n{preview}\n\n{prompt}", ButtonEnum.YesNo, MsBox.Avalonia.Enums.Icon.Warning)
-                .ShowWindowDialogAsync(this);
-            if (confirm != ButtonResult.Yes || context != _contextVersion)
+            var confirm = await ConfirmDialog.ShowAsync(
+                this, title, $"操作范围：{scope}\n\n{preview}\n\n{prompt}");
+            if (!confirm || context != _contextVersion)
                 return;
 
             var (success, error) = await _userService.ExecuteAsync(connection, sql, databaseName: databaseName);

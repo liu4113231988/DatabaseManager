@@ -113,13 +113,7 @@ public partial class ConnectionManagerWindow : Window
             return;
         }
 
-        var confirm = await MessageBoxManager.GetMessageBoxStandard(
-            "确认删除",
-            $"确定删除连接“{selected.Name}”吗？",
-            ButtonEnum.YesNo,
-            MsBox.Avalonia.Enums.Icon.Question).ShowWindowDialogAsync(this);
-
-        if (confirm == ButtonResult.Yes)
+        if (await ConfirmDialog.ShowAsync(this, "确认删除", $"确定删除连接“{selected.Name}”吗？"))
         {
             await _vm.DeleteAsync(new[] { selected });
         }

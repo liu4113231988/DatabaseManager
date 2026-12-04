@@ -107,18 +107,15 @@ public partial class ConvertWindow : Window
 
         e.Cancel = true;
 
-        var box = MessageBoxManager.GetMessageBoxStandard(
+        var result = await ConfirmDialog.ShowWithCancelAsync(
+            this,
             "转换任务尚未完成",
-            "转换任务仍在执行中。\n\n「是」取消任务并关闭窗口；\n「否」让任务在后台继续并在任务中心查看进度；\n「取消」留在当前窗口。",
-            ButtonEnum.YesNoCancel,
-            MsBox.Avalonia.Enums.Icon.Warning);
+            "转换任务仍在执行中。\n\n「是」取消任务并关闭窗口；\n「否」让任务在后台继续并在任务中心查看进度；\n「取消」留在当前窗口。");
 
-        var result = await box.ShowWindowDialogAsync(this);
-
-        if (result == ButtonResult.Cancel)
+        if (result is null)
             return;
 
-        if (result == ButtonResult.Yes)
+        if (result == true)
         {
             _vm.CancelExecuteCommand.Execute(null);
         }

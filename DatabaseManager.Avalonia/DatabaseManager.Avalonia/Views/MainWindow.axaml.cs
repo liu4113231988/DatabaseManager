@@ -573,12 +573,11 @@ public partial class MainWindow : Window
 
     private async Task<bool> ConfirmTasksStoppedAsync(ITaskCenterService taskCenter)
     {
-        var runningBox = MessageBoxManager.GetMessageBoxStandard(
-            title: "后台任务正在运行",
-            text: $"有 {taskCenter.RunningCount} 个后台任务正在运行。是否取消这些任务并继续检查退出条件？",
-            ButtonEnum.YesNo,
-            MsBox.Avalonia.Enums.Icon.Warning);
-        if (await runningBox.ShowWindowDialogAsync(this) != ButtonResult.Yes) return false;
+        if (!await ConfirmDialog.ShowAsync(
+            this,
+            "后台任务正在运行",
+            $"有 {taskCenter.RunningCount} 个后台任务正在运行。是否取消这些任务并继续检查退出条件？"))
+            return false;
 
         foreach (var run in taskCenter.Runs.Where(r => r.State == TaskRunState.Running).ToList())
             taskCenter.Cancel(run.Id);
@@ -617,16 +616,14 @@ public partial class MainWindow : Window
             messageParts.Add($"{modifiedTabs.Count} 个标签的 SQL 文本尚未保存到文件");
         }
 
-        var box = MessageBoxManager.GetMessageBoxStandard(
-            title: "未保存的更改",
-            text: $"有 {string.Join("，", messageParts)}。SQL 草稿会随工作区恢复。\n\n「是」保存数据修改并退出；「否」放弃数据修改并退出；「取消」留在应用。",
-            ButtonEnum.YesNoCancel,
-            MsBox.Avalonia.Enums.Icon.Warning);
-        var result = await box.ShowWindowDialogAsync(this);
+        var result = await ConfirmDialog.ShowWithCancelAsync(
+            this,
+            "未保存的更改",
+            $"有 {string.Join("，", messageParts)}。SQL 草稿会随工作区恢复。\n\n「是」保存数据修改并退出；「否」放弃数据修改并退出；「取消」留在应用。");
 
-        if (result is not (ButtonResult.Yes or ButtonResult.No)) return false;
+        if (result is null) return false;
 
-        if (result == ButtonResult.Yes)
+        if (result == true)
         {
             // 逐个保存数据修改；任一保存失败（含用户取消）则留在应用。
             foreach (var tab in dataChangedTabs)
@@ -2852,12 +2849,10 @@ public partial class MainWindow : Window
         if (address.Length > 0 && !string.IsNullOrWhiteSpace(connection?.Port)) address += $"（端口 {connection.Port}）";
         var database = connection?.Database ?? databaseName;
         var target = $"连接：{connectionName}{address}\n数据库：{(string.IsNullOrWhiteSpace(database) ? "连接默认值" : database)}";
-        var box = MessageBoxManager.GetMessageBoxStandard(
-            title: connection?.IsProduction == true ? $"生产连接 · {title}" : title,
-            text: $"{target}\n\n{message}",
-            ButtonEnum.YesNo,
-            MsBox.Avalonia.Enums.Icon.Warning);
-        return await box.ShowWindowDialogAsync(this) == ButtonResult.Yes;
+        return await ConfirmDialog.ShowAsync(
+            this,
+            connection?.IsProduction == true ? $"生产连接 · {title}" : title,
+            $"{target}\n\n{message}");
     }
 
     /// <summary>请求关闭标签页的回调：有未保存修改时弹出三选一（保存/不保存/取消）对话框。</summary>
@@ -2876,19 +2871,17 @@ public partial class MainWindow : Window
 
         if (tab.HasPendingChanges)
         {
-            var dataBox = MessageBoxManager.GetMessageBoxStandard(
-                title: "未保存的数据修改",
-                text: $"「{tab.Title}」的结果集有未保存的数据修改，是否保存后关闭？",
-                ButtonEnum.YesNoCancel,
-                MsBox.Avalonia.Enums.Icon.Warning);
-            var dataResult = await dataBox.ShowWindowDialogAsync(this);
-            if (dataResult == ButtonResult.Yes)
+            var dataResult = await ConfirmDialog.ShowWithCancelAsync(
+                this,
+                "未保存的数据修改",
+                $"「{tab.Title}」的结果集有未保存的数据修改，是否保存后关闭？");
+            if (dataResult == true)
             {
                 await tab.SaveEditsAsync();
                 if (tab.HasPendingChanges)
                     return false;
             }
-            else if (dataResult != ButtonResult.No)
+            else if (dataResult is not false)
             {
                 return false;
             }
@@ -2897,19 +2890,16 @@ public partial class MainWindow : Window
         if (!tab.IsModified)
             return true;
 
-        var box = MessageBoxManager.GetMessageBoxStandard(
-            title: "未保存的更改",
-            text: $"「{tab.Title}」有未保存的更改，是否保存？",
-            ButtonEnum.YesNoCancel,
-            MsBox.Avalonia.Enums.Icon.Warning);
-
-        var result = await box.ShowWindowDialogAsync(this);
+        var result = await ConfirmDialog.ShowWithCancelAsync(
+            this,
+            "未保存的更改",
+            $"「{tab.Title}」有未保存的更改，是否保存？");
         switch (result)
         {
-            case ButtonResult.Yes:
+            case true:
                 await SaveQueryTabContentAsync(tab);
                 return !tab.IsModified;
-            case ButtonResult.No:
+            case false:
                 tab.MarkAsSaved();
                 return true;
             default:

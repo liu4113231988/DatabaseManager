@@ -33,12 +33,10 @@ public partial class ScriptPreviewWindow : Window
         // 执行前确认（列出脚本数与目标库）。
         _vm.RequestExecuteConfirm = async () =>
         {
-            var box = MessageBoxManager.GetMessageBoxStandard(
-                title: "确认执行脚本",
-                text: $"将在目标库「{_vm.TargetConnection?.Description}」上执行 {_vm.Scripts.Count(s => s.IsSelected)} 项脚本。\n结构脚本在单事务内执行（失败整体回滚），数据脚本按条目提交。是否继续？",
-                ButtonEnum.YesNo,
-                MsBox.Avalonia.Enums.Icon.Warning);
-            return await box.ShowWindowDialogAsync(this) == ButtonResult.Yes;
+            return await ConfirmDialog.ShowAsync(
+                this,
+                "确认执行脚本",
+                $"将在目标库「{_vm.TargetConnection?.Description}」上执行 {_vm.Scripts.Count(s => s.IsSelected)} 项脚本。\n结构脚本在单事务内执行（失败整体回滚），数据脚本按条目提交。是否继续？");
         };
     }
 
