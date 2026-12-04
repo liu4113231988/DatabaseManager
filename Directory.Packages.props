@@ -24,6 +24,8 @@
     <PackageVersion Include="FontAwesome.Sharp" Version="6.6.0" />
     <PackageVersion Include="Hogimn.Sql.Formatter" Version="2.0.5" />
     <PackageVersion Include="Humanizer.Core" Version="3.0.10" />
+    <PackageVersion Include="Irihi.Ursa" Version="2.3.1" />
+    <PackageVersion Include="Irihi.Ursa.Themes.Semi" Version="2.3.1" />
     <PackageVersion Include="Kdbndp_V9" Version="10.0.1.1011" />
     <PackageVersion Include="MessageBox.Avalonia" Version="12.1.0" />
     <PackageVersion Include="Microsoft.Data.SqlClient" Version="7.1.1" />
@@ -40,6 +42,8 @@
     <PackageVersion Include="Npgsql.NetTopologySuite" Version="10.0.3" />
     <PackageVersion Include="ObjectListView.Repack.Core3" Version="2.9.3" />
     <PackageVersion Include="Oracle.ManagedDataAccess.Core" Version="23.26.400" />
+    <PackageVersion Include="Semi.Avalonia" Version="12.1.0.2" />
+    <PackageVersion Include="Semi.Avalonia.DataGrid" Version="12.1.0.2" />
     <PackageVersion Include="SharpZipLib" Version="1.4.2" />
     <PackageVersion Include="SqlCodeEditor" Version="2.1.0" />
     <PackageVersion Include="SQLite3MC.PCLRaw.bundle" Version="2.6.1" />

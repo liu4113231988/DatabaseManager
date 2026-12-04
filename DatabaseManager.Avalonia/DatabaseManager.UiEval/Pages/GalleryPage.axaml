@@ -1,0 +1,92 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:Class="DatabaseManager.UiEval.Pages.GalleryPage">
+
+    <ScrollViewer Padding="20">
+        <StackPanel Spacing="18" MaxWidth="1100" HorizontalAlignment="Left">
+
+            <StackPanel Spacing="4">
+                <TextBlock Text="Semi.Avalonia 控件画廊" FontSize="22" FontWeight="SemiBold" />
+                <TextBlock Text="全部为标准 Avalonia 控件，由 Semi 主题重绘；语言环境 zh-CN。" Opacity="0.65" />
+            </StackPanel>
+
+            <!-- 文本输入 -->
+            <TextBlock Text="输入" FontWeight="SemiBold" />
+            <WrapPanel ItemSpacing="12" LineSpacing="12">
+                <TextBox Width="220" PlaceholderText="请输入数据库名称" />
+                <TextBox Width="220" Text="已填充的文本" />
+                <TextBox Width="220" PlaceholderText="禁用状态" IsEnabled="False" />
+                <NumericUpDown Width="150" Value="60" Minimum="0" Maximum="3600" />
+            </WrapPanel>
+
+            <!-- 按钮 -->
+            <TextBlock Text="按钮" FontWeight="SemiBold" />
+            <WrapPanel ItemSpacing="10" LineSpacing="10">
+                <Button Content="默认" />
+                <Button Content="主要" Classes="Primary" />
+                <Button Content="危险" Classes="Danger" />
+                <Button Content="成功" Classes="Success" />
+                <Button Content="禁用" IsEnabled="False" />
+                <ToggleButton Content="切换" />
+                <Button Content="带图标">
+                    <StackPanel Orientation="Horizontal" Spacing="6">
+                        <PathIcon Width="14" Height="14"
+                                  Data="M2,6 L7,11 L14,2" />
+                        <TextBlock Text="保存" />
+                    </StackPanel>
+                </Button>
+            </WrapPanel>
+
+            <!-- 选择 -->
+            <TextBlock Text="选择" FontWeight="SemiBold" />
+            <WrapPanel ItemSpacing="12" LineSpacing="12">
+                <ComboBox Width="190" SelectedIndex="0">
+                    <ComboBoxItem Content="SQL Server" />
+                    <ComboBoxItem Content="MySQL" />
+                    <ComboBoxItem Content="PostgreSQL" />
+                    <ComboBoxItem Content="SQLite" />
+                </ComboBox>
+
+                <ComboBox Width="190" PlaceholderText="请选择数据库" />
+
+                <CheckBox Content="删除前需要确认" IsChecked="True" />
+                <RadioButton Content="选项 A" IsChecked="True" GroupName="g1" />
+                <RadioButton Content="选项 B" GroupName="g1" />
+                <ToggleSwitch IsChecked="True" OnContent="开" OffContent="关" />
+            </WrapPanel>
+
+            <!-- 数值与进度 -->
+            <TextBlock Text="数值与反馈" FontWeight="SemiBold" />
+            <StackPanel Spacing="10" Width="420">
+                <Slider Value="65" Minimum="0" Maximum="100" />
+                <ProgressBar Value="45" Minimum="0" Maximum="100" />
+                <ProgressBar IsIndeterminate="True" />
+            </StackPanel>
+
+            <!-- 日期时间（标准控件） -->
+            <TextBlock Text="日期与列表" FontWeight="SemiBold" />
+            <WrapPanel ItemSpacing="12" LineSpacing="12">
+                <CalendarDatePicker Width="220" SelectedDate="{x:Null}" />
+                <ListBox Width="240" Height="150" SelectedIndex="0">
+                    <ListBoxItem Content="查询历史" />
+                    <ListBoxItem Content="对象浏览器" />
+                    <ListBoxItem Content="执行计划" />
+                    <ListBoxItem Content="会话监控" />
+                </ListBox>
+            </WrapPanel>
+
+            <!-- 图标（内联几何图形，避免依赖图标字体） -->
+            <TextBlock Text="图标（矢量）" FontWeight="SemiBold" />
+            <WrapPanel ItemSpacing="16">
+                <PathIcon Width="20" Height="20" Data="M2,10 L8,16 L18,2" />
+                <PathIcon Width="20" Height="20" Data="M10,2 L10,18 M2,10 L18,10" />
+                <PathIcon Width="20" Height="20" Data="M3,4 L17,4 L10,16 Z" />
+                <PathIcon Width="20" Height="20" Data="M10,2 A8,8 0 1 0 10,18 A8,8 0 1 0 10,2" />
+            </WrapPanel>
+
+            <TextBlock Text="中文排版：数据库管理器 · 连接 · 查询 · 执行计划 · 备份与恢复"
+                       FontSize="14" TextWrapping="Wrap" Opacity="0.85" />
+        </StackPanel>
+    </ScrollViewer>
+
+</UserControl>

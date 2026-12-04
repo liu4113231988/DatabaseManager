@@ -1,0 +1,44 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:u="https://irihi.tech/ursa"
+             x:Class="DatabaseManager.UiEval.Pages.UrsaPage">
+
+    <ScrollViewer Padding="24">
+        <StackPanel Spacing="18" MaxWidth="1000" HorizontalAlignment="Left">
+            <StackPanel Spacing="4">
+                <TextBlock Text="Ursa 组件（Semi 主题）" FontSize="22" FontWeight="SemiBold" />
+                <TextBlock Text="验证对话框、MessageBox 与日期时间控件在 Semi 主题下的外观与交互。"
+                           Opacity="0.65" />
+            </StackPanel>
+
+            <TextBlock Text="MessageBox" FontWeight="SemiBold" />
+            <WrapPanel ItemSpacing="10" LineSpacing="10">
+                <Button Content="信息提示" Click="BtnInfo_Click" />
+                <Button Content="警告确认" Classes="Primary" Click="BtnWarning_Click" />
+                <Button Content="危险确认" Classes="Danger" Click="BtnDanger_Click" />
+                <TextBlock x:Name="TxtMessageResult" VerticalAlignment="Center" Opacity="0.7" />
+            </WrapPanel>
+
+            <TextBlock Text="日期时间" FontWeight="SemiBold" />
+            <WrapPanel ItemSpacing="14" LineSpacing="14">
+                <StackPanel Spacing="6">
+                    <TextBlock Text="日期" FontSize="12" Opacity="0.7" />
+                    <u:DatePicker x:Name="DatePicker" Width="200" />
+                </StackPanel>
+                <StackPanel Spacing="6">
+                    <TextBlock Text="时间" FontSize="12" Opacity="0.7" />
+                    <u:TimePicker x:Name="TimePicker" Width="180" />
+                </StackPanel>
+                <StackPanel Spacing="6">
+                    <TextBlock Text="日期 + 时间" FontSize="12" Opacity="0.7" />
+                    <u:DateTimePicker x:Name="DateTimePicker" Width="340" />
+                </StackPanel>
+            </WrapPanel>
+
+            <TextBlock Text="说明" FontWeight="SemiBold" />
+            <TextBlock TextWrapping="Wrap" Opacity="0.8"
+                       Text="Ursa 的 Dialog 族（Dialog / OverlayDialog / StandardDialogWindow）也随 Ursa.Themes.Semi 提供；本页用 MessageBox 覆盖最常用的模态对话框路径。MessageBox.ShowAsync(owner, ...) 会创建独立窗口，自检模式会抓取其渲染结果。" />
+        </StackPanel>
+    </ScrollViewer>
+
+</UserControl>

@@ -1,0 +1,25 @@
+<Application xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:semi="https://irihi.tech/semi"
+             x:Class="DatabaseManager.UiEval.App"
+             RequestedThemeVariant="Light">
+
+    <Application.Styles>
+        <!-- Semi 主主题：Locale 固定 zh-CN 以验证中文资源 -->
+        <semi:SemiTheme Locale="zh-CN" />
+        <semi:SemiPopupAnimations />
+        <semi:DataGridSemiTheme />
+        <!-- Ursa 控件主题（依赖 Semi，需在其后加载） -->
+        <semi:UrsaSemiTheme Locale="zh-CN" />
+    </Application.Styles>
+
+    <Application.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries>
+                <!-- 迁移窗口沿用原应用的 App* 画刷令牌 -->
+                <ResourceInclude Source="/Themes/AppTokens.axaml" />
+            </ResourceDictionary.MergedDictionaries>
+        </ResourceDictionary>
+    </Application.Resources>
+
+</Application>

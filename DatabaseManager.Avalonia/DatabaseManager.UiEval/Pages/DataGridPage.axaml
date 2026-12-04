@@ -1,0 +1,36 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:pages="using:DatabaseManager.UiEval.Pages"
+             x:Class="DatabaseManager.UiEval.Pages.DataGridPage"
+             x:DataType="pages:GridRow">
+
+    <DockPanel Margin="16">
+        <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Spacing="12" Margin="0,0,0,10">
+            <TextBlock Text="DataGrid 虚拟化" FontSize="18" FontWeight="SemiBold" VerticalAlignment="Center" />
+            <TextBlock x:Name="TxtSummary" VerticalAlignment="Center" Opacity="0.7" />
+            <Button x:Name="BtnAppend" Content="追加 1 万行" Click="BtnAppend_Click" />
+            <Button x:Name="BtnScrollEnd" Content="滚动到底部" Click="BtnScrollEnd_Click" />
+        </StackPanel>
+
+        <DataGrid x:Name="Grid"
+                  AutoGenerateColumns="False"
+                  IsReadOnly="True"
+                  GridLinesVisibility="Horizontal"
+                  HeadersVisibility="Column"
+                  CanUserResizeColumns="True"
+                  CanUserSortColumns="True"
+                  FontSize="12">
+            <DataGrid.Columns>
+                <DataGridTextColumn Header="序号" Binding="{Binding Index}" Width="70" />
+                <DataGridTextColumn Header="对象名称" Binding="{Binding Name}" Width="220" />
+                <DataGridTextColumn Header="类型" Binding="{Binding Kind}" Width="90" />
+                <DataGridTextColumn Header="数据库" Binding="{Binding Database}" Width="130" />
+                <DataGridTextColumn Header="行数" Binding="{Binding Rows, StringFormat='{}{0:N0}'}" Width="120" />
+                <DataGridTextColumn Header="大小(MB)" Binding="{Binding SizeMb, StringFormat='{}{0:N2}'}" Width="100" />
+                <DataGridTextColumn Header="更新时间" Binding="{Binding Updated, StringFormat='yyyy-MM-dd HH:mm:ss'}" Width="170" />
+                <DataGridTextColumn Header="状态" Binding="{Binding Status}" Width="*" />
+            </DataGrid.Columns>
+        </DataGrid>
+    </DockPanel>
+
+</UserControl>
