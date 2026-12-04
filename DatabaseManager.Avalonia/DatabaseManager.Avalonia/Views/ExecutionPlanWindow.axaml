@@ -3,6 +3,7 @@
         xmlns:atom="https://atomui.net"
         xmlns:vm="using:DatabaseManager.AppCore.ViewModels"
         xmlns:models="using:DatabaseManager.AppCore.Models"
+        xmlns:ctrl="using:DatabaseManager.Avalonia.Controls"
         x:Class="DatabaseManager.Avalonia.Views.ExecutionPlanWindow"
         x:DataType="vm:ExecutionPlanViewModel"
         Title="执行计划"
@@ -74,8 +75,9 @@
                           ScrollViewer.VerticalScrollBarVisibility="Auto" />
             </Border>
 
-            <TextBlock Text="（无结果）" IsVisible="{Binding !HasResult}"
-                       Opacity="0.4" HorizontalAlignment="Center" VerticalAlignment="Center" />
+            <ctrl:EmptyState IsVisible="{Binding !HasResult}"
+                             Title="暂无执行计划"
+                             Description="请输入 SQL 后点击「获取执行计划」；勾选 ANALYZE 可获取真实执行数据" />
             </Grid>
         </DockPanel>
     </DockPanel>

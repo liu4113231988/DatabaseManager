@@ -18,7 +18,10 @@ public partial class SearchViewModel : ViewModelBase
     public SearchViewModel(IDbSchemaService schemaService)
     {
         _schemaService = schemaService;
+        Results.CollectionChanged += (_, _) => OnPropertyChanged(nameof(HasResults));
     }
+
+    public bool HasResults => Results.Count > 0;
 
     /// <summary>可选连接列表（全部已保存连接、活动连接排前，由主窗口注入；搜索按连接名按需连接）。</summary>
     public ObservableCollection<string> Connections { get; } = new();

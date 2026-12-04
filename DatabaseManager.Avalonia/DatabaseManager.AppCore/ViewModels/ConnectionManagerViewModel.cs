@@ -35,6 +35,8 @@ public partial class ConnectionManagerViewModel : ViewModelBase
     [ObservableProperty]
     private bool _isBusy;
 
+    public bool HasConnections => Connections.Count > 0;
+
     /// <summary>编辑/删除仅在选中连接且空闲时可用。</summary>
     public bool CanModifySelection => SelectedConnection is not null && !IsBusy;
 
@@ -45,6 +47,7 @@ public partial class ConnectionManagerViewModel : ViewModelBase
     public ConnectionManagerViewModel(IDbConnectionService connectionService)
     {
         _connectionService = connectionService;
+        Connections.CollectionChanged += (_, _) => OnPropertyChanged(nameof(HasConnections));
 
         DatabaseTypes = DbInterpreterHelper.GetDisplayDatabaseTypes()
             .Select(t => t.ToString())

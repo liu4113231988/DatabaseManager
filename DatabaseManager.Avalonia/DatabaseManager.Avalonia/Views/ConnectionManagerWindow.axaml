@@ -3,7 +3,7 @@
         xmlns:atom="https://atomui.net"
         xmlns:vm="using:DatabaseManager.AppCore.ViewModels"
         xmlns:models="using:DatabaseManager.AppCore.Models"
-        xmlns:conv="using:DatabaseManager.Avalonia.Converters"
+        xmlns:ctrl="using:DatabaseManager.Avalonia.Controls"
         x:Class="DatabaseManager.Avalonia.Views.ConnectionManagerWindow"
         x:DataType="vm:ConnectionManagerViewModel"
         Title="连接管理"
@@ -99,16 +99,9 @@
             </Border>
 
             <!-- 空态：连接数为 0 时显示 -->
-            <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="10"
-                        IsVisible="{Binding Connections.Count, Converter={x:Static conv:BoolOppositeConverter.Instance}, FallbackValue=False}">
-                <Border Width="56" Height="56" CornerRadius="28" Background="{DynamicResource AppSubtleBrush}">
-                    <TextBlock Text="🔌" FontSize="28" HorizontalAlignment="Center" VerticalAlignment="Center" />
-                </Border>
-                <TextBlock Text="还没有保存的连接" FontSize="13" FontWeight="SemiBold"
-                           HorizontalAlignment="Center" Foreground="{DynamicResource AppTextBrush}" />
-                <TextBlock Text="点击「新增」创建第一条连接" FontSize="11" Opacity="0.7"
-                           HorizontalAlignment="Center" Foreground="{DynamicResource AppTextSecondaryBrush}" />
-            </StackPanel>
+            <ctrl:EmptyState IsVisible="{Binding !HasConnections}"
+                             Title="还没有保存的连接"
+                             Description="点击「新增」创建第一条连接" />
         </Grid>
 
     </DockPanel>

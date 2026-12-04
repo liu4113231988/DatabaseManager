@@ -1,0 +1,20 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:Class="DatabaseManager.Avalonia.Controls.EmptyState"
+             x:Name="Root">
+
+    <!-- 只读提示层：不参与命中测试，宿主可叠加在列表/表格之上 -->
+    <Border Background="Transparent" IsHitTestVisible="False">
+        <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center"
+                    Spacing="4" MaxWidth="320" Margin="16">
+            <TextBlock Text="{Binding #Root.Title}"
+                       FontSize="13" FontWeight="SemiBold"
+                       Foreground="{DynamicResource AppTextBrush}"
+                       HorizontalAlignment="Center" TextAlignment="Center" TextWrapping="Wrap" />
+            <TextBlock Text="{Binding #Root.Description}"
+                       FontSize="11"
+                       Foreground="{DynamicResource AppTextSecondaryBrush}"
+                       HorizontalAlignment="Center" TextAlignment="Center" TextWrapping="Wrap" />
+        </StackPanel>
+    </Border>
+</UserControl>

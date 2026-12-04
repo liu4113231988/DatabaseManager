@@ -2,6 +2,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:atom="https://atomui.net"
         xmlns:vm="using:DatabaseManager.AppCore.ViewModels"
+        xmlns:ctrl="using:DatabaseManager.Avalonia.Controls"
         x:Class="DatabaseManager.Avalonia.Views.SearchWindow"
         x:DataType="vm:SearchViewModel"
         Title="元数据搜索"
@@ -57,6 +58,7 @@
         </StackPanel>
 
         <!-- 结果列表 -->
+        <Grid>
         <Border BorderBrush="{DynamicResource AppDividerBrush}" BorderThickness="1">
             <DataGrid x:Name="ResultsGrid"
                       ItemsSource="{Binding Results}"
@@ -76,6 +78,10 @@
                 </DataGrid.Columns>
             </DataGrid>
         </Border>
+        <ctrl:EmptyState IsVisible="{Binding !HasResults}"
+                         Title="暂无搜索结果"
+                         Description="输入关键字后回车或点击「搜索」" />
+        </Grid>
         </DockPanel>
     </DockPanel>
 
