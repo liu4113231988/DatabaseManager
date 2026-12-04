@@ -1,6 +1,7 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:atom="https://atomui.net"
+        xmlns:ctrl="using:DatabaseManager.Avalonia.Controls"
         xmlns:vm="using:DatabaseManager.AppCore.ViewModels"
         xmlns:models="using:DatabaseManager.AppCore.Models"
         x:Class="DatabaseManager.Avalonia.Views.DependencyWindow"
@@ -10,103 +11,86 @@
         Icon="/Assets/database-manager.ico"
         WindowStartupLocation="CenterOwner">
 
-    <!-- VS/SSMS 风格布局：标题区 + 内容区 + 蓝条状态条 -->
-    <DockPanel Background="{DynamicResource AppWindowBgBrush}">
-        <!-- 顶部标题区 -->
-        <Border DockPanel.Dock="Top" Background="{DynamicResource AppSurfaceBrush}"
-                BorderBrush="{DynamicResource AppBorderBrush}" BorderThickness="0,0,0,1" Padding="20,14,20,12">
-            <StackPanel Spacing="2">
-                <TextBlock Text="依赖分析" FontSize="16" FontWeight="SemiBold" Foreground="{DynamicResource AppTextBrush}" />
-                <TextBlock Text="分析对象引用链（视图/存储过程/触发器）" FontSize="11"
-                           Foreground="{DynamicResource AppTextSecondaryBrush}" />
-            </StackPanel>
-        </Border>
-        <!-- 底部状态条 -->
-        <Border DockPanel.Dock="Bottom" Background="{DynamicResource AppStatusBarBrush}" Padding="14,4">
-            <TextBlock Text="依赖分析" Foreground="{DynamicResource AppStatusBarTextBrush}"
-                       FontSize="11" VerticalAlignment="Center" />
-        </Border>
+    <ctrl:DialogFrame Title="依赖分析"
+                      Subtitle="分析对象引用链（视图/存储过程/触发器）"
+                      StatusMessage="{Binding StatusMessage}">
+        <ctrl:DialogFrame.Body>
+            <DockPanel>
+                <!-- 顶部：连接、对象与查询条件 -->
+                <StackPanel DockPanel.Dock="Top" Spacing="10" Margin="0,0,0,10">
+                    <Grid ColumnDefinitions="90,*">
+                        <TextBlock Grid.Column="0" Text="数据库" VerticalAlignment="Center" />
+                        <atom:ComboBox x:Name="ComboConnection" Grid.Column="1" HorizontalAlignment="Stretch" IsEnabled="{Binding !IsBusy}" />
+                    </Grid>
 
-        <!-- 内容区 -->
-        <DockPanel Margin="16">
+                    <Grid ColumnDefinitions="90,*,90,*">
+                        <TextBlock Grid.Column="0" Text="对象类型" VerticalAlignment="Center" />
+                        <atom:ComboBox x:Name="ComboObjectType" Grid.Column="1" HorizontalAlignment="Stretch" />
+                        <TextBlock Grid.Column="2" Text="Schema" VerticalAlignment="Center" Margin="10,0,0,0" />
+                        <atom:TextBox Grid.Column="3" Text="{Binding Schema}" PlaceholderText="可留空" HorizontalAlignment="Stretch" />
+                    </Grid>
 
+                    <Grid ColumnDefinitions="90,*">
+                        <TextBlock Grid.Column="0" Text="对象名" VerticalAlignment="Center" />
+                        <atom:TextBox Grid.Column="1" Text="{Binding ObjectName}" PlaceholderText="输入表 / 视图 / 函数 / 存储过程名"
+                                      HorizontalAlignment="Stretch" />
+                    </Grid>
 
-        <!-- 顶部：连接、对象与操作 -->
-        <StackPanel DockPanel.Dock="Top" Spacing="10" Margin="0,0,0,10">
-            <Grid ColumnDefinitions="90,*">
-                <TextBlock Grid.Column="0" Text="数据库" VerticalAlignment="Center" />
-                <atom:ComboBox x:Name="ComboConnection" Grid.Column="1" HorizontalAlignment="Stretch" IsEnabled="{Binding !IsBusy}" />
-            </Grid>
+                    <Grid ColumnDefinitions="90,*">
+                        <TextBlock Grid.Column="0" Text="依赖方向" VerticalAlignment="Center" />
+                        <atom:ComboBox x:Name="ComboDirection" Grid.Column="1" HorizontalAlignment="Stretch" />
+                    </Grid>
+                </StackPanel>
 
-            <Grid ColumnDefinitions="90,*,90,*">
-                <TextBlock Grid.Column="0" Text="对象类型" VerticalAlignment="Center" />
-                <atom:ComboBox x:Name="ComboObjectType" Grid.Column="1" HorizontalAlignment="Stretch" />
-                <TextBlock Grid.Column="2" Text="Schema" VerticalAlignment="Center" Margin="10,0,0,0" />
-                <atom:TextBox Grid.Column="3" Text="{Binding Schema}" PlaceholderText="可留空" HorizontalAlignment="Stretch" />
-            </Grid>
+                <!-- 中部：依赖树 + 日志 -->
+                <TabControl x:Name="MainTabs">
+                    <TabItem Header="依赖关系">
+                        <DockPanel>
+                            <TextBlock DockPanel.Dock="Top" Text="依赖对象（对象类型 / 完整对象名）" FontWeight="Bold" Margin="2,0,0,4" />
+                            <Border BorderBrush="{DynamicResource AppDividerBrush}" BorderThickness="1">
+                                <ListBox ItemsSource="{Binding Nodes}"
+                                         ScrollViewer.HorizontalScrollBarVisibility="Auto"
+                                         ScrollViewer.VerticalScrollBarVisibility="Auto">
+                                    <ListBox.ItemTemplate>
+                                        <DataTemplate x:DataType="models:DependencyNode">
+                                            <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,2">
+                                                <TextBlock Text="{Binding ObjectType}" FontWeight="SemiBold" Foreground="{DynamicResource AppInfoBrush}" />
+                                                <TextBlock Text="{Binding DisplayName}" />
+                                            </StackPanel>
+                                        </DataTemplate>
+                                    </ListBox.ItemTemplate>
+                                </ListBox>
+                            </Border>
+                        </DockPanel>
+                    </TabItem>
 
-            <Grid ColumnDefinitions="90,*">
-                <TextBlock Grid.Column="0" Text="对象名" VerticalAlignment="Center" />
-                <atom:TextBox Grid.Column="1" Text="{Binding ObjectName}" PlaceholderText="输入表 / 视图 / 函数 / 存储过程名"
-                              HorizontalAlignment="Stretch" />
-            </Grid>
+                    <TabItem Header="日志">
+                        <Border BorderBrush="{DynamicResource AppDividerBrush}" BorderThickness="1">
+                            <ListBox ItemsSource="{Binding Logs}" IsHitTestVisible="False"
+                                     ScrollViewer.HorizontalScrollBarVisibility="Auto"
+                                     ScrollViewer.VerticalScrollBarVisibility="Auto">
+                                <ListBox.ItemTemplate>
+                                    <DataTemplate>
+                                        <TextBlock Text="{Binding}" TextWrapping="Wrap"
+                                                   FontFamily="Consolas,Menlo,monospace" FontSize="12" />
+                                    </DataTemplate>
+                                </ListBox.ItemTemplate>
+                            </ListBox>
+                        </Border>
+                    </TabItem>
+                </TabControl>
+            </DockPanel>
+        </ctrl:DialogFrame.Body>
 
-            <Grid ColumnDefinitions="90,*">
-                <TextBlock Grid.Column="0" Text="依赖方向" VerticalAlignment="Center" />
-                <atom:ComboBox x:Name="ComboDirection" Grid.Column="1" HorizontalAlignment="Stretch" />
-            </Grid>
-
-            <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right">
+        <ctrl:DialogFrame.Footer>
+            <StackPanel Orientation="Horizontal" Spacing="8">
                 <atom:Button Content="分析依赖" ButtonType="Primary" Command="{Binding AnalyzeCommand}"
                              IsEnabled="{Binding !IsBusy}" />
                 <atom:Button Content="取消" Command="{Binding CancelCommand}" IsEnabled="{Binding IsBusy}" />
                 <atom:Button Content="刷新连接" Click="BtnRefresh_Click" IsEnabled="{Binding !IsBusy}" />
                 <atom:Button Content="关闭" Click="BtnClose_Click" />
             </StackPanel>
-        </StackPanel>
-
-        <!-- 状态栏 -->
-        <TextBlock DockPanel.Dock="Bottom" Text="{Binding StatusMessage}"
-                   VerticalAlignment="Center" Margin="2,6,0,0" Opacity="0.75" TextWrapping="Wrap" />
-
-        <!-- 中部：依赖树 + 日志 -->
-        <TabControl x:Name="MainTabs">
-            <TabItem Header="依赖关系">
-                <DockPanel>
-                    <TextBlock DockPanel.Dock="Top" Text="依赖对象（对象类型 / 完整对象名）" FontWeight="Bold" Margin="2,0,0,4" />
-                    <Border BorderBrush="{DynamicResource AppDividerBrush}" BorderThickness="1">
-                        <ListBox ItemsSource="{Binding Nodes}"
-                                 ScrollViewer.HorizontalScrollBarVisibility="Auto"
-                                 ScrollViewer.VerticalScrollBarVisibility="Auto">
-                            <ListBox.ItemTemplate>
-                                <DataTemplate x:DataType="models:DependencyNode">
-                                    <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,2">
-                                        <TextBlock Text="{Binding ObjectType}" FontWeight="SemiBold" Foreground="{DynamicResource AppInfoBrush}" />
-                                        <TextBlock Text="{Binding DisplayName}" />
-                                    </StackPanel>
-                                </DataTemplate>
-                            </ListBox.ItemTemplate>
-                        </ListBox>
-                    </Border>
-                </DockPanel>
-            </TabItem>
-
-            <TabItem Header="日志">
-                <Border BorderBrush="{DynamicResource AppDividerBrush}" BorderThickness="1">
-                    <ListBox ItemsSource="{Binding Logs}" IsHitTestVisible="False"
-                             ScrollViewer.HorizontalScrollBarVisibility="Auto"
-                             ScrollViewer.VerticalScrollBarVisibility="Auto">
-                        <ListBox.ItemTemplate>
-                            <DataTemplate>
-                                <TextBlock Text="{Binding}" TextWrapping="Wrap"
-                                           FontFamily="Consolas,Menlo,monospace" FontSize="12" />
-                            </DataTemplate>
-                        </ListBox.ItemTemplate>
-                    </ListBox>
-                </Border>
-            </TabItem>
-        </TabControl>
-        </DockPanel>
-    </DockPanel>
+        </ctrl:DialogFrame.Footer>
+    </ctrl:DialogFrame>
 
 </Window>

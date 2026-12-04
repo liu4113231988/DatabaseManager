@@ -1,6 +1,7 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:atom="https://atomui.net"
+        xmlns:ctrl="using:DatabaseManager.Avalonia.Controls"
         xmlns:vm="using:DatabaseManager.AppCore.ViewModels"
         xmlns:models="using:DatabaseManager.AppCore.Models"
         x:Class="DatabaseManager.Avalonia.Views.OptimizeWindow"
@@ -10,85 +11,68 @@
         Icon="/Assets/database-manager.ico"
         WindowStartupLocation="CenterOwner">
 
-    <!-- VS/SSMS 风格布局：标题区 + 内容区 + 蓝条状态条 -->
-    <DockPanel Background="{DynamicResource AppWindowBgBrush}">
-        <!-- 顶部标题区 -->
-        <Border DockPanel.Dock="Top" Background="{DynamicResource AppSurfaceBrush}"
-                BorderBrush="{DynamicResource AppBorderBrush}" BorderThickness="0,0,0,1" Padding="20,14,20,12">
-            <StackPanel Spacing="2">
-                <TextBlock Text="数据库优化" FontSize="16" FontWeight="SemiBold" Foreground="{DynamicResource AppTextBrush}" />
-                <TextBlock Text="执行 VACUUM / OPTIMIZE / REINDEX" FontSize="11"
-                           Foreground="{DynamicResource AppTextSecondaryBrush}" />
-            </StackPanel>
-        </Border>
-        <!-- 底部状态条 -->
-        <Border DockPanel.Dock="Bottom" Background="{DynamicResource AppStatusBarBrush}" Padding="14,4">
-            <TextBlock Text="数据库优化" Foreground="{DynamicResource AppStatusBarTextBrush}"
-                       FontSize="11" VerticalAlignment="Center" />
-        </Border>
+    <ctrl:DialogFrame Title="数据库优化"
+                      Subtitle="执行 VACUUM / OPTIMIZE / REINDEX"
+                      StatusMessage="{Binding StatusMessage}">
+        <ctrl:DialogFrame.Body>
+            <DockPanel>
+                <!-- 顶部：连接 -->
+                <StackPanel DockPanel.Dock="Top" Spacing="10" Margin="0,0,0,10">
+                    <Grid ColumnDefinitions="90,*">
+                        <TextBlock Grid.Column="0" Text="数据库" VerticalAlignment="Center" />
+                        <atom:ComboBox x:Name="ComboConnection" Grid.Column="1" HorizontalAlignment="Stretch" IsEnabled="{Binding !IsBusy}" />
+                    </Grid>
+                </StackPanel>
 
-        <!-- 内容区 -->
-        <DockPanel Margin="16">
+                <!-- 中部：结果 + 日志 -->
+                <TabControl x:Name="MainTabs">
+                    <TabItem Header="优化结果">
+                        <DockPanel>
+                            <TextBlock DockPanel.Dock="Top" Text="优化对象（对象类型 / 数据长度变化）" FontWeight="Bold" Margin="2,0,0,4" />
+                            <Border BorderBrush="{DynamicResource AppDividerBrush}" BorderThickness="1">
+                                <DataGrid ItemsSource="{Binding Results}" AutoGenerateColumns="False"
+                                          IsReadOnly="True" GridLinesVisibility="All" HeadersVisibility="Column"
+                                          ScrollViewer.HorizontalScrollBarVisibility="Auto"
+                                          ScrollViewer.VerticalScrollBarVisibility="Auto">
+                                    <DataGrid.Columns>
+                                        <DataGridTextColumn Header="对象类型" Binding="{Binding ObjectType}" Width="1*" />
+                                        <DataGridTextColumn Header="对象名" Binding="{Binding ObjectName}" Width="1.6*" />
+                                        <DataGridTextColumn Header="结果" Binding="{Binding ResultText}" Width="0.7*" />
+                                        <DataGridTextColumn Header="数据长度 (前 → 后)" Binding="{Binding DataLengthText}" Width="1.4*" />
+                                        <DataGridTextColumn Header="错误信息" Binding="{Binding Message}" Width="1.6*" />
+                                    </DataGrid.Columns>
+                                </DataGrid>
+                            </Border>
+                        </DockPanel>
+                    </TabItem>
 
+                    <TabItem Header="日志">
+                        <Border BorderBrush="{DynamicResource AppDividerBrush}" BorderThickness="1">
+                            <ListBox ItemsSource="{Binding Logs}" IsHitTestVisible="False"
+                                     ScrollViewer.HorizontalScrollBarVisibility="Auto"
+                                     ScrollViewer.VerticalScrollBarVisibility="Auto">
+                                <ListBox.ItemTemplate>
+                                    <DataTemplate>
+                                        <TextBlock Text="{Binding}" TextWrapping="Wrap"
+                                                   FontFamily="Consolas,Menlo,monospace" FontSize="12" />
+                                    </DataTemplate>
+                                </ListBox.ItemTemplate>
+                            </ListBox>
+                        </Border>
+                    </TabItem>
+                </TabControl>
+            </DockPanel>
+        </ctrl:DialogFrame.Body>
 
-        <!-- 顶部：连接与操作 -->
-        <StackPanel DockPanel.Dock="Top" Spacing="10" Margin="0,0,0,10">
-            <Grid ColumnDefinitions="90,*">
-                <TextBlock Grid.Column="0" Text="数据库" VerticalAlignment="Center" />
-                <atom:ComboBox x:Name="ComboConnection" Grid.Column="1" HorizontalAlignment="Stretch" IsEnabled="{Binding !IsBusy}" />
-            </Grid>
-
-            <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right">
+        <ctrl:DialogFrame.Footer>
+            <StackPanel Orientation="Horizontal" Spacing="8">
                 <atom:Button Content="开始优化" ButtonType="Primary" Command="{Binding ExecuteCommand}"
                              IsEnabled="{Binding !IsBusy}" />
                 <atom:Button Content="取消" Command="{Binding CancelCommand}" IsEnabled="{Binding IsBusy}" />
                 <atom:Button Content="刷新连接" Click="BtnRefresh_Click" IsEnabled="{Binding !IsBusy}" />
                 <atom:Button Content="关闭" Click="BtnClose_Click" />
             </StackPanel>
-        </StackPanel>
-
-        <!-- 状态栏 -->
-        <TextBlock DockPanel.Dock="Bottom" Text="{Binding StatusMessage}"
-                   VerticalAlignment="Center" Margin="2,6,0,0" Opacity="0.75" TextWrapping="Wrap" />
-
-        <!-- 中部：结果 + 日志 -->
-        <TabControl x:Name="MainTabs">
-            <TabItem Header="优化结果">
-                <DockPanel>
-                    <TextBlock DockPanel.Dock="Top" Text="优化对象（对象类型 / 数据长度变化）" FontWeight="Bold" Margin="2,0,0,4" />
-                    <Border BorderBrush="{DynamicResource AppDividerBrush}" BorderThickness="1">
-                        <DataGrid ItemsSource="{Binding Results}" AutoGenerateColumns="False"
-                                  IsReadOnly="True" GridLinesVisibility="All" HeadersVisibility="Column"
-                                  ScrollViewer.HorizontalScrollBarVisibility="Auto"
-                                  ScrollViewer.VerticalScrollBarVisibility="Auto">
-                            <DataGrid.Columns>
-                                <DataGridTextColumn Header="对象类型" Binding="{Binding ObjectType}" Width="1*" />
-                                <DataGridTextColumn Header="对象名" Binding="{Binding ObjectName}" Width="1.6*" />
-                                <DataGridTextColumn Header="结果" Binding="{Binding ResultText}" Width="0.7*" />
-                                <DataGridTextColumn Header="数据长度 (前 → 后)" Binding="{Binding DataLengthText}" Width="1.4*" />
-                                <DataGridTextColumn Header="错误信息" Binding="{Binding Message}" Width="1.6*" />
-                            </DataGrid.Columns>
-                        </DataGrid>
-                    </Border>
-                </DockPanel>
-            </TabItem>
-
-            <TabItem Header="日志">
-                <Border BorderBrush="{DynamicResource AppDividerBrush}" BorderThickness="1">
-                    <ListBox ItemsSource="{Binding Logs}" IsHitTestVisible="False"
-                             ScrollViewer.HorizontalScrollBarVisibility="Auto"
-                             ScrollViewer.VerticalScrollBarVisibility="Auto">
-                        <ListBox.ItemTemplate>
-                            <DataTemplate>
-                                <TextBlock Text="{Binding}" TextWrapping="Wrap"
-                                           FontFamily="Consolas,Menlo,monospace" FontSize="12" />
-                            </DataTemplate>
-                        </ListBox.ItemTemplate>
-                    </ListBox>
-                </Border>
-            </TabItem>
-        </TabControl>
-        </DockPanel>
-    </DockPanel>
+        </ctrl:DialogFrame.Footer>
+    </ctrl:DialogFrame>
 
 </Window>
