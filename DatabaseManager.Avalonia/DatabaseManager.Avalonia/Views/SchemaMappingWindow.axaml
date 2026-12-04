@@ -1,6 +1,7 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:atom="https://atomui.net"
+        xmlns:ctrl="using:DatabaseManager.Avalonia.Controls"
         xmlns:vm="using:DatabaseManager.AppCore.ViewModels"
         x:Class="DatabaseManager.Avalonia.Views.SchemaMappingWindow"
         x:DataType="vm:ConvertViewModel"
@@ -9,59 +10,40 @@
         Icon="/Assets/database-manager.ico"
         WindowStartupLocation="CenterOwner">
 
-    <!-- VS/SSMS 风格布局：标题区 + 内容区 + 蓝条状态条 -->
-    <DockPanel Background="{DynamicResource AppWindowBgBrush}">
-        <!-- 顶部标题区 -->
-        <Border DockPanel.Dock="Top" Background="{DynamicResource AppSurfaceBrush}"
-                BorderBrush="{DynamicResource AppBorderBrush}" BorderThickness="0,0,0,1" Padding="20,14,20,12">
-            <StackPanel Spacing="2">
-                <TextBlock Text="表结构映射" FontSize="16" FontWeight="SemiBold" Foreground="{DynamicResource AppTextBrush}" />
-                <TextBlock Text="创建跨库表结构映射关系" FontSize="11"
-                           Foreground="{DynamicResource AppTextSecondaryBrush}" />
+    <ctrl:DialogFrame Title="表结构映射"
+                      Subtitle="创建跨库表结构映射关系"
+                      StatusMessage="{Binding StatusMessage}">
+        <ctrl:DialogFrame.Body>
+            <DockPanel>
+                <TextBlock DockPanel.Dock="Top" Text="配置源 Schema → 目标 Schema 映射（用于跨库结构转换）"
+                           FontWeight="SemiBold" Margin="0,0,0,10" />
+
+                <!-- 映射列表 -->
+                <Border BorderBrush="{DynamicResource AppDividerBrush}" BorderThickness="1">
+                    <DataGrid ItemsSource="{Binding SchemaMappings}"
+                              AutoGenerateColumns="False"
+                              GridLinesVisibility="All"
+                              IsReadOnly="False"
+                              HeadersVisibility="Column"
+                              CanUserResizeColumns="True"
+                              ScrollViewer.VerticalScrollBarVisibility="Auto">
+                        <DataGrid.Columns>
+                            <DataGridTextColumn Header="源 Schema" Binding="{Binding SourceSchema}" Width="1*" />
+                            <DataGridTextColumn Header="目标 Schema" Binding="{Binding TargetSchema}" Width="1*" />
+                        </DataGrid.Columns>
+                    </DataGrid>
+                </Border>
+            </DockPanel>
+        </ctrl:DialogFrame.Body>
+
+        <ctrl:DialogFrame.Footer>
+            <StackPanel Orientation="Horizontal" Spacing="8">
+                <atom:Button Content="＋ 新增映射" Command="{Binding AddSchemaMappingCommand}" />
+                <atom:Button Content="－ 删除选中" Click="BtnRemoveMapping_Click" />
+                <atom:Button Content="刷新（自动映射）" Command="{Binding LoadSchemaMappingsCommand}" />
+                <atom:Button Content="关闭" Click="BtnClose_Click" />
             </StackPanel>
-        </Border>
-        <!-- 底部状态条 -->
-        <Border DockPanel.Dock="Bottom" Background="{DynamicResource AppStatusBarBrush}" Padding="14,4">
-            <TextBlock Text="表结构映射" Foreground="{DynamicResource AppStatusBarTextBrush}"
-                       FontSize="11" VerticalAlignment="Center" />
-        </Border>
-
-        <!-- 内容区 -->
-        <Grid RowDefinitions="Auto,*,Auto,Auto" Margin="16">
-
-
-        <TextBlock Grid.Row="0" Text="配置源 Schema → 目标 Schema 映射（用于跨库结构转换）"
-                   FontWeight="SemiBold" Margin="0,0,0,10" />
-
-        <!-- 映射列表 -->
-        <Border Grid.Row="1" BorderBrush="{DynamicResource AppDividerBrush}" BorderThickness="1" Margin="0,0,0,8">
-            <DataGrid ItemsSource="{Binding SchemaMappings}"
-                      AutoGenerateColumns="False"
-                      GridLinesVisibility="All"
-                      IsReadOnly="False"
-                      HeadersVisibility="Column"
-                      CanUserResizeColumns="True"
-                      ScrollViewer.VerticalScrollBarVisibility="Auto">
-                <DataGrid.Columns>
-                    <DataGridTextColumn Header="源 Schema" Binding="{Binding SourceSchema}" Width="1*" />
-                    <DataGridTextColumn Header="目标 Schema" Binding="{Binding TargetSchema}" Width="1*" />
-                </DataGrid.Columns>
-            </DataGrid>
-        </Border>
-
-        <!-- 操作按钮 -->
-        <StackPanel Grid.Row="2" Orientation="Horizontal" Spacing="8">
-            <atom:Button Content="＋ 新增映射" Command="{Binding AddSchemaMappingCommand}" />
-            <atom:Button Content="－ 删除选中" Click="BtnRemoveMapping_Click" />
-            <atom:Button Content="刷新（自动映射）" Command="{Binding LoadSchemaMappingsCommand}" />
-        </StackPanel>
-
-        <!-- 底部：状态与关闭 -->
-        <Grid Grid.Row="3" ColumnDefinitions="*,Auto" Margin="0,10,0,0">
-            <TextBlock Text="{Binding StatusMessage}" VerticalAlignment="Center" Opacity="0.8" TextWrapping="Wrap" Margin="0,0,8,0" />
-            <atom:Button Grid.Column="1" Content="关闭" Click="BtnClose_Click" />
-        </Grid>
-        </Grid>
-    </DockPanel>
+        </ctrl:DialogFrame.Footer>
+    </ctrl:DialogFrame>
 
 </Window>
