@@ -44,8 +44,8 @@ public partial class ConnectWindow : Window
         _visualService = (App.Current as App)?.Services?.GetService(typeof(IConnectionVisualService)) as IConnectionVisualService;
 
         Title = _isAdd ? "新建数据库连接" : "编辑数据库连接";
-        TxtTitle.Text = Title;
-        TxtSubtitle.Text = _isAdd
+        Frame.Title = Title;
+        Frame.Subtitle = _isAdd
             ? "填写连接参数；可点击「测试连接」先验证参数是否正确"
             : "修改连接参数；可点击「测试连接」验证参数是否正确";
 

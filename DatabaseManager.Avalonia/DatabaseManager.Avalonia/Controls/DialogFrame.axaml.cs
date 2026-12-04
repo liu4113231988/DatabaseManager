@@ -26,6 +26,18 @@ public partial class DialogFrame : UserControl
     public static readonly StyledProperty<object?> StatusContentProperty =
         AvaloniaProperty.Register<DialogFrame, object?>(nameof(StatusContent));
 
+    public static readonly StyledProperty<object?> HeaderContentProperty =
+        AvaloniaProperty.Register<DialogFrame, object?>(nameof(HeaderContent));
+
+    public static readonly StyledProperty<object?> SubtitleContentProperty =
+        AvaloniaProperty.Register<DialogFrame, object?>(nameof(SubtitleContent));
+
+    public static readonly StyledProperty<object?> ToolbarProperty =
+        AvaloniaProperty.Register<DialogFrame, object?>(nameof(Toolbar));
+
+    public static readonly StyledProperty<object?> FooterLeadingProperty =
+        AvaloniaProperty.Register<DialogFrame, object?>(nameof(FooterLeading));
+
     public static readonly StyledProperty<bool> ShowStatusBarProperty =
         AvaloniaProperty.Register<DialogFrame, bool>(nameof(ShowStatusBar), true);
 
@@ -63,6 +75,30 @@ public partial class DialogFrame : UserControl
     {
         get => GetValue(StatusContentProperty);
         set => SetValue(StatusContentProperty, value);
+    }
+
+    public object? HeaderContent
+    {
+        get => GetValue(HeaderContentProperty);
+        set => SetValue(HeaderContentProperty, value);
+    }
+
+    public object? SubtitleContent
+    {
+        get => GetValue(SubtitleContentProperty);
+        set => SetValue(SubtitleContentProperty, value);
+    }
+
+    public object? Toolbar
+    {
+        get => GetValue(ToolbarProperty);
+        set => SetValue(ToolbarProperty, value);
+    }
+
+    public object? FooterLeading
+    {
+        get => GetValue(FooterLeadingProperty);
+        set => SetValue(FooterLeadingProperty, value);
     }
 
     public bool ShowStatusBar
