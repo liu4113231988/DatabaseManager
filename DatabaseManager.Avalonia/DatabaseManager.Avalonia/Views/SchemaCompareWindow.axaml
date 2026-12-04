@@ -1,6 +1,7 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:atom="https://atomui.net"
+        xmlns:ctrl="using:DatabaseManager.Avalonia.Controls"
         xmlns:vm="using:DatabaseManager.AppCore.ViewModels"
         xmlns:models="using:DatabaseManager.AppCore.Models"
         xmlns:conv="using:DatabaseManager.Avalonia.Converters"
@@ -12,49 +13,100 @@
         WindowStartupLocation="CenterOwner">
     <Window.Resources><conv:DiffColorConverter x:Key="DiffColorConverter" /></Window.Resources>
 
-    <!-- VS/SSMS 风格布局：标题区 + 内容区 + 蓝条状态条 -->
-    <DockPanel Background="{DynamicResource AppWindowBgBrush}">
-        <!-- 顶部标题区 -->
-        <Border DockPanel.Dock="Top" Background="{DynamicResource AppSurfaceBrush}"
-                BorderBrush="{DynamicResource AppBorderBrush}" BorderThickness="0,0,0,1" Padding="20,14,20,12">
-            <StackPanel Spacing="2">
-                <TextBlock Text="结构对比" FontSize="16" FontWeight="SemiBold" Foreground="{DynamicResource AppTextBrush}" />
-                <TextBlock Text="对比两数据库对象差异，生成同步/回滚脚本" FontSize="11"
-                           Foreground="{DynamicResource AppTextSecondaryBrush}" />
-            </StackPanel>
-        </Border>
-        <!-- 底部状态条 -->
-        <Border DockPanel.Dock="Bottom" Background="{DynamicResource AppStatusBarBrush}" Padding="14,4">
-            <TextBlock Text="{Binding StatusMessage}" Foreground="{DynamicResource AppStatusBarTextBrush}"
-                       FontSize="11" VerticalAlignment="Center" TextWrapping="Wrap" />
-        </Border>
+    <ctrl:DialogFrame Title="结构对比"
+                      Subtitle="对比两数据库对象差异，生成同步/回滚脚本"
+                      StatusMessage="{Binding StatusMessage}">
+        <ctrl:DialogFrame.Body>
+            <DockPanel>
+                <!-- 顶部：源/目标选择与对象类型 -->
+                <StackPanel DockPanel.Dock="Top" Spacing="12" Margin="0,0,0,12">
+                    <!-- 源/目标连接 -->
+                    <Grid ColumnDefinitions="110,*,40,110,*">
+                        <TextBlock Grid.Column="0" Text="源数据库" VerticalAlignment="Center" />
+                        <atom:ComboBox x:Name="ComboSource" Grid.Column="1" HorizontalAlignment="Stretch" IsEnabled="{Binding !IsBusy}" />
 
-        <!-- 内容区 -->
-        <DockPanel Margin="16">
+                        <TextBlock Grid.Column="2" Text="⇄" FontSize="20" HorizontalAlignment="Center" VerticalAlignment="Center" />
 
+                        <TextBlock Grid.Column="3" Text="目标数据库" VerticalAlignment="Center" />
+                        <atom:ComboBox x:Name="ComboTarget" Grid.Column="4" HorizontalAlignment="Stretch" IsEnabled="{Binding !IsBusy}" />
+                    </Grid>
 
-        <!-- 顶部：源/目标选择与对象类型 -->
-        <StackPanel DockPanel.Dock="Top" Spacing="12" Margin="0,0,0,12">
+                    <!-- 对象类型 -->
+                    <Grid ColumnDefinitions="110,*,*">
+                        <TextBlock Grid.Column="0" Text="对象类型" VerticalAlignment="Center" />
+                        <atom:ComboBox x:Name="ComboObjectType" Grid.Column="1" HorizontalAlignment="Stretch" />
+                    </Grid>
+                </StackPanel>
 
-            <!-- 源/目标连接 -->
-            <Grid ColumnDefinitions="110,*,40,110,*">
-                <TextBlock Grid.Column="0" Text="源数据库" VerticalAlignment="Center" />
-                <atom:ComboBox x:Name="ComboSource" Grid.Column="1" HorizontalAlignment="Stretch" IsEnabled="{Binding !IsBusy}" />
+                <!-- 中部：差异树 + 详情/日志 左右分栏 -->
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="6" />
+                        <ColumnDefinition Width="340" />
+                    </Grid.ColumnDefinitions>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="*" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
 
-                <TextBlock Grid.Column="2" Text="⇄" FontSize="20" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    <!-- 差异树 -->
+                    <Border Grid.Column="0" Grid.Row="0"
+                            BorderBrush="{DynamicResource AppDividerBrush}" BorderThickness="1" Margin="0,0,0,6">
+                        <TreeView ItemsSource="{Binding DifferenceRoots}"
+                                  SelectedItem="{Binding SelectedDifference}"
+                                  ScrollViewer.HorizontalScrollBarVisibility="Auto"
+                                  ScrollViewer.VerticalScrollBarVisibility="Auto">
+                            <TreeView.ItemTemplate>
+                                <TreeDataTemplate x:DataType="models:SchemaCompareItem"
+                                                  ItemsSource="{Binding Children}">
+                                    <StackPanel Orientation="Horizontal" Spacing="4">
+                                        <atom:CheckBox IsChecked="{Binding IsSelected, Mode=TwoWay}"
+                                                  MinWidth="0" Margin="0,0,2,0"
+                                                  ToolTip.Tip="勾选后参与变更/回滚脚本生成" />
+                                        <TextBlock Text="{Binding Text}" FontWeight="SemiBold" />
+                                        <TextBlock Text="{Binding DifferenceTypeText}"
+                                                   Foreground="{Binding Converter={StaticResource DiffColorConverter}}" />
+                                    </StackPanel>
+                                </TreeDataTemplate>
+                            </TreeView.ItemTemplate>
+                        </TreeView>
+                    </Border>
 
-                <TextBlock Grid.Column="3" Text="目标数据库" VerticalAlignment="Center" />
-                <atom:ComboBox x:Name="ComboTarget" Grid.Column="4" HorizontalAlignment="Stretch" IsEnabled="{Binding !IsBusy}" />
-            </Grid>
+                    <GridSplitter Grid.Column="1" Grid.Row="0" Width="4" Background="{DynamicResource AppDividerBrush}" />
 
-            <!-- 对象类型 -->
-            <Grid ColumnDefinitions="110,*,*">
-                <TextBlock Grid.Column="0" Text="对象类型" VerticalAlignment="Center" />
-                <atom:ComboBox x:Name="ComboObjectType" Grid.Column="1" HorizontalAlignment="Stretch" />
-            </Grid>
+                    <!-- 右侧：详情 + 日志 -->
+                    <DockPanel Grid.Column="2" Grid.Row="0" Margin="0,0,0,6">
+                        <!-- 详情 -->
+                        <TextBlock DockPanel.Dock="Top" Text="详情" FontWeight="Bold" Margin="2,0,0,4" />
+                        <Border DockPanel.Dock="Top" BorderBrush="{DynamicResource AppDividerBrush}" BorderThickness="1"
+                                MinHeight="90" MaxHeight="180" Margin="0,0,0,8">
+                            <atom:TextBox Text="{Binding DetailText}" IsReadOnly="True" TextWrapping="Wrap"
+                                     ScrollViewer.VerticalScrollBarVisibility="Auto"
+                                     Background="Transparent" BorderThickness="0" />
+                        </Border>
 
-            <!-- 执行按钮 -->
-            <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right">
+                        <!-- 日志 -->
+                        <TextBlock DockPanel.Dock="Top" Text="日志" FontWeight="Bold" Margin="2,0,0,4" />
+                        <Border BorderBrush="{DynamicResource AppDividerBrush}" BorderThickness="1">
+                            <ListBox ItemsSource="{Binding Logs}" IsHitTestVisible="False"
+                                     ScrollViewer.HorizontalScrollBarVisibility="Auto"
+                                     ScrollViewer.VerticalScrollBarVisibility="Auto">
+                                <ListBox.ItemTemplate>
+                                    <DataTemplate>
+                                        <TextBlock Text="{Binding}" TextWrapping="Wrap"
+                                                   FontFamily="Consolas,Menlo,monospace" FontSize="12" />
+                                    </DataTemplate>
+                                </ListBox.ItemTemplate>
+                            </ListBox>
+                        </Border>
+                    </DockPanel>
+                </Grid>
+            </DockPanel>
+        </ctrl:DialogFrame.Body>
+
+        <ctrl:DialogFrame.Footer>
+            <StackPanel Orientation="Horizontal" Spacing="8">
                 <atom:Button Content="执行对比" ButtonType="Primary" Command="{Binding ExecuteCommand}"
                              IsEnabled="{Binding !IsBusy}" />
                 <atom:Button Content="取消" Command="{Binding CancelCommand}" IsEnabled="{Binding IsBusy}" />
@@ -67,75 +119,7 @@
                 <atom:Button Content="刷新连接" Click="BtnRefresh_Click" IsEnabled="{Binding !IsBusy}" />
                 <atom:Button Content="关闭" Click="BtnClose_Click" />
             </StackPanel>
-        </StackPanel>
-
-        <!-- 状态栏 -->
-
-        <!-- 中部：差异树 + 详情/日志 左右分栏 -->
-        <Grid>
-            <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="*" />
-                <ColumnDefinition Width="6" />
-                <ColumnDefinition Width="340" />
-            </Grid.ColumnDefinitions>
-            <Grid.RowDefinitions>
-                <RowDefinition Height="*" />
-                <RowDefinition Height="Auto" />
-            </Grid.RowDefinitions>
-
-            <!-- 差异树 -->
-            <Border Grid.Column="0" Grid.Row="0"
-                    BorderBrush="{DynamicResource AppDividerBrush}" BorderThickness="1" Margin="0,0,0,6">
-                <TreeView ItemsSource="{Binding DifferenceRoots}"
-                          SelectedItem="{Binding SelectedDifference}"
-                          ScrollViewer.HorizontalScrollBarVisibility="Auto"
-                          ScrollViewer.VerticalScrollBarVisibility="Auto">
-                    <TreeView.ItemTemplate>
-                        <TreeDataTemplate x:DataType="models:SchemaCompareItem"
-                                          ItemsSource="{Binding Children}">
-                            <StackPanel Orientation="Horizontal" Spacing="4">
-                                <atom:CheckBox IsChecked="{Binding IsSelected, Mode=TwoWay}"
-                                          MinWidth="0" Margin="0,0,2,0"
-                                          ToolTip.Tip="勾选后参与变更/回滚脚本生成" />
-                                <TextBlock Text="{Binding Text}" FontWeight="SemiBold" />
-                                <TextBlock Text="{Binding DifferenceTypeText}"
-                                           Foreground="{Binding Converter={StaticResource DiffColorConverter}}" />
-                            </StackPanel>
-                        </TreeDataTemplate>
-                    </TreeView.ItemTemplate>
-                </TreeView>
-            </Border>
-
-            <GridSplitter Grid.Column="1" Grid.Row="0" Width="4" Background="{DynamicResource AppDividerBrush}" />
-
-            <!-- 右侧：详情 + 日志 -->
-            <DockPanel Grid.Column="2" Grid.Row="0" Margin="0,0,0,6">
-                <!-- 详情 -->
-                <TextBlock DockPanel.Dock="Top" Text="详情" FontWeight="Bold" Margin="2,0,0,4" />
-                <Border DockPanel.Dock="Top" BorderBrush="{DynamicResource AppDividerBrush}" BorderThickness="1"
-                        MinHeight="90" MaxHeight="180" Margin="0,0,0,8">
-                    <atom:TextBox Text="{Binding DetailText}" IsReadOnly="True" TextWrapping="Wrap"
-                             ScrollViewer.VerticalScrollBarVisibility="Auto"
-                             Background="Transparent" BorderThickness="0" />
-                </Border>
-
-                <!-- 日志 -->
-                <TextBlock DockPanel.Dock="Top" Text="日志" FontWeight="Bold" Margin="2,0,0,4" />
-                <Border BorderBrush="{DynamicResource AppDividerBrush}" BorderThickness="1">
-                    <ListBox ItemsSource="{Binding Logs}" IsHitTestVisible="False"
-                             ScrollViewer.HorizontalScrollBarVisibility="Auto"
-                             ScrollViewer.VerticalScrollBarVisibility="Auto">
-                        <ListBox.ItemTemplate>
-                            <DataTemplate>
-                                <TextBlock Text="{Binding}" TextWrapping="Wrap"
-                                           FontFamily="Consolas,Menlo,monospace" FontSize="12" />
-                            </DataTemplate>
-                        </ListBox.ItemTemplate>
-                    </ListBox>
-                </Border>
-            </DockPanel>
-        </Grid>
-        </DockPanel>
-    </DockPanel>
+        </ctrl:DialogFrame.Footer>
+    </ctrl:DialogFrame>
 
 </Window>
