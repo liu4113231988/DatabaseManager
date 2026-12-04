@@ -143,10 +143,51 @@
                                 <DataGrid.Columns>
                                     <DataGridTextColumn Header="列名" Binding="{Binding Name}" Width="1.2*" MinWidth="100"
                                                         IsReadOnly="False" />
-                                    <DataGridTextColumn Header="数据类型" Binding="{Binding DataType}" Width="1.1*" MinWidth="90" />
-                                    <DataGridTextColumn Header="长度" Binding="{Binding MaxLength}" Width="0.55*" MinWidth="72" />
-                                    <DataGridTextColumn Header="精度" Binding="{Binding Precision}" Width="0.55*" MinWidth="72" />
-                                    <DataGridTextColumn Header="小数位" Binding="{Binding Scale}" Width="0.55*" MinWidth="72" />
+                                    <DataGridTemplateColumn Header="数据类型" Width="1.2*" MinWidth="130">
+                                        <DataGridTemplateColumn.CellTemplate>
+                                            <DataTemplate x:DataType="models:TableDesignColumn">
+                                                <ComboBox ItemsSource="{Binding DataTypeOptions}"
+                                                          Text="{Binding DataType, Mode=TwoWay}"
+                                                          IsEditable="True"
+                                                          HorizontalAlignment="Stretch"
+                                                          VerticalAlignment="Stretch"
+                                                          VerticalContentAlignment="Center"
+                                                          MaxDropDownHeight="320"
+                                                          PlaceholderText="选择或输入类型"
+                                                          ToolTip.Tip="候选类型来自当前连接的数据库方言；也可直接输入自定义类型。" />
+                                            </DataTemplate>
+                                        </DataGridTemplateColumn.CellTemplate>
+                                    </DataGridTemplateColumn>
+                                    <DataGridTemplateColumn Header="长度" Width="0.55*" MinWidth="72">
+                                        <DataGridTemplateColumn.CellTemplate>
+                                            <DataTemplate x:DataType="models:TableDesignColumn">
+                                                <TextBox Text="{Binding MaxLength, Mode=TwoWay}"
+                                                         IsEnabled="{Binding SupportsLength}"
+                                                         VerticalContentAlignment="Center"
+                                                         ToolTip.Tip="当前数据类型不使用长度参数时自动禁用。" />
+                                            </DataTemplate>
+                                        </DataGridTemplateColumn.CellTemplate>
+                                    </DataGridTemplateColumn>
+                                    <DataGridTemplateColumn Header="精度" Width="0.55*" MinWidth="72">
+                                        <DataGridTemplateColumn.CellTemplate>
+                                            <DataTemplate x:DataType="models:TableDesignColumn">
+                                                <TextBox Text="{Binding Precision, Mode=TwoWay}"
+                                                         IsEnabled="{Binding SupportsPrecision}"
+                                                         VerticalContentAlignment="Center"
+                                                         ToolTip.Tip="当前数据类型不使用精度参数时自动禁用。" />
+                                            </DataTemplate>
+                                        </DataGridTemplateColumn.CellTemplate>
+                                    </DataGridTemplateColumn>
+                                    <DataGridTemplateColumn Header="小数位" Width="0.55*" MinWidth="72">
+                                        <DataGridTemplateColumn.CellTemplate>
+                                            <DataTemplate x:DataType="models:TableDesignColumn">
+                                                <TextBox Text="{Binding Scale, Mode=TwoWay}"
+                                                         IsEnabled="{Binding SupportsScale}"
+                                                         VerticalContentAlignment="Center"
+                                                         ToolTip.Tip="当前数据类型不使用小数位参数时自动禁用。" />
+                                            </DataTemplate>
+                                        </DataGridTemplateColumn.CellTemplate>
+                                    </DataGridTemplateColumn>
                                     <DataGridCheckBoxColumn Header="可空" Binding="{Binding IsNullable}" Width="Auto" />
                                     <DataGridCheckBoxColumn Header="自增" Binding="{Binding IsIdentity}" Width="Auto" />
                                     <DataGridTextColumn Header="默认值" Binding="{Binding DefaultValue}" Width="1*" MinWidth="90" />
@@ -157,7 +198,7 @@
 
                         <Grid Grid.Row="1" ColumnDefinitions="*,Auto" Margin="0,8,0,0">
                             <TextBlock Grid.Column="0" VerticalAlignment="Center"
-                                       Text="提示：直接在表格中编辑列定义；自增/精度等取值随数据类型校验。"
+                                       Text="提示：数据类型可从下拉选择或手动输入；长度/精度/小数位随类型自动启用并回填默认值。"
                                        FontSize="11" Opacity="0.6" TextTrimming="CharacterEllipsis" />
                             <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6">
                                 <Button Content="＋ 新增列" Command="{Binding AddColumnCommand}" />

@@ -39,6 +39,7 @@ public class DefaultTableDesignService : ITableDesignService
         }
 
         var interpreter = CreateInterpreter(connection, databaseName);
+        var dbType = ParseDatabaseType(connection.DatabaseType);
         var design = new TableDesignInfo
         {
             DatabaseName = databaseName,
@@ -50,7 +51,7 @@ public class DefaultTableDesignService : ITableDesignService
         if (isNew)
         {
             // 新建表：返回空壳，UI 填充列定义。
-            return new TableDesignLoadResult { IsSuccess = true, Design = design };
+            return new TableDesignLoadResult { IsSuccess = true, DatabaseType = dbType.ToString(), Design = design };
         }
 
         try
@@ -140,7 +141,7 @@ public class DefaultTableDesignService : ITableDesignService
                 })
                 .ToList();
 
-            return new TableDesignLoadResult { IsSuccess = true, Design = design };
+            return new TableDesignLoadResult { IsSuccess = true, DatabaseType = dbType.ToString(), Design = design };
         }
         catch (Exception ex)
         {

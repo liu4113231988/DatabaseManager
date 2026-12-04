@@ -57,6 +57,9 @@ public class TableDesignLoadResult
 
     public string ErrorMessage { get; set; } = string.Empty;
 
+    /// <summary>连接对应的数据库类型（DatabaseType 枚举名）。</summary>
+    public string DatabaseType { get; set; } = string.Empty;
+
     public TableDesignInfo Design { get; set; } = new();
 }
 

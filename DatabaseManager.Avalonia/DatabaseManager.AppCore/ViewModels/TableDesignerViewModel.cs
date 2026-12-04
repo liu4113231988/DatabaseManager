@@ -1,10 +1,13 @@
 using System;
+using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Collections.Specialized;
 using System.ComponentModel;
+using System.Linq;
 using System.Threading.Tasks;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using DatabaseInterpreter.Model;
 using DatabaseManager.AppCore.Common;
 using DatabaseManager.AppCore.Models;
 using DatabaseManager.AppCore.Services;
@@ -34,6 +37,15 @@ public partial class TableDesignerViewModel : ViewModelBase
 
     /// <summary>约束集合。</summary>
     public ObservableCollection<TableDesignConstraint> Constraints { get; } = new();
+
+    /// <summary>当前连接数据库类型对应的数据类型候选。</summary>
+    public ObservableCollection<string> DataTypeOptions { get; } = new();
+
+    /// <summary>当前数据库方言（由表设计服务按连接返回）。</summary>
+    public DatabaseType DatabaseDialect { get; private set; } = DatabaseType.Unknown;
+
+    private readonly Dictionary<string, DataTypeSpecification> _dataTypeSpecifications = new(StringComparer.OrdinalIgnoreCase);
+    private bool _isApplyingDesign;
 
     /// <summary>当前连接名。</summary>
     [ObservableProperty]
@@ -127,7 +139,13 @@ public partial class TableDesignerViewModel : ViewModelBase
         }
         if (e.NewItems is not null)
         {
-            foreach (object item in e.NewItems) SubscribeDesignItem(item);
+            foreach (object item in e.NewItems)
+            {
+                if (item is TableDesignColumn column)
+                    PrepareColumn(column);
+
+                SubscribeDesignItem(item);
+            }
         }
     }
 
@@ -148,7 +166,39 @@ public partial class TableDesignerViewModel : ViewModelBase
         }
     }
 
-    private void OnDesignItemPropertyChanged(object? sender, PropertyChangedEventArgs e) => HasChanges = true;
+    private void OnDesignItemPropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (!_isApplyingDesign
+            && sender is TableDesignColumn column
+            && e.PropertyName == nameof(TableDesignColumn.DataType))
+        {
+            ColumnDataTypeCatalog.ApplyType(column, FindSpecification(column.DataType));
+        }
+
+        HasChanges = true;
+    }
+
+    /// <summary>为列挂接当前方言的候选类型与参数可用性（不修改已有取值）。</summary>
+    private void PrepareColumn(TableDesignColumn column)
+    {
+        column.DataTypeOptions = DataTypeOptions;
+        ColumnDataTypeCatalog.ConfigureCapabilities(column, FindSpecification(column.DataType));
+    }
+
+    private DataTypeSpecification? FindSpecification(string? dataType)
+    {
+        if (string.IsNullOrWhiteSpace(dataType))
+            return null;
+
+        string name = dataType.Trim();
+
+        // 兼容形如 varchar(50) 的历史数据/自定义输入。
+        int parenthesisIndex = name.IndexOf('(');
+        if (parenthesisIndex >= 0)
+            name = name[..parenthesisIndex].Trim();
+
+        return _dataTypeSpecifications.TryGetValue(name, out var specification) ? specification : null;
+    }
 
     /// <summary>加载指定表的结构（isNew=true 时为新建空表）。</summary>
     public async Task<bool> LoadAsync(
@@ -187,6 +237,7 @@ public partial class TableDesignerViewModel : ViewModelBase
                 return false;
             }
 
+            ApplyDatabaseType(result.DatabaseType);
             Apply(result.Design);
             await LoadPartitionAsync();
             IsLoaded = true;
@@ -207,44 +258,72 @@ public partial class TableDesignerViewModel : ViewModelBase
         }
     }
 
+    private void ApplyDatabaseType(string? databaseTypeName)
+    {
+        DatabaseDialect = Enum.TryParse<DatabaseType>(databaseTypeName, true, out var dialect)
+            ? dialect
+            : DatabaseType.Unknown;
+
+        DataTypeOptions.Clear();
+        _dataTypeSpecifications.Clear();
+
+        foreach (string name in ColumnDataTypeCatalog.GetTypeNames(DatabaseDialect))
+        {
+            DataTypeOptions.Add(name);
+        }
+
+        foreach (var pair in ColumnDataTypeCatalog.GetSpecifications(DatabaseDialect))
+        {
+            _dataTypeSpecifications[pair.Key] = pair.Value;
+        }
+    }
+
     private void Apply(TableDesignInfo design)
     {
-        TableName = design.Name;
-        Schema = design.Schema ?? string.Empty;
-        Comment = design.Comment;
-        IsNew = design.IsNew;
-
-        Columns.Clear();
-        foreach (var col in design.Columns)
+        _isApplyingDesign = true;
+        try
         {
-            Columns.Add(col);
-        }
+            TableName = design.Name;
+            Schema = design.Schema ?? string.Empty;
+            Comment = design.Comment;
+            IsNew = design.IsNew;
 
-        PrimaryKey = design.PrimaryKey is null
-            ? null
-            : new TableDesignKey
+            Columns.Clear();
+            foreach (var col in design.Columns)
             {
-                Name = design.PrimaryKey.Name,
-                Clustered = design.PrimaryKey.Clustered,
-                Columns = new(design.PrimaryKey.Columns),
-            };
+                Columns.Add(col);
+            }
 
-        Indexes.Clear();
-        foreach (var idx in design.Indexes)
-        {
-            Indexes.Add(idx);
+            PrimaryKey = design.PrimaryKey is null
+                ? null
+                : new TableDesignKey
+                {
+                    Name = design.PrimaryKey.Name,
+                    Clustered = design.PrimaryKey.Clustered,
+                    Columns = new(design.PrimaryKey.Columns),
+                };
+
+            Indexes.Clear();
+            foreach (var idx in design.Indexes)
+            {
+                Indexes.Add(idx);
+            }
+
+            ForeignKeys.Clear();
+            foreach (var fk in design.ForeignKeys)
+            {
+                ForeignKeys.Add(fk);
+            }
+
+            Constraints.Clear();
+            foreach (var c in design.Constraints)
+            {
+                Constraints.Add(c);
+            }
         }
-
-        ForeignKeys.Clear();
-        foreach (var fk in design.ForeignKeys)
+        finally
         {
-            ForeignKeys.Add(fk);
-        }
-
-        Constraints.Clear();
-        foreach (var c in design.Constraints)
-        {
-            Constraints.Add(c);
+            _isApplyingDesign = false;
         }
     }
 
@@ -252,17 +331,38 @@ public partial class TableDesignerViewModel : ViewModelBase
     [RelayCommand]
     private void AddColumn()
     {
+        string dataType = PickDefaultDataType();
         var col = new TableDesignColumn
         {
             Name = $"Column_{Columns.Count + 1}",
-            DataType = "varchar",
+            DataType = dataType,
             MaxLength = 100,
             IsNullable = true,
             Order = Columns.Count + 1,
         };
+
+        ColumnDataTypeCatalog.ApplyType(col, FindSpecification(dataType));
+
         Columns.Add(col);
         HasChanges = true;
         StatusMessage = $"已新增列 {col.Name}。";
+    }
+
+    /// <summary>新建列优先使用当前方言中常见的字符类型。</summary>
+    private string PickDefaultDataType()
+    {
+        string[] preferred = { "varchar", "varchar2", "nvarchar", "character varying", "nvarchar2", "text" };
+
+        foreach (string candidate in preferred)
+        {
+            string? match = DataTypeOptions.FirstOrDefault(item =>
+                string.Equals(item, candidate, StringComparison.OrdinalIgnoreCase));
+
+            if (match is not null)
+                return match;
+        }
+
+        return DataTypeOptions.FirstOrDefault() ?? "varchar";
     }
 
     /// <summary>删除指定列。</summary>
@@ -529,6 +629,9 @@ public partial class TableDesignerViewModel : ViewModelBase
         HasChanges = false;
         PreviewScript = string.Empty;
         StatusMessage = string.Empty;
+        DatabaseDialect = DatabaseType.Unknown;
+        DataTypeOptions.Clear();
+        _dataTypeSpecifications.Clear();
         ResetPartitionState();
     }
 }

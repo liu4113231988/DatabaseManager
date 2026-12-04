@@ -12,6 +12,16 @@ public abstract class TableDesignObservable : INotifyPropertyChanged
 
     protected void OnPropertyChanged([CallerMemberName] string? propertyName = null)
         => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(propertyName));
+
+    protected bool SetProperty<T>(ref T field, T value, [CallerMemberName] string? propertyName = null)
+    {
+        if (EqualityComparer<T>.Default.Equals(field, value))
+            return false;
+
+        field = value;
+        OnPropertyChanged(propertyName);
+        return true;
+    }
 }
 
 /// <summary>
@@ -53,43 +63,78 @@ public class TableDesignInfo
 }
 
 /// <summary>表设计器列定义。</summary>
-public class TableDesignColumn
+public class TableDesignColumn : TableDesignObservable
 {
+    private string _name = string.Empty;
+    private string _dataType = string.Empty;
+    private long? _maxLength;
+    private long? _precision;
+    private long? _scale;
+    private bool _isNullable = true;
+    private bool _isIdentity;
+    private string _defaultValue = string.Empty;
+    private string _computeExp = string.Empty;
+    private string _comment = string.Empty;
+    private int _order;
+    private bool _supportsLength = true;
+    private bool _supportsPrecision = true;
+    private bool _supportsScale = true;
+
     /// <summary>列名。</summary>
-    public string Name { get; set; } = string.Empty;
+    public string Name { get => _name; set => SetProperty(ref _name, value); }
 
     /// <summary>数据类型。</summary>
-    public string DataType { get; set; } = string.Empty;
+    public string DataType { get => _dataType; set => SetProperty(ref _dataType, value); }
 
     /// <summary>长度。</summary>
-    public long? MaxLength { get; set; }
+    public long? MaxLength { get => _maxLength; set => SetProperty(ref _maxLength, value); }
 
     /// <summary>精度。</summary>
-    public long? Precision { get; set; }
+    public long? Precision { get => _precision; set => SetProperty(ref _precision, value); }
 
     /// <summary>小数位。</summary>
-    public long? Scale { get; set; }
+    public long? Scale { get => _scale; set => SetProperty(ref _scale, value); }
 
     /// <summary>是否允许为空。</summary>
-    public bool IsNullable { get; set; } = true;
+    public bool IsNullable { get => _isNullable; set => SetProperty(ref _isNullable, value); }
 
     /// <summary>是否自增（标识列）。</summary>
-    public bool IsIdentity { get; set; }
+    public bool IsIdentity { get => _isIdentity; set => SetProperty(ref _isIdentity, value); }
 
     /// <summary>默认值。</summary>
-    public string DefaultValue { get; set; } = string.Empty;
+    public string DefaultValue { get => _defaultValue; set => SetProperty(ref _defaultValue, value); }
 
     /// <summary>是否计算列。</summary>
     public bool IsComputed => !string.IsNullOrEmpty(ComputeExp);
 
     /// <summary>计算表达式。</summary>
-    public string ComputeExp { get; set; } = string.Empty;
+    public string ComputeExp
+    {
+        get => _computeExp;
+        set
+        {
+            if (SetProperty(ref _computeExp, value))
+                OnPropertyChanged(nameof(IsComputed));
+        }
+    }
 
     /// <summary>列注释。</summary>
-    public string Comment { get; set; } = string.Empty;
+    public string Comment { get => _comment; set => SetProperty(ref _comment, value); }
 
     /// <summary>列顺序。</summary>
-    public int Order { get; set; }
+    public int Order { get => _order; set => SetProperty(ref _order, value); }
+
+    /// <summary>当前数据类型是否使用长度参数（由表设计器按数据库类型规格维护）。</summary>
+    public bool SupportsLength { get => _supportsLength; set => SetProperty(ref _supportsLength, value); }
+
+    /// <summary>当前数据类型是否使用精度参数（由表设计器按数据库类型规格维护）。</summary>
+    public bool SupportsPrecision { get => _supportsPrecision; set => SetProperty(ref _supportsPrecision, value); }
+
+    /// <summary>当前数据类型是否使用小数位参数（由表设计器按数据库类型规格维护）。</summary>
+    public bool SupportsScale { get => _supportsScale; set => SetProperty(ref _supportsScale, value); }
+
+    /// <summary>数据类型下拉候选（由表设计器按当前连接数据库类型填充，仅供界面使用）。</summary>
+    public IReadOnlyList<string> DataTypeOptions { get; set; } = Array.Empty<string>();
 }
 
 /// <summary>表设计器主键定义。</summary>
