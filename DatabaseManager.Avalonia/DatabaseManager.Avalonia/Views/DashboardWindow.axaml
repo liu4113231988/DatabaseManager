@@ -10,21 +10,11 @@
         Icon="/Assets/database-manager.ico"
         WindowStartupLocation="CenterOwner">
 
-    <DockPanel Background="{DynamicResource AppWindowBgBrush}">
+    <ctrl:DialogFrame Title="仪表盘"
+                      Subtitle="以卡片网格展示已保存的图表；刷新按定义重新执行 SQL 渲染">
 
-        <!-- 顶部标题区 -->
-        <Border DockPanel.Dock="Top" Background="{DynamicResource AppSurfaceBrush}"
-                BorderBrush="{DynamicResource AppBorderBrush}" BorderThickness="0,0,0,1" Padding="20,14,20,12">
-            <StackPanel Spacing="2">
-                <TextBlock Text="仪表盘" FontSize="16" FontWeight="SemiBold" Foreground="{DynamicResource AppTextBrush}" />
-                <TextBlock Text="以卡片网格展示已保存的图表；刷新按定义重新执行 SQL 渲染" FontSize="11"
-                           Foreground="{DynamicResource AppTextSecondaryBrush}" />
-            </StackPanel>
-        </Border>
-
-        <!-- 工具栏 -->
-        <Border DockPanel.Dock="Top" Background="{DynamicResource AppSubtleBrush}"
-                BorderBrush="{DynamicResource AppBorderBrush}" BorderThickness="0,0,0,1" Padding="16,8">
+        <!-- 全宽工具栏：页面与联动筛选 -->
+        <ctrl:DialogFrame.Toolbar>
             <StackPanel Spacing="6">
                 <WrapPanel>
                     <TextBlock Text="页面:" VerticalAlignment="Center" FontSize="11" Foreground="{DynamicResource AppTextSecondaryBrush}" Margin="0,0,6,0" />
@@ -43,52 +33,53 @@
                     <atom:Button Classes="compact" Content="清除筛选" Click="ClearFilter_Click" />
                 </WrapPanel>
             </StackPanel>
-        </Border>
+        </ctrl:DialogFrame.Toolbar>
 
-        <!-- 底部状态条 -->
-        <Border DockPanel.Dock="Bottom" Background="{DynamicResource AppStatusBarBrush}" Padding="14,4">
+        <!-- 状态条（代码后置更新） -->
+        <ctrl:DialogFrame.StatusContent>
             <TextBlock x:Name="DashboardStatus" TextWrapping="Wrap"
                        Foreground="{DynamicResource AppStatusBarTextBrush}" FontSize="11" />
-        </Border>
+        </ctrl:DialogFrame.StatusContent>
 
-        <!-- 内容区 -->
-        <ScrollViewer HorizontalScrollBarVisibility="Disabled" Padding="16">
-            <ItemsControl x:Name="CardsHost">
-                <ItemsControl.ItemsPanel>
-                    <ItemsPanelTemplate>
-                        <WrapPanel Orientation="Horizontal" />
-                    </ItemsPanelTemplate>
-                </ItemsControl.ItemsPanel>
-                <ItemsControl.ItemTemplate>
-                    <DataTemplate x:DataType="self:DashboardCard">
-                        <Border Width="{Binding Chart.CardWidth}" Height="{Binding Chart.CardHeight}" Margin="0,0,10,10" CornerRadius="6"
-                                BorderBrush="{DynamicResource AppBorderBrush}" BorderThickness="1"
-                                Background="{DynamicResource AppSurfaceBrush}">
-                            <Grid Margin="10" RowDefinitions="Auto,*,Auto">
-                                <StackPanel Grid.Row="0" Orientation="Horizontal" Spacing="6">
-                                    <TextBlock Text="{Binding Name}" FontWeight="SemiBold" FontSize="12"
-                                               TextTrimming="CharacterEllipsis" MaxWidth="280" />
-                                    <TextBlock Text="{Binding MetaText}" FontSize="10" Opacity="0.55" MaxWidth="180" TextTrimming="CharacterEllipsis"
-                                               VerticalAlignment="Center" />
-                                </StackPanel>
-                                <ctrl:ChartRenderControl Grid.Row="1" Chart="{Binding Model}" Margin="0,4" />
-                                <WrapPanel Grid.Row="2">
-                                    <atom:Button Classes="compact" Content="打开" Click="CardOpen_Click" Tag="{Binding}"
-                                            ToolTip.Tip="在图表窗口打开（可编辑配置）" />
-                                    <atom:Button Classes="compact" Content="刷新" Click="CardRefresh_Click" Tag="{Binding}" />
-                                    <atom:Button Classes="compact" Content="删除" Click="CardDelete_Click" Tag="{Binding}" />
-                                    <atom:Button Classes="compact" Content="布局 / 计算" Click="CardLayout_Click" Tag="{Binding}" />
-                                    <atom:ComboBox Width="110" ItemsSource="{Binding FilterValues}" Tag="{Binding}" SelectionChanged="CardFilterChanged" PlaceholderText="联动维度值" />
-                                    <TextBlock Text="{Binding ErrorText}" FontSize="10" Foreground="{DynamicResource AppWarningSoftBrush}"
-                                               VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
-                                               MaxWidth="200" />
-                                </WrapPanel>
-                            </Grid>
-                        </Border>
-                    </DataTemplate>
-                </ItemsControl.ItemTemplate>
-            </ItemsControl>
-        </ScrollViewer>
+        <ctrl:DialogFrame.Body>
+            <ScrollViewer HorizontalScrollBarVisibility="Disabled">
+                <ItemsControl x:Name="CardsHost">
+                    <ItemsControl.ItemsPanel>
+                        <ItemsPanelTemplate>
+                            <WrapPanel Orientation="Horizontal" />
+                        </ItemsPanelTemplate>
+                    </ItemsControl.ItemsPanel>
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate x:DataType="self:DashboardCard">
+                            <Border Width="{Binding Chart.CardWidth}" Height="{Binding Chart.CardHeight}" Margin="0,0,10,10" CornerRadius="6"
+                                    BorderBrush="{DynamicResource AppBorderBrush}" BorderThickness="1"
+                                    Background="{DynamicResource AppSurfaceBrush}">
+                                <Grid Margin="10" RowDefinitions="Auto,*,Auto">
+                                    <StackPanel Grid.Row="0" Orientation="Horizontal" Spacing="6">
+                                        <TextBlock Text="{Binding Name}" FontWeight="SemiBold" FontSize="12"
+                                                   TextTrimming="CharacterEllipsis" MaxWidth="280" />
+                                        <TextBlock Text="{Binding MetaText}" FontSize="10" Opacity="0.55" MaxWidth="180" TextTrimming="CharacterEllipsis"
+                                                   VerticalAlignment="Center" />
+                                    </StackPanel>
+                                    <ctrl:ChartRenderControl Grid.Row="1" Chart="{Binding Model}" Margin="0,4" />
+                                    <WrapPanel Grid.Row="2">
+                                        <atom:Button Classes="compact" Content="打开" Click="CardOpen_Click" Tag="{Binding}"
+                                                ToolTip.Tip="在图表窗口打开（可编辑配置）" />
+                                        <atom:Button Classes="compact" Content="刷新" Click="CardRefresh_Click" Tag="{Binding}" />
+                                        <atom:Button Classes="compact" Content="删除" Click="CardDelete_Click" Tag="{Binding}" />
+                                        <atom:Button Classes="compact" Content="布局 / 计算" Click="CardLayout_Click" Tag="{Binding}" />
+                                        <atom:ComboBox Width="110" ItemsSource="{Binding FilterValues}" Tag="{Binding}" SelectionChanged="CardFilterChanged" PlaceholderText="联动维度值" />
+                                        <TextBlock Text="{Binding ErrorText}" FontSize="10" Foreground="{DynamicResource AppWarningSoftBrush}"
+                                                   VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
+                                                   MaxWidth="200" />
+                                    </WrapPanel>
+                                </Grid>
+                            </Border>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+            </ScrollViewer>
+        </ctrl:DialogFrame.Body>
+    </ctrl:DialogFrame>
 
-    </DockPanel>
 </Window>

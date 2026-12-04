@@ -31,7 +31,7 @@ public partial class BackupWindow : Window
         if (targetConnection is not null) vm.SetTargetConnection(targetConnection);
         if (restoreMode)
         {
-            TitleText.Text = Title = "数据库恢复";
+            Frame.Title = Title = "数据库恢复";
             (BackupButton.ButtonType, RestoreButton.ButtonType) = (RestoreButton.ButtonType, BackupButton.ButtonType);
         }
     }
