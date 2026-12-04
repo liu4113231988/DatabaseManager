@@ -78,9 +78,10 @@
                 </DataGrid.Columns>
             </DataGrid>
         </Border>
-        <ctrl:EmptyState IsVisible="{Binding !HasResults}"
+        <ctrl:EmptyState IsVisible="{Binding ShowEmptyState}"
                          Title="暂无搜索结果"
                          Description="输入关键字后回车或点击「搜索」" />
+        <ctrl:BusyOverlay IsActive="{Binding IsSearching}" Message="正在搜索..." />
         </Grid>
         </DockPanel>
     </DockPanel>

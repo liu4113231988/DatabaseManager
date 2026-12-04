@@ -1,0 +1,21 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:Class="DatabaseManager.Avalonia.Controls.BusyOverlay"
+             x:Name="Root"
+             IsVisible="{Binding #Root.IsActive}"
+             IsHitTestVisible="False">
+
+    <!-- 不拦截输入的忙碌提示：叠加在内容区中央，避免改变既有操作行为 -->
+    <Border Background="{DynamicResource AppSurfaceBrush}"
+            BorderBrush="{DynamicResource AppBorderBrush}" BorderThickness="1"
+            CornerRadius="6" Padding="18,10"
+            HorizontalAlignment="Center" VerticalAlignment="Center"
+            BoxShadow="0 4 16 0 #26000000">
+        <StackPanel Orientation="Horizontal" Spacing="10">
+            <ProgressBar IsIndeterminate="True" Width="90" Height="4" VerticalAlignment="Center" />
+            <TextBlock Text="{Binding #Root.Message}"
+                       FontSize="11" VerticalAlignment="Center"
+                       Foreground="{DynamicResource AppTextSecondaryBrush}" />
+        </StackPanel>
+    </Border>
+</UserControl>

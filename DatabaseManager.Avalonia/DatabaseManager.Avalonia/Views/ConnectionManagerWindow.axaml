@@ -99,9 +99,10 @@
             </Border>
 
             <!-- 空态：连接数为 0 时显示 -->
-            <ctrl:EmptyState IsVisible="{Binding !HasConnections}"
+            <ctrl:EmptyState IsVisible="{Binding ShowEmptyState}"
                              Title="还没有保存的连接"
                              Description="点击「新增」创建第一条连接" />
+            <ctrl:BusyOverlay IsActive="{Binding IsBusy}" Message="正在读取连接..." />
         </Grid>
 
     </DockPanel>

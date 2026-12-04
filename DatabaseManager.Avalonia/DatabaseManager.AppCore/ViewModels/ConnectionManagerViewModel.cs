@@ -37,17 +37,27 @@ public partial class ConnectionManagerViewModel : ViewModelBase
 
     public bool HasConnections => Connections.Count > 0;
 
+    public bool ShowEmptyState => !IsBusy && Connections.Count == 0;
+
     /// <summary>编辑/删除仅在选中连接且空闲时可用。</summary>
     public bool CanModifySelection => SelectedConnection is not null && !IsBusy;
 
     partial void OnSelectedConnectionChanged(ConnectionItem? value) => OnPropertyChanged(nameof(CanModifySelection));
 
-    partial void OnIsBusyChanged(bool value) => OnPropertyChanged(nameof(CanModifySelection));
+    partial void OnIsBusyChanged(bool value)
+    {
+        OnPropertyChanged(nameof(CanModifySelection));
+        OnPropertyChanged(nameof(ShowEmptyState));
+    }
 
     public ConnectionManagerViewModel(IDbConnectionService connectionService)
     {
         _connectionService = connectionService;
-        Connections.CollectionChanged += (_, _) => OnPropertyChanged(nameof(HasConnections));
+        Connections.CollectionChanged += (_, _) =>
+        {
+            OnPropertyChanged(nameof(HasConnections));
+            OnPropertyChanged(nameof(ShowEmptyState));
+        };
 
         DatabaseTypes = DbInterpreterHelper.GetDisplayDatabaseTypes()
             .Select(t => t.ToString())

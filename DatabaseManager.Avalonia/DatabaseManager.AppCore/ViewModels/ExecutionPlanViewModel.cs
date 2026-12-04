@@ -42,6 +42,8 @@ public partial class ExecutionPlanViewModel : ViewModelBase
     public ObservableCollection<ExecutionPlanNode> PlanNodes { get; } = new();
     [ObservableProperty]
     private ExecutionPlanNode? _selectedNode;
+
+    public bool ShowEmptyState => !IsBusy && !HasResult;
     public Func<Task<bool>>? ConfirmAnalyze { get; set; }
     private CancellationTokenSource? _cancellation;
     [RelayCommand]
@@ -108,5 +110,12 @@ public partial class ExecutionPlanViewModel : ViewModelBase
     private bool CanExecutePlan() => !IsBusy && SqlText.Length > 0;
 
     partial void OnSqlTextChanged(string value) => ExecuteCommand.NotifyCanExecuteChanged();
-    partial void OnIsBusyChanged(bool value) => ExecuteCommand.NotifyCanExecuteChanged();
+
+    partial void OnIsBusyChanged(bool value)
+    {
+        ExecuteCommand.NotifyCanExecuteChanged();
+        OnPropertyChanged(nameof(ShowEmptyState));
+    }
+
+    partial void OnHasResultChanged(bool value) => OnPropertyChanged(nameof(ShowEmptyState));
 }
