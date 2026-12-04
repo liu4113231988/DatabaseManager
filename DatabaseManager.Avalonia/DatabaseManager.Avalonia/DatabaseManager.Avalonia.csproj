@@ -54,10 +54,9 @@
   </ItemGroup>
 
   <ItemGroup>
-    <!-- Avalonia 12.x：生态兼容基座（AtomUI / MessageBox 均基于 Avalonia 12） -->
+    <!-- Avalonia 12.x：生态兼容基座 -->
     <PackageReference Include="Avalonia" />
     <PackageReference Include="Avalonia.Desktop" />
-    <PackageReference Include="Avalonia.Themes.Fluent" />
 
     <!-- 表格：查询结果网格 -->
     <PackageReference Include="Avalonia.Controls.DataGrid" />
@@ -68,8 +67,11 @@
     <PackageReference Include="CommunityToolkit.Mvvm" />
     <PackageReference Include="Microsoft.Extensions.DependencyInjection" />
 
-    <!-- 主题：AtomUI.Desktop.Controls（Ant Design 风格，对齐原 AntdUI 视觉）；6.x 基于 Avalonia 12 -->
-    <PackageReference Include="AtomUI.Desktop.Controls" />
+    <!-- 主题：Semi.Avalonia（含 DataGrid）+ Ursa 控件（对话框/树等），统一替代 AtomUI -->
+    <PackageReference Include="Semi.Avalonia" />
+    <PackageReference Include="Semi.Avalonia.DataGrid" />
+    <PackageReference Include="Irihi.Ursa" />
+    <PackageReference Include="Irihi.Ursa.Themes.Semi" />
 
     <!-- 消息框 -->
     <PackageReference Include="MessageBox.Avalonia" />

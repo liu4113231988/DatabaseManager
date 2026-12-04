@@ -93,7 +93,7 @@ public static class P0SmokeHarness
                 documentConnections.ReadGate!.SetResult();
                 for (int attempt = 0; documentVm.IsBusy && attempt < 100; attempt++)
                     await Task.Delay(50);
-                var selector = documentWindow.FindControl<AtomUI.Desktop.Controls.ComboBox>("ComboConnection");
+                var selector = documentWindow.FindControl<ComboBox>("ComboConnection");
                 if (!ReferenceEquals(selector?.SelectedItem, item))
                     throw new InvalidOperationException("The document window must select its loaded connection.");
                 var checkBoxes = documentWindow.GetVisualDescendants().OfType<DataGrid>().Single()
@@ -172,7 +172,7 @@ public static class P0SmokeHarness
                 if (!databaseWindow.GetVisualDescendants().OfType<TextBlock>().Any(t => t.IsEffectivelyVisible && t.Text == "report_reader"))
                     throw new InvalidOperationException("The object tree must render a visible role node.");
                 var queryTab = mainVm.SelectedQueryTab!;
-                var selector = databaseWindow.GetVisualDescendants().OfType<AtomUI.Desktop.Controls.ComboBox>()
+                var selector = databaseWindow.GetVisualDescendants().OfType<ComboBox>()
                     .Single(c => ReferenceEquals(c.ItemsSource, queryTab.AvailableDatabases));
                 if (!selector.IsVisible || !Equals(selector.SelectedItem, "app_db"))
                     throw new InvalidOperationException("Database selector must display its initial context.");
@@ -221,7 +221,9 @@ public static class P0SmokeHarness
                 mainVm.CurrentSchema = "public";
                 mainVm.SchemaSelectorVisible = true;
                 await Task.Delay(100);
-                var schemaSelector = toolbar.GetVisualDescendants().OfType<AtomUI.Desktop.Controls.TextBox>().Single();
+                // Semi 的 ComboBox 模板内部也含 TextBox，排除其模板子树，只取工具栏中直接的 Schema 输入框。
+                var schemaSelector = toolbar.GetVisualDescendants().OfType<TextBox>()
+                    .Single(t => !t.GetVisualAncestors().OfType<ComboBox>().Any());
                 if (!schemaSelector.IsEffectivelyVisible || schemaSelector.Text != "public"
                     || schemaSelector.Bounds.Height != selector.Bounds.Height || contextGroup.Bounds.Height != contextHeight)
                     throw new InvalidOperationException("The Schema field must match the database selector height without expanding the context group.");
@@ -242,7 +244,7 @@ public static class P0SmokeHarness
                 }
                 databaseWindow.Width = 1280;
                 await Task.Delay(200);
-                var autoCommit = databaseWindow.GetVisualDescendants().OfType<AtomUI.Desktop.Controls.CheckBox>()
+                var autoCommit = databaseWindow.GetVisualDescendants().OfType<CheckBox>()
                     .Single(c => Equals(c.Content, "自动提交"));
                 autoCommit.IsChecked = false;
                 await Task.Delay(100);
@@ -308,11 +310,11 @@ public static class P0SmokeHarness
             var encryptedConnect = new ConnectWindow(new ConnectionManagerViewModel(connections), encrypted);
             await Capture(encryptedConnect, "sqlite-encryption", verify: async () =>
             {
-                var password = encryptedConnect.GetVisualDescendants().OfType<AtomUI.Desktop.Controls.TextBox>()
+                var password = encryptedConnect.GetVisualDescendants().OfType<TextBox>()
                     .Single(t => t.Name == "TxtPassword");
-                var user = encryptedConnect.GetVisualDescendants().OfType<AtomUI.Desktop.Controls.TextBox>()
+                var user = encryptedConnect.GetVisualDescendants().OfType<TextBox>()
                     .Single(t => t.Name == "TxtUserId");
-                var remember = encryptedConnect.GetVisualDescendants().OfType<AtomUI.Desktop.Controls.CheckBox>()
+                var remember = encryptedConnect.GetVisualDescendants().OfType<CheckBox>()
                     .Single(c => c.Name == "ChkRememberPassword");
                 if (!password.IsEffectivelyVisible || user.IsEffectivelyVisible || !remember.IsEffectivelyVisible
                     || password.PasswordChar != '*' || password.Text != encrypted.Password || remember.IsChecked != true)
@@ -320,7 +322,7 @@ public static class P0SmokeHarness
                 var built = (ConnectionItem)typeof(ConnectWindow).GetMethod("BuildConnection",
                     System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.Invoke(encryptedConnect, null)!;
                 await new ProfileDbConnectionService(null!).TestConnectionAsync(built);
-                var types = encryptedConnect.GetVisualDescendants().OfType<AtomUI.Desktop.Controls.ComboBox>()
+                var types = encryptedConnect.GetVisualDescendants().OfType<ComboBox>()
                     .Single(c => c.Name == "ComboDatabaseType");
                 types.SelectedItem = "DuckDB";
                 await Task.Delay(50);
@@ -348,7 +350,7 @@ public static class P0SmokeHarness
                 window.FindControl<DataGrid>("SchedulesGrid")!.SelectedIndex = 0;
                 ClickSchedule("编辑");
                 await Task.Delay(200);
-                window.FindControl<AtomUI.Desktop.Controls.TextBox>("TxtName")!.Text = "更新计划";
+                window.FindControl<TextBox>("TxtName")!.Text = "更新计划";
                 ClickSchedule("保存");
                 var saved = OpenSchedules().GetAll().Single();
                 if (original.Name != "旧计划" || saved.Id != "p0" || saved.Name != "更新计划" || saved.Enabled

@@ -1,6 +1,5 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        xmlns:atom="https://atomui.net"
         xmlns:ctrl="using:DatabaseManager.Avalonia.Controls"
         x:Class="DatabaseManager.Avalonia.Views.SettingsWindow"
         Title="设置"
@@ -19,20 +18,20 @@
                     <TextBlock Text="常规" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource AppTextBrush}" />
                     <Grid ColumnDefinitions="190,*" RowDefinitions="Auto,Auto,Auto,Auto" RowSpacing="10">
                         <TextBlock Grid.Row="0" Grid.Column="0" Text="主题外观" VerticalAlignment="Center" FontSize="12" />
-                        <atom:ComboBox Grid.Row="0" Grid.Column="1" x:Name="CmbTheme" HorizontalAlignment="Stretch">
+                        <ComboBox Grid.Row="0" Grid.Column="1" x:Name="CmbTheme" HorizontalAlignment="Stretch">
                             <ComboBoxItem Content="跟随系统" Tag="System" />
                             <ComboBoxItem Content="亮色" Tag="Light" />
                             <ComboBoxItem Content="深色" Tag="Dark" />
                             <ComboBoxItem Content="高对比" Tag="HighContrast" />
-                        </atom:ComboBox>
+                        </ComboBox>
 
                         <TextBlock Grid.Row="1" Grid.Column="0" Text="界面缩放" VerticalAlignment="Center" FontSize="12" />
-                        <atom:ComboBox Grid.Row="1" Grid.Column="1" x:Name="CmbFontScale" HorizontalAlignment="Stretch">
+                        <ComboBox Grid.Row="1" Grid.Column="1" x:Name="CmbFontScale" HorizontalAlignment="Stretch">
                             <ComboBoxItem Content="90%" Tag="0.9" />
                             <ComboBoxItem Content="100%" Tag="1" />
                             <ComboBoxItem Content="110%" Tag="1.1" />
                             <ComboBoxItem Content="125%" Tag="1.25" />
-                        </atom:ComboBox>
+                        </ComboBox>
 
                         <TextBlock Grid.Row="2" Grid.Column="0" Text="删除对象确认" VerticalAlignment="Center" FontSize="12" />
                         <CheckBox Grid.Row="2" Grid.Column="1" x:Name="ChkDeleteConfirm" VerticalAlignment="Center" FontSize="12"
@@ -48,14 +47,14 @@
                     <Grid ColumnDefinitions="190,*" RowDefinitions="Auto,Auto,Auto" RowSpacing="10">
                         <TextBlock Grid.Row="0" Grid.Column="0" Text="结果最大行数" VerticalAlignment="Center" FontSize="12" />
                         <StackPanel Grid.Row="0" Grid.Column="1" Orientation="Horizontal" Spacing="8">
-                            <atom:TextBox x:Name="TxtMaxRows" Width="140" VerticalContentAlignment="Center" FontSize="12" />
+                            <TextBox x:Name="TxtMaxRows" Width="140" VerticalContentAlignment="Center" FontSize="12" />
                             <TextBlock Text="1000 – 1000000" VerticalAlignment="Center" FontSize="11"
                                        Foreground="{DynamicResource AppTextSecondaryBrush}" />
                         </StackPanel>
 
                         <TextBlock Grid.Row="1" Grid.Column="0" Text="命令超时（秒）" VerticalAlignment="Center" FontSize="12" />
                         <StackPanel Grid.Row="1" Grid.Column="1" Orientation="Horizontal" Spacing="8">
-                            <atom:TextBox x:Name="TxtCommandTimeout" Width="140" VerticalContentAlignment="Center" FontSize="12" />
+                            <TextBox x:Name="TxtCommandTimeout" Width="140" VerticalContentAlignment="Center" FontSize="12" />
                             <TextBlock Text="默认 60；0 表示使用驱动默认值（0 – 3600）" VerticalAlignment="Center" FontSize="11"
                                        Foreground="{DynamicResource AppTextSecondaryBrush}" />
                         </StackPanel>
@@ -72,13 +71,13 @@
         </ctrl:DialogFrame.Body>
 
         <ctrl:DialogFrame.FooterLeading>
-            <atom:Button Content="恢复默认" Click="BtnReset_Click"
+            <Button Content="恢复默认" Click="BtnReset_Click"
                     ToolTip.Tip="把所有设置恢复为默认值（仍需点击保存生效）" />
         </ctrl:DialogFrame.FooterLeading>
         <ctrl:DialogFrame.Footer>
             <StackPanel Orientation="Horizontal" Spacing="8">
-                <atom:Button Content="取消" Click="BtnCancel_Click" IsCancel="True" />
-                <atom:Button Content="保存" Click="BtnSave_Click" IsDefault="True" />
+                <Button Content="取消" Click="BtnCancel_Click" IsCancel="True" />
+                <Button Content="保存" Click="BtnSave_Click" IsDefault="True" />
             </StackPanel>
         </ctrl:DialogFrame.Footer>
     </ctrl:DialogFrame>

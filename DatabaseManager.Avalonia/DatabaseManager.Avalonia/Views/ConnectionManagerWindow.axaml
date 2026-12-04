@@ -1,6 +1,5 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        xmlns:atom="https://atomui.net"
         xmlns:vm="using:DatabaseManager.AppCore.ViewModels"
         xmlns:models="using:DatabaseManager.AppCore.Models"
         xmlns:ctrl="using:DatabaseManager.Avalonia.Controls"
@@ -33,7 +32,7 @@
                 <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Spacing="8" Margin="0,0,0,10">
                     <TextBlock Text="数据库类型" FontSize="11" VerticalAlignment="Center"
                                Foreground="{DynamicResource AppTextSecondaryBrush}" />
-                    <atom:ComboBox x:Name="ComboDatabaseType" Width="160" MinWidth="160"
+                    <ComboBox x:Name="ComboDatabaseType" Width="160" MinWidth="160"
                                    SelectionChanged="ComboDatabaseType_SelectionChanged" />
                 </StackPanel>
 
@@ -76,17 +75,17 @@
 
         <ctrl:DialogFrame.Footer>
             <StackPanel Orientation="Horizontal" Spacing="8">
-                <atom:Button Content="刷新" Click="BtnRefresh_Click" />
-                <atom:Button Content="新增" ButtonType="Primary" Click="BtnAdd_Click" IsEnabled="{Binding !IsBusy}" />
-                <atom:Button Content="编辑" Click="BtnEdit_Click" IsEnabled="{Binding CanModifySelection}" />
-                <atom:Button Content="删除" Click="BtnDelete_Click" IsEnabled="{Binding CanModifySelection}">
+                <Button Content="刷新" Click="BtnRefresh_Click" />
+                <Button Content="新增" Classes="Primary" Click="BtnAdd_Click" IsEnabled="{Binding !IsBusy}" />
+                <Button Content="编辑" Click="BtnEdit_Click" IsEnabled="{Binding CanModifySelection}" />
+                <Button Content="删除" Click="BtnDelete_Click" IsEnabled="{Binding CanModifySelection}">
                     <Button.Styles>
-                        <Style Selector="atom|Button">
+                        <Style Selector="Button">
                             <Setter Property="Foreground" Value="#C44545" />
                         </Style>
                     </Button.Styles>
-                </atom:Button>
-                <atom:Button Content="关闭" Click="BtnClose_Click" />
+                </Button>
+                <Button Content="关闭" Click="BtnClose_Click" />
             </StackPanel>
         </ctrl:DialogFrame.Footer>
     </ctrl:DialogFrame>

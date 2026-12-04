@@ -1,6 +1,5 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        xmlns:atom="https://atomui.net"
         xmlns:ctrl="using:DatabaseManager.Avalonia.Controls"
         xmlns:vm="using:DatabaseManager.AppCore.ViewModels"
         x:Class="DatabaseManager.Avalonia.Views.CodeGenerateWindow"
@@ -19,24 +18,24 @@
                 <StackPanel DockPanel.Dock="Top" Spacing="10" Margin="0,0,0,10">
                     <Grid ColumnDefinitions="90,*">
                         <TextBlock Grid.Column="0" Text="数据库" VerticalAlignment="Center" />
-                        <atom:ComboBox x:Name="ComboConnection" Grid.Column="1" HorizontalAlignment="Stretch" IsEnabled="{Binding !IsBusy}" />
+                        <ComboBox x:Name="ComboConnection" Grid.Column="1" HorizontalAlignment="Stretch" IsEnabled="{Binding !IsBusy}" />
                     </Grid>
 
                     <Grid ColumnDefinitions="90,*,90,*">
                         <TextBlock Grid.Column="0" Text="语言" VerticalAlignment="Center" />
-                        <atom:ComboBox x:Name="ComboLanguage" Grid.Column="1" HorizontalAlignment="Stretch" />
+                        <ComboBox x:Name="ComboLanguage" Grid.Column="1" HorizontalAlignment="Stretch" />
                         <TextBlock Grid.Column="2" Text="命名空间" VerticalAlignment="Center" Margin="10,0,0,0" />
-                        <atom:TextBox Grid.Column="3" Text="{Binding NamespaceName}" HorizontalAlignment="Stretch" />
+                        <TextBox Grid.Column="3" Text="{Binding NamespaceName}" HorizontalAlignment="Stretch" />
                     </Grid>
 
                     <Grid ColumnDefinitions="90,*,Auto">
                         <TextBlock Grid.Column="0" Text="输出文件夹" VerticalAlignment="Center" />
-                        <atom:TextBox Grid.Column="1" Text="{Binding OutputFolder}" HorizontalAlignment="Stretch" />
-                        <atom:Button Grid.Column="2" Content="..." Margin="6,0,0,0" Click="BtnBrowseOutput_Click" />
+                        <TextBox Grid.Column="1" Text="{Binding OutputFolder}" HorizontalAlignment="Stretch" />
+                        <Button Grid.Column="2" Content="..." Margin="6,0,0,0" Click="BtnBrowseOutput_Click" />
                     </Grid>
 
                     <StackPanel Orientation="Horizontal" Spacing="16">
-                        <atom:CheckBox Content="生成列注释" IsChecked="{Binding GenerateComments}" />
+                        <CheckBox Content="生成列注释" IsChecked="{Binding GenerateComments}" />
                     </StackPanel>
                 </StackPanel>
 
@@ -80,12 +79,12 @@
 
         <ctrl:DialogFrame.Footer>
             <StackPanel Orientation="Horizontal" Spacing="8">
-                <atom:Button Content="加载对象" ButtonType="Default" Command="{Binding LoadTargetsCommand}"
+                <Button Content="加载对象" Command="{Binding LoadTargetsCommand}"
                              IsEnabled="{Binding !IsBusy}" />
-                <atom:Button Content="生成代码" ButtonType="Primary" Command="{Binding GenerateCommand}"
+                <Button Content="生成代码" Classes="Primary" Command="{Binding GenerateCommand}"
                              IsEnabled="{Binding !IsBusy}" />
-                <atom:Button Content="刷新连接" Click="BtnRefresh_Click" IsEnabled="{Binding !IsBusy}" />
-                <atom:Button Content="关闭" Click="BtnClose_Click" />
+                <Button Content="刷新连接" Click="BtnRefresh_Click" IsEnabled="{Binding !IsBusy}" />
+                <Button Content="关闭" Click="BtnClose_Click" />
             </StackPanel>
         </ctrl:DialogFrame.Footer>
     </ctrl:DialogFrame>

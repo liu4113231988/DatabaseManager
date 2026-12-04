@@ -1,6 +1,5 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        xmlns:atom="https://atomui.net"
         xmlns:ctrl="using:DatabaseManager.Avalonia.Controls"
         xmlns:vm="using:DatabaseManager.AppCore.ViewModels"
         x:Class="DatabaseManager.Avalonia.Views.JsonViewerWindow"
@@ -20,7 +19,7 @@
                     <TextBlock DockPanel.Dock="Top" Text="JSON 文本" FontWeight="Bold" Margin="2,0,0,4" />
                     <Border BorderBrush="{DynamicResource AppDividerBrush}" BorderThickness="1">
                         <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto">
-                            <atom:TextBox Text="{Binding JsonText, Mode=TwoWay}"
+                            <TextBox Text="{Binding JsonText, Mode=TwoWay}"
                                      AcceptsReturn="True" TextWrapping="Wrap"
                                      Classes="multiline"
                                      FontFamily="Consolas,Menlo,monospace" FontSize="12"
@@ -51,11 +50,11 @@
 
         <ctrl:DialogFrame.Footer>
             <StackPanel Orientation="Horizontal" Spacing="8">
-                <atom:Button Content="格式化" ButtonType="Primary" Command="{Binding FormatCommand}" />
-                <atom:Button Content="加载树" Command="{Binding BuildTreeCommand}" />
-                <atom:Button Content="清空" Command="{Binding ClearCommand}" />
-                <atom:Button Content="打开文件..." Click="BtnOpenFile_Click" />
-                <atom:Button Content="关闭" Click="BtnClose_Click" />
+                <Button Content="格式化" Classes="Primary" Command="{Binding FormatCommand}" />
+                <Button Content="加载树" Command="{Binding BuildTreeCommand}" />
+                <Button Content="清空" Command="{Binding ClearCommand}" />
+                <Button Content="打开文件..." Click="BtnOpenFile_Click" />
+                <Button Content="关闭" Click="BtnClose_Click" />
             </StackPanel>
         </ctrl:DialogFrame.Footer>
     </ctrl:DialogFrame>

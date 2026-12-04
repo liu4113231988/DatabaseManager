@@ -1,6 +1,5 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        xmlns:atom="using:AtomUI.Desktop.Controls"
         xmlns:vm="using:DatabaseManager.AppCore.ViewModels"
         xmlns:models="using:DatabaseManager.AppCore.Models"
         xmlns:conv="using:DatabaseManager.Avalonia.Converters"
@@ -219,11 +218,11 @@
                             <TextBlock Text="数据库" FontSize="11" VerticalAlignment="Center"
                                        Foreground="{DynamicResource AppTextSecondaryBrush}"
                                        IsVisible="{Binding AvailableDatabases.Count}" />
-                            <atom:ComboBox ItemsSource="{Binding AvailableDatabases}"
+                            <ComboBox ItemsSource="{Binding AvailableDatabases}"
                                            SelectedItem="{Binding DatabaseName, Mode=TwoWay}"
                                            DropDownOpened="QueryDatabase_DropDownOpened"
                                            SelectionChanged="QueryDatabase_SelectionChanged"
-                                           Width="200" Height="{StaticResource ToolbarControlHeight}" SizeType="Small" FontSize="11"
+                                           Width="200" Height="{StaticResource ToolbarControlHeight}" FontSize="11"
                                            VerticalAlignment="Center"
                                            IsVisible="{Binding AvailableDatabases.Count}"
                                            AutomationProperties.Name="当前查询数据库"
@@ -235,8 +234,8 @@
                         <TextBlock Text="Schema" FontSize="11" VerticalAlignment="Center"
                                    Foreground="{DynamicResource AppTextSecondaryBrush}"
                                    IsVisible="{Binding SchemaSelectorVisible}" />
-                        <atom:TextBox Text="{Binding CurrentSchema}" Width="120"
-                                      Height="{StaticResource ToolbarControlHeight}" SizeType="Small" FontSize="11"
+                        <TextBox Text="{Binding CurrentSchema}" Width="120"
+                                      Height="{StaticResource ToolbarControlHeight}" FontSize="11"
                                       VerticalContentAlignment="Center"
                                       VerticalAlignment="Center"
                                       IsVisible="{Binding SchemaSelectorVisible}"
@@ -273,7 +272,7 @@
                 <!-- 事务组（绑定到当前标签） -->
                 <Border Classes="toolbar-group" Padding="3,0,3,0">
                     <StackPanel Orientation="Horizontal" Spacing="3" VerticalAlignment="Center">
-                        <atom:CheckBox IsChecked="{Binding QueryEditor.AutoCommit}" Content="自动提交"
+                        <CheckBox IsChecked="{Binding QueryEditor.AutoCommit}" Content="自动提交"
                                   IsEnabled="{Binding QueryEditor.CanChangeTransaction}"
                                   FontSize="11" VerticalAlignment="Center"
                                   ToolTip.Tip="开启自动提交时，系统会先确认是否提交当前活动事务" />
@@ -365,7 +364,7 @@
 
                     <!-- 对象搜索框：Enter 或点击按钮深度搜索元数据，结果可定位到树 -->
                     <Grid DockPanel.Dock="Top" ColumnDefinitions="*,Auto" Margin="0,0,0,6">
-                        <atom:TextBox Grid.Column="0" x:Name="TreeFilterBox"
+                        <TextBox Grid.Column="0" x:Name="TreeFilterBox"
                                  PlaceholderText="输入即时过滤树；Enter 深度搜索 / dbm:// 直达"
                                  FontSize="11" MinHeight="0" VerticalContentAlignment="Center"
                                  KeyDown="TreeFilterBox_KeyDown"
@@ -406,26 +405,23 @@
                                     <Setter Property="Margin" Value="0" />
                                 </Style>
                                 <Style Selector="TreeViewItem" x:DataType="models:DbObjectTreeNode">
-                                    <!-- 直连通过 Padding 让文字整体更左靠，而不是不同平台默认模板差异 -->
                                     <Setter Property="Padding" Value="0" />
                                     <Setter Property="Margin" Value="0" />
                                     <Setter Property="MinHeight" Value="26" />
-                                    <!-- 展开状态持久化：绑定到模型，刷新/重建后容器自动恢复展开，避免整树折叠 -->
+                                    <!-- 展开状态持久化：绑定到模型，刷新/重建后容器自动恢复展开 -->
                                     <Setter Property="IsExpanded" Value="{Binding IsExpanded, Mode=TwoWay}" />
-                                    <!-- 就地过滤：不匹配的节点隐藏（模型 IsVisible 默认 true，无过滤时零开销） -->
+                                    <!-- 就地过滤：不匹配的节点隐藏 -->
                                     <Setter Property="IsVisible" Value="{Binding IsVisible}" />
-                                    <!-- 展开事件已在 code-behind AddHandler 订阅（ObjectsTree_Item_Expanded），无需 EventSetter。 -->
                                 </Style>
-                                <!-- 悬停与选中态（对齐 AtomUI Tree 选中 #E6F4FF） -->
+                                <!-- 悬停与选中态（沿用应用选中色） -->
                                 <Style Selector="TreeViewItem:pointerover">
                                     <Setter Property="Background" Value="{DynamicResource AppHoverBrush}" />
                                 </Style>
                                 <Style Selector="TreeViewItem:selected">
                                     <Setter Property="Background" Value="{DynamicResource AppSelectedBrush}" />
                                 </Style>
-                                <!-- 说明：Avalonia 12 Fluent 的 TreeViewItem 模板部件（PART_ExpandCollapseChevronContainer 等）
-                                     由主题代码设置本地值，样式选择器无法覆盖，左对齐收紧逻辑在 MainWindow.axaml.cs 的
-                                     ObjectsTree_ContainerPrepared 中处理。 -->
+                                <!-- 说明：Semi 的 TreeViewItem 模板部件为 PART_ExpandCollapseChevron / PART_HeaderPresenter；
+                                     左对齐收紧逻辑在 MainWindow.axaml.cs 的 ObjectsTree_ContainerPrepared 中按部件名处理。 -->
                             </TreeView.Styles>
                             <TreeView.ItemTemplate>
                                 <TreeDataTemplate x:DataType="models:DbObjectTreeNode"
@@ -581,7 +577,7 @@
                                         <TextBlock Text="{Binding PendingChangeSummary}"
                                                    VerticalAlignment="Center" FontSize="11" Foreground="{DynamicResource AppWarningSoftBrush}"
                                                    IsVisible="{Binding HasPendingChanges}" Margin="0,0,6,0" />
-                                        <atom:CheckBox Content="保存后刷新" IsChecked="{Binding AutoRefreshAfterSave}"
+                                        <CheckBox Content="保存后刷新" IsChecked="{Binding AutoRefreshAfterSave}"
                                                   VerticalAlignment="Center" FontSize="11" Margin="0,0,6,0"
                                                   ToolTip.Tip="保存成功后自动重新执行查询并定位到保存过的记录" />
                                         <Button Classes="compact" Click="QueryAddRow_Click" Content="＋ 新增"
@@ -614,10 +610,10 @@
                                         <StackPanel Orientation="Horizontal" Spacing="4" x:Name="QueryFilterBar">
                                             <TextBlock Text="筛选/排序" VerticalAlignment="Center" FontSize="11"
                                                        FontWeight="SemiBold" Opacity="0.75" Margin="0,0,6,0" />
-                                            <atom:ComboBox x:Name="QueryFilterColumn" ItemsSource="{Binding Columns}"
+                                            <ComboBox x:Name="QueryFilterColumn" ItemsSource="{Binding Columns}"
                                                       MinWidth="110" FontSize="11" MinHeight="0"
                                                       ToolTip.Tip="选择要筛选/排序的列" />
-                                            <atom:ComboBox x:Name="QueryFilterOp" MinWidth="80" FontSize="11" MinHeight="0"
+                                            <ComboBox x:Name="QueryFilterOp" MinWidth="80" FontSize="11" MinHeight="0"
                                                       ToolTip.Tip="筛选条件运算符">
                                                 <ComboBoxItem>包含</ComboBoxItem>
                                                 <ComboBoxItem>等于</ComboBoxItem>
@@ -630,20 +626,20 @@
                                                 <ComboBoxItem>&lt;=</ComboBoxItem>
                                                 <ComboBoxItem>为空</ComboBoxItem>
                                                 <ComboBoxItem>非空</ComboBoxItem>
-                                            </atom:ComboBox>
-                                            <atom:TextBox x:Name="QueryFilterValue" MinWidth="110" FontSize="11" MinHeight="0"
+                                            </ComboBox>
+                                            <TextBox x:Name="QueryFilterValue" MinWidth="110" FontSize="11" MinHeight="0"
                                                      VerticalContentAlignment="Center" PlaceholderText="筛选值"
                                                      KeyDown="QueryFilterValue_KeyDown" />
                                             <Button Classes="compact" Content="筛选" Click="QueryFilterApply_Click"
                                                     ToolTip.Tip="按所选列与条件筛选当前结果集（再次筛选同列会替换该列条件）" />
-                                            <atom:ComboBox x:Name="QuerySortDirection" MinWidth="76" FontSize="11" MinHeight="0"
+                                            <ComboBox x:Name="QuerySortDirection" MinWidth="76" FontSize="11" MinHeight="0"
                                                       SelectionChanged="QuerySortDirection_SelectionChanged"
                                                       ToolTip.Tip="对所选列排序（数值优先按数值比较）">
                                                 <ComboBoxItem>排序</ComboBoxItem>
                                                 <ComboBoxItem>升序 ↑</ComboBoxItem>
                                                 <ComboBoxItem>降序 ↓</ComboBoxItem>
                                                 <ComboBoxItem>无排序</ComboBoxItem>
-                                            </atom:ComboBox>
+                                            </ComboBox>
                                             <Button Classes="compact" Content="清除" Click="QueryFilterClear_Click"
                                                     ToolTip.Tip="清除全部筛选与排序" />
                                             <TextBlock Text="{Binding FilterSummary}" FontSize="10" Opacity="0.65"
@@ -712,7 +708,7 @@
                                                     Margin="6,2" Opacity="0.4" />
                                             <TextBlock Text="每页" VerticalAlignment="Center" FontSize="11"
                                                        Foreground="{DynamicResource AppStatusBarTextBrush}" />
-                                            <atom:ComboBox SelectedItem="{Binding PageSize}"
+                                            <ComboBox SelectedItem="{Binding PageSize}"
                                                       ItemsSource="{Binding PageSizeOptions}"
                                                       FontSize="11" MinWidth="70" />
                                             <TextBlock Text="行" VerticalAlignment="Center" FontSize="11"

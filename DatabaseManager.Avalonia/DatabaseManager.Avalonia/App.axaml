@@ -2,6 +2,7 @@
 			 xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
 			 x:Class="DatabaseManager.Avalonia.App"
 			 xmlns:local="using:DatabaseManager.Avalonia"
+			 xmlns:semi="https://irihi.tech/semi"
 			 RequestedThemeVariant="Default">
 	<!-- "Default" ThemeVariant follows system theme variant. "Dark" or "Light" are other available options. -->
 
@@ -15,6 +16,7 @@
 			-->
 			<ResourceDictionary.MergedDictionaries>
 				<ResourceInclude Source="avares://DatabaseManager/Resources/Converters.axaml" />
+				<ResourceInclude Source="avares://DatabaseManager/Resources/EditorTokens.axaml" />
 			</ResourceDictionary.MergedDictionaries>
 			<x:Double x:Key="ToolbarControlHeight">28</x:Double>
 			<ResourceDictionary.ThemeDictionaries>
@@ -175,9 +177,13 @@
 	</Application.Resources>
 
 	<Application.Styles>
-		<FluentTheme />
-		<StyleInclude Source="avares://AvaloniaEdit/Themes/Fluent/AvaloniaEdit.xaml" />
-		<StyleInclude Source="avares://Avalonia.Controls.DataGrid/Themes/Fluent.xaml" />
+		<!-- Semi 主主题（含 DataGrid），Ursa 控件主题依赖 Semi 需在其后加载 -->
+		<semi:SemiTheme Locale="zh-CN" />
+		<semi:SemiPopupAnimations />
+		<semi:DataGridSemiTheme />
+		<semi:UrsaSemiTheme Locale="zh-CN" />
+		<!-- AvaloniaEdit 不提供 Semi 主题；使用其自带的 Simple 主题（不依赖 Fluent 资源） -->
+		<StyleInclude Source="avares://AvaloniaEdit/Themes/Simple/AvaloniaEdit.xaml" />
 
 		<!-- 全局基础样式：VS/SSMS 专业风（紧凑、信息密度高、明确主次） -->
 		<Style Selector="Window">

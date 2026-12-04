@@ -1,6 +1,5 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        xmlns:atom="https://atomui.net"
         xmlns:ctrl="using:DatabaseManager.Avalonia.Controls"
         xmlns:vm="using:DatabaseManager.AppCore.ViewModels"
         xmlns:svc="using:DatabaseManager.AppCore.Services"
@@ -21,41 +20,41 @@
                     <!-- 连接 -->
                     <Grid ColumnDefinitions="110,*">
                         <TextBlock Grid.Column="0" Text="连接" VerticalAlignment="Center" />
-                        <atom:ComboBox x:Name="ComboConnection" Grid.Column="1" HorizontalAlignment="Stretch" IsEnabled="{Binding !IsBusy}" />
+                        <ComboBox x:Name="ComboConnection" Grid.Column="1" HorizontalAlignment="Stretch" IsEnabled="{Binding !IsBusy}" />
                     </Grid>
 
                     <!-- 表/视图 -->
                     <Grid ColumnDefinitions="110,*">
                         <TextBlock Grid.Column="0" Text="表 / 视图" VerticalAlignment="Center" />
-                        <atom:ComboBox x:Name="ComboTable" Grid.Column="1" HorizontalAlignment="Stretch"
+                        <ComboBox x:Name="ComboTable" Grid.Column="1" HorizontalAlignment="Stretch"
                                        ItemsSource="{Binding Tables}" />
                     </Grid>
                     <!-- 格式 -->
                     <Grid ColumnDefinitions="110,*">
                         <TextBlock Grid.Column="0" Text="导出格式" VerticalAlignment="Center" />
-                        <atom:ComboBox x:Name="ComboFormat" Grid.Column="1" HorizontalAlignment="Stretch"
+                        <ComboBox x:Name="ComboFormat" Grid.Column="1" HorizontalAlignment="Stretch"
                                        ItemsSource="{Binding Formats}" />
                     </Grid>
 
                     <!-- 文件路径 -->
                     <Grid ColumnDefinitions="110,*,Auto">
                         <TextBlock Grid.Column="0" Text="导出文件" VerticalAlignment="Center" />
-                        <atom:TextBox Grid.Column="1" Text="{Binding FilePath}" VerticalContentAlignment="Center" />
-                        <atom:Button Grid.Column="2" Content="浏览..." Margin="8,0,0,0" Click="BtnBrowseFile_Click" />
+                        <TextBox Grid.Column="1" Text="{Binding FilePath}" VerticalContentAlignment="Center" />
+                        <Button Grid.Column="2" Content="浏览..." Margin="8,0,0,0" Click="BtnBrowseFile_Click" />
                     </Grid>
 
                     <!-- 选项 -->
                     <StackPanel Orientation="Horizontal" Spacing="16">
-                        <atom:CheckBox Content="包含列名" IsChecked="{Binding ShowColumnNames}" />
+                        <CheckBox Content="包含列名" IsChecked="{Binding ShowColumnNames}" />
                         <StackPanel Orientation="Horizontal" Spacing="4">
                             <TextBlock Text="编码：" VerticalAlignment="Center" FontSize="12" />
-                            <atom:ComboBox x:Name="ComboEncoding" ItemsSource="{Binding EncodingOptions}" MinWidth="150"
+                            <ComboBox x:Name="ComboEncoding" ItemsSource="{Binding EncodingOptions}" MinWidth="150"
                                       SelectedItem="{Binding SelectedEncoding}" FontSize="12" />
                         </StackPanel>
                         <StackPanel Orientation="Horizontal" Spacing="4">
                             <TextBlock Text="起始页：" VerticalAlignment="Center" FontSize="12"
                                        ToolTip.Tip="大于 1 时跳过前面的页从该页续传导出（CSV/Excel 全量导出）" />
-                            <atom:TextBox Text="{Binding StartPageNumber}" Width="60" VerticalContentAlignment="Center" FontSize="12" />
+                            <TextBox Text="{Binding StartPageNumber}" Width="60" VerticalContentAlignment="Center" FontSize="12" />
                         </StackPanel>
                     </StackPanel>
                 </StackPanel>
@@ -77,12 +76,12 @@
 
         <ctrl:DialogFrame.Footer>
             <StackPanel Orientation="Horizontal" Spacing="8">
-                <atom:Button Content="导出" ButtonType="Primary" Command="{Binding ExportCommand}"
+                <Button Content="导出" Classes="Primary" Command="{Binding ExportCommand}"
                              IsEnabled="{Binding !IsBusy}" />
-                <atom:Button Content="取消" Command="{Binding CancelExportCommand}"
+                <Button Content="取消" Command="{Binding CancelExportCommand}"
                              IsEnabled="{Binding IsBusy}" />
-                <atom:Button Content="刷新连接" Click="BtnRefresh_Click" IsEnabled="{Binding !IsBusy}" />
-                <atom:Button Content="关闭" Click="BtnClose_Click" />
+                <Button Content="刷新连接" Click="BtnRefresh_Click" IsEnabled="{Binding !IsBusy}" />
+                <Button Content="关闭" Click="BtnClose_Click" />
             </StackPanel>
         </ctrl:DialogFrame.Footer>
     </ctrl:DialogFrame>

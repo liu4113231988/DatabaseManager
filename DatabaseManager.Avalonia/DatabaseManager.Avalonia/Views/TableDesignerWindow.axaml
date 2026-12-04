@@ -1,6 +1,5 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        xmlns:atom="https://atomui.net"
         xmlns:ctrl="using:DatabaseManager.Avalonia.Controls"
         xmlns:vm="using:DatabaseManager.AppCore.ViewModels"
         xmlns:models="using:DatabaseManager.AppCore.Models"
@@ -66,14 +65,14 @@
                     <Grid ColumnDefinitions="Auto,170,Auto,*,Auto,200">
                         <TextBlock Text="表名" VerticalAlignment="Center"
                                    Foreground="{DynamicResource AppTextSecondaryBrush}" FontSize="12" />
-                        <atom:TextBox Grid.Column="1" Text="{Binding TableName}" VerticalContentAlignment="Center" />
+                        <TextBox Grid.Column="1" Text="{Binding TableName}" VerticalContentAlignment="Center" />
                         <TextBlock Grid.Column="2" Text="Schema" Margin="14,0,0,0" VerticalAlignment="Center"
                                    Foreground="{DynamicResource AppTextSecondaryBrush}" FontSize="12" />
-                        <atom:TextBox Grid.Column="3" Text="{Binding Schema}" VerticalContentAlignment="Center"
+                        <TextBox Grid.Column="3" Text="{Binding Schema}" VerticalContentAlignment="Center"
                                       Margin="8,0,0,0" />
                         <TextBlock Grid.Column="4" Text="注释" Margin="14,0,0,0" VerticalAlignment="Center"
                                    Foreground="{DynamicResource AppTextSecondaryBrush}" FontSize="12" />
-                        <atom:TextBox Grid.Column="5" Text="{Binding Comment}" VerticalContentAlignment="Center"
+                        <TextBox Grid.Column="5" Text="{Binding Comment}" VerticalContentAlignment="Center"
                                       Margin="8,0,0,0" />
                     </Grid>
 
@@ -104,14 +103,14 @@
             <!-- 工具栏：主操作右置 -->
             <Grid DockPanel.Dock="Top" ColumnDefinitions="*,Auto" Margin="0,0,0,10">
                 <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="6">
-                    <atom:Button Content="＋ 新增列" Command="{Binding AddColumnCommand}" />
+                    <Button Content="＋ 新增列" Command="{Binding AddColumnCommand}" />
                     <Separator Margin="4,0" />
-                    <atom:Button Content="👁 预览脚本" Command="{Binding GeneratePreviewCommand}"
+                    <Button Content="👁 预览脚本" Command="{Binding GeneratePreviewCommand}"
                                  IsEnabled="{Binding !IsBusy}"
                                  ToolTip.Tip="生成 CREATE/ALTER DDL 预览（不执行）" />
                 </StackPanel>
                 <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6">
-                    <atom:Button Content="✓ 保存结构" ButtonType="Primary" Command="{Binding SaveCommand}"
+                    <Button Content="✓ 保存结构" Classes="Primary" Command="{Binding SaveCommand}"
                                  IsEnabled="{Binding !IsBusy}"
                                  ToolTip.Tip="生成并执行 DDL，保存后自动重载最新结构" />
                 </StackPanel>
@@ -122,7 +121,7 @@
                 <TextBlock Grid.Column="0" VerticalAlignment="Center" FontSize="11" Opacity="0.6"
                            TextTrimming="CharacterEllipsis"
                            Text="提示：修改结构后点击「预览脚本」查看生成的 DDL，确认无误后点击「保存结构」执行。" />
-                <atom:Button Grid.Column="1" Content="关闭" MinWidth="76" Click="BtnClose_Click" />
+                <Button Grid.Column="1" Content="关闭" MinWidth="76" Click="BtnClose_Click" />
             </Grid>
 
             <!-- 主体：Tabs（DockPanel 的填充子元素，必须最后声明） -->
@@ -161,8 +160,8 @@
                                        Text="提示：直接在表格中编辑列定义；自增/精度等取值随数据类型校验。"
                                        FontSize="11" Opacity="0.6" TextTrimming="CharacterEllipsis" />
                             <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6">
-                                <atom:Button Content="＋ 新增列" Command="{Binding AddColumnCommand}" />
-                                <atom:Button x:Name="BtnRemoveColumn" Content="删除选中列" Click="BtnRemoveColumn_Click"
+                                <Button Content="＋ 新增列" Command="{Binding AddColumnCommand}" />
+                                <Button x:Name="BtnRemoveColumn" Content="删除选中列" Click="BtnRemoveColumn_Click"
                                              IsEnabled="False" />
                             </StackPanel>
                         </Grid>
@@ -175,7 +174,7 @@
                         <Grid Grid.Row="0" ColumnDefinitions="Auto,*,Auto" Margin="0,0,0,8">
                             <TextBlock Text="主键名称" VerticalAlignment="Center"
                                        Foreground="{DynamicResource AppTextSecondaryBrush}" FontSize="12" />
-                            <atom:TextBox Grid.Column="1" Text="{Binding PrimaryKey.Name}"
+                            <TextBox Grid.Column="1" Text="{Binding PrimaryKey.Name}"
                                           VerticalContentAlignment="Center" Margin="8,0,0,0" />
                             <TextBlock Grid.Column="2" Text="主键列以添加顺序作为索引列顺序" VerticalAlignment="Center"
                                        FontSize="11" Opacity="0.6" Margin="12,0,0,0" />
@@ -184,10 +183,10 @@
                         <Grid Grid.Row="1" ColumnDefinitions="Auto,*,Auto" Margin="0,0,0,8">
                             <TextBlock Text="主键列" VerticalAlignment="Center"
                                        Foreground="{DynamicResource AppTextSecondaryBrush}" FontSize="12" />
-                            <atom:TextBox Grid.Column="1" Text="{Binding PrimaryKey.ColumnsDisplay, Mode=TwoWay}"
+                            <TextBox Grid.Column="1" Text="{Binding PrimaryKey.ColumnsDisplay, Mode=TwoWay}"
                                           VerticalContentAlignment="Center" Margin="8,0,0,0"
                                           ToolTip.Tip="逗号分隔列名，可直接内联编辑；列顺序即索引列顺序。" />
-                            <atom:Button Grid.Column="2" Content="选择列..." Click="BtnPkAddColumn_Click"
+                            <Button Grid.Column="2" Content="选择列..." Click="BtnPkAddColumn_Click"
                                          Margin="8,0,0,0" />
                         </Grid>
 
@@ -215,9 +214,9 @@
                             <TextBlock Grid.Column="0" VerticalAlignment="Center"
                                        Text="未定义主键时保存将不包含主键子句。" FontSize="11" Opacity="0.6" />
                             <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6">
-                                <atom:Button Content="＋ 添加主键列" Click="BtnPkAddColumn_Click" />
-                                <atom:Button Content="－ 移除选中列" Click="BtnPkRemoveColumn_Click" />
-                                <atom:Button Content="清除主键" Click="BtnPkClear_Click" />
+                                <Button Content="＋ 添加主键列" Click="BtnPkAddColumn_Click" />
+                                <Button Content="－ 移除选中列" Click="BtnPkRemoveColumn_Click" />
+                                <Button Content="清除主键" Click="BtnPkClear_Click" />
                             </StackPanel>
                         </Grid>
                     </Grid>
@@ -246,9 +245,9 @@
                             <TextBlock Grid.Column="0" VerticalAlignment="Center" FontSize="11" Opacity="0.6"
                                        Text="双击「列」单元格可直接编辑（逗号分隔），或使用列选择器排序。" TextTrimming="CharacterEllipsis" />
                             <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6">
-                                <atom:Button Content="＋ 新增索引" Command="{Binding AddIndexCommand}" />
-                                <atom:Button Content="选择列..." Click="BtnIndexPickColumns_Click" />
-                                <atom:Button Content="删除选中" Click="BtnRemoveIndex_Click" />
+                                <Button Content="＋ 新增索引" Command="{Binding AddIndexCommand}" />
+                                <Button Content="选择列..." Click="BtnIndexPickColumns_Click" />
+                                <Button Content="删除选中" Click="BtnRemoveIndex_Click" />
                             </StackPanel>
                         </Grid>
                     </Grid>
@@ -279,9 +278,9 @@
                             <TextBlock Grid.Column="0" VerticalAlignment="Center" FontSize="11" Opacity="0.6"
                                        Text="双击「列映射」可编辑：本表列=引用列，多组用英文逗号分隔。" TextTrimming="CharacterEllipsis" />
                             <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6">
-                                <atom:Button Content="＋ 新增外键" Command="{Binding AddForeignKeyCommand}" />
-                                <atom:Button Content="选择本表列..." Click="BtnForeignKeyPickColumns_Click" />
-                                <atom:Button Content="删除选中" Click="BtnRemoveForeignKey_Click" />
+                                <Button Content="＋ 新增外键" Command="{Binding AddForeignKeyCommand}" />
+                                <Button Content="选择本表列..." Click="BtnForeignKeyPickColumns_Click" />
+                                <Button Content="删除选中" Click="BtnRemoveForeignKey_Click" />
                             </StackPanel>
                         </Grid>
                     </Grid>
@@ -309,8 +308,8 @@
                             <TextBlock Grid.Column="0" VerticalAlignment="Center" FontSize="11" Opacity="0.6"
                                        Text="检查表达式示例：[Age]&gt;=0。" TextTrimming="CharacterEllipsis" />
                             <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6">
-                                <atom:Button Content="＋ 新增约束" Command="{Binding AddConstraintCommand}" />
-                                <atom:Button Content="删除选中" Click="BtnRemoveConstraint_Click" />
+                                <Button Content="＋ 新增约束" Command="{Binding AddConstraintCommand}" />
+                                <Button Content="删除选中" Click="BtnRemoveConstraint_Click" />
                             </StackPanel>
                         </Grid>
                     </Grid>
@@ -339,7 +338,7 @@
                                    IsVisible="{Binding !HasPartitionInfo}" Margin="0,4,0,0" />
                         <Border Grid.Row="2" BorderBrush="{DynamicResource AppBorderBrush}" BorderThickness="1"
                                 CornerRadius="4" Margin="0,8,0,0" IsVisible="{Binding HasPartitionInfo}">
-                            <atom:TextBox Text="{Binding PartitionDefinition}" AcceptsReturn="True"
+                            <TextBox Text="{Binding PartitionDefinition}" AcceptsReturn="True"
                                           Classes="multiline" IsReadOnly="True" MinHeight="130"
                                           VerticalContentAlignment="Top" TextWrapping="NoWrap"
                                           FontFamily="Consolas, Menlo, monospace" FontSize="12"
@@ -350,7 +349,7 @@
                             <TextBlock Grid.Column="0" VerticalAlignment="Center" FontSize="11" Opacity="0.6"
                                        Text="分区信息为只读元数据；DDL 由对应方言脚本生成器回放，当前版本不生成分区 ALTER 脚本。"
                                        TextTrimming="CharacterEllipsis" />
-                            <atom:Button Grid.Column="1" Content="刷新分区" Command="{Binding RefreshPartitionCommand}" />
+                            <Button Grid.Column="1" Content="刷新分区" Command="{Binding RefreshPartitionCommand}" />
                         </Grid>
                     </Grid>
                 </TabItem>
@@ -360,7 +359,7 @@
                     <Border BorderBrush="{DynamicResource AppBorderBrush}"
                             BorderThickness="1" CornerRadius="4" ClipToBounds="True" Margin="0,10,0,0"
                             Background="{DynamicResource AppSubtleBrush}">
-                        <atom:TextBox Text="{Binding PreviewScript}"
+                        <TextBox Text="{Binding PreviewScript}"
                                       AcceptsReturn="True"
                                       Classes="multiline"
                                       TextWrapping="NoWrap"

@@ -1,6 +1,5 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        xmlns:atom="https://atomui.net"
         xmlns:ctrl="using:DatabaseManager.Avalonia.Controls"
         xmlns:vm="using:DatabaseManager.AppCore.ViewModels"
         xmlns:models="using:DatabaseManager.AppCore.Models"
@@ -21,40 +20,40 @@
                     <!-- 连接 -->
                     <Grid ColumnDefinitions="110,*">
                         <TextBlock Grid.Column="0" Text="连接" VerticalAlignment="Center" />
-                        <atom:ComboBox x:Name="ComboConnection" Grid.Column="1" HorizontalAlignment="Stretch" IsEnabled="{Binding !IsBusy}" />
+                        <ComboBox x:Name="ComboConnection" Grid.Column="1" HorizontalAlignment="Stretch" IsEnabled="{Binding !IsBusy}" />
                     </Grid>
 
                     <!-- 目标表 -->
                     <Grid ColumnDefinitions="110,*">
                         <TextBlock Grid.Column="0" Text="目标表" VerticalAlignment="Center" />
-                        <atom:ComboBox x:Name="ComboTable" Grid.Column="1" HorizontalAlignment="Stretch"
+                        <ComboBox x:Name="ComboTable" Grid.Column="1" HorizontalAlignment="Stretch"
                                        ItemsSource="{Binding Tables}" />
                     </Grid>
 
                     <!-- 文件路径 -->
                     <Grid ColumnDefinitions="110,*,Auto">
                         <TextBlock Grid.Column="0" Text="导入文件" VerticalAlignment="Center" />
-                        <atom:TextBox Grid.Column="1" Text="{Binding FilePath}" VerticalContentAlignment="Center" />
-                        <atom:Button Grid.Column="2" Content="浏览..." Margin="8,0,0,0" Click="BtnBrowseFile_Click" />
+                        <TextBox Grid.Column="1" Text="{Binding FilePath}" VerticalContentAlignment="Center" />
+                        <Button Grid.Column="2" Content="浏览..." Margin="8,0,0,0" Click="BtnBrowseFile_Click" />
                     </Grid>
 
                     <!-- 选项 -->
                     <WrapPanel Orientation="Horizontal" HorizontalAlignment="Stretch">
                         <StackPanel Orientation="Horizontal" Spacing="10" Margin="0,0,16,0">
-                            <atom:CheckBox Content="首行为列名" IsChecked="{Binding FirstRowIsColumnName}" />
-                            <atom:CheckBox Content="使用列映射" IsChecked="{Binding UseColumnMapping}" x:Name="UseColumnMappingCheckBox" />
-                            <atom:CheckBox Content="跳过错误行继续导入" IsChecked="{Binding ContinueOnInvalidRows}"
+                            <CheckBox Content="首行为列名" IsChecked="{Binding FirstRowIsColumnName}" />
+                            <CheckBox Content="使用列映射" IsChecked="{Binding UseColumnMapping}" x:Name="UseColumnMappingCheckBox" />
+                            <CheckBox Content="跳过错误行继续导入" IsChecked="{Binding ContinueOnInvalidRows}"
                                            ToolTip.Tip="校验未通过的错误行不入库，其余行继续导入（结果中给出错误行报告）" />
                         </StackPanel>
                         <StackPanel Orientation="Horizontal" Spacing="4" Margin="0,0,16,0">
                             <TextBlock Text="编码：" VerticalAlignment="Center" FontSize="12" />
-                            <atom:ComboBox x:Name="ComboEncoding" ItemsSource="{Binding EncodingOptions}" MinWidth="150"
+                            <ComboBox x:Name="ComboEncoding" ItemsSource="{Binding EncodingOptions}" MinWidth="150"
                                       SelectedItem="{Binding SelectedEncoding}" FontSize="12" />
                         </StackPanel>
                         <StackPanel Orientation="Horizontal" Spacing="4">
                             <TextBlock Text="跳过前 N 行：" VerticalAlignment="Center" FontSize="12"
                                        ToolTip.Tip="导入失败后可从指定行继续（续导）" />
-                            <atom:TextBox Text="{Binding SkipRows}" Width="60" VerticalContentAlignment="Center" FontSize="12" />
+                            <TextBox Text="{Binding SkipRows}" Width="60" VerticalContentAlignment="Center" FontSize="12" />
                         </StackPanel>
                     </WrapPanel>
                 </StackPanel>
@@ -87,8 +86,8 @@
                         <Grid RowDefinitions="Auto,*" Margin="8">
                             <StackPanel Grid.Row="0" Orientation="Horizontal" Spacing="8" Margin="0,0,0,6">
                                 <TextBlock Text="列映射（文件列 → 表列）" FontWeight="Bold" VerticalAlignment="Center" />
-                                <atom:Button Content="＋ 新增" Command="{Binding AddColumnMappingCommand}" />
-                                <atom:Button Content="－ 删除选中" Click="BtnRemoveMapping_Click" />
+                                <Button Content="＋ 新增" Command="{Binding AddColumnMappingCommand}" />
+                                <Button Content="－ 删除选中" Click="BtnRemoveMapping_Click" />
                             </StackPanel>
                             <DataGrid Grid.Row="1" x:Name="MappingGrid"
                                       ItemsSource="{Binding ColumnMappings}"
@@ -142,12 +141,12 @@
 
         <ctrl:DialogFrame.Footer>
             <StackPanel Orientation="Horizontal" Spacing="8">
-                <atom:Button Content="导入" ButtonType="Primary" Command="{Binding ImportCommand}"
+                <Button Content="导入" Classes="Primary" Command="{Binding ImportCommand}"
                              IsEnabled="{Binding !IsBusy}" />
-                <atom:Button Content="取消" Command="{Binding CancelImportCommand}"
+                <Button Content="取消" Command="{Binding CancelImportCommand}"
                              IsEnabled="{Binding IsBusy}" />
-                <atom:Button Content="刷新连接" Click="BtnRefresh_Click" IsEnabled="{Binding !IsBusy}" />
-                <atom:Button Content="关闭" Click="BtnClose_Click" />
+                <Button Content="刷新连接" Click="BtnRefresh_Click" IsEnabled="{Binding !IsBusy}" />
+                <Button Content="关闭" Click="BtnClose_Click" />
             </StackPanel>
         </ctrl:DialogFrame.Footer>
     </ctrl:DialogFrame>

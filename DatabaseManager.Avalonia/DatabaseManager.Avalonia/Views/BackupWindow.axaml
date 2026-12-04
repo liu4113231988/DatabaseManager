@@ -1,6 +1,5 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        xmlns:atom="https://atomui.net"
         xmlns:ctrl="using:DatabaseManager.Avalonia.Controls"
         xmlns:vm="using:DatabaseManager.AppCore.ViewModels"
         x:Class="DatabaseManager.Avalonia.Views.BackupWindow"
@@ -20,34 +19,34 @@
                 <StackPanel DockPanel.Dock="Top" Spacing="10" Margin="0,0,0,10">
                     <Grid ColumnDefinitions="120,*">
                         <TextBlock Grid.Column="0" Text="数据库" VerticalAlignment="Center" />
-                        <atom:ComboBox x:Name="ComboConnection" Grid.Column="1" HorizontalAlignment="Stretch" IsEnabled="{Binding !IsBusy}" />
+                        <ComboBox x:Name="ComboConnection" Grid.Column="1" HorizontalAlignment="Stretch" IsEnabled="{Binding !IsBusy}" />
                     </Grid>
 
                     <Grid ColumnDefinitions="120,*,Auto">
                         <TextBlock Grid.Column="0" Text="保存文件夹" VerticalAlignment="Center" />
-                        <atom:TextBox Grid.Column="1" Text="{Binding SaveFolder}" PlaceholderText="备份文件保存目录（默认 Backup）"
+                        <TextBox Grid.Column="1" Text="{Binding SaveFolder}" PlaceholderText="备份文件保存目录（默认 Backup）"
                                       HorizontalAlignment="Stretch" />
-                        <atom:Button Grid.Column="2" Content="..." Margin="6,0,0,0" Click="BtnBrowseFolder_Click" ToolTip.Tip="选择备份保存目录" />
+                        <Button Grid.Column="2" Content="..." Margin="6,0,0,0" Click="BtnBrowseFolder_Click" ToolTip.Tip="选择备份保存目录" />
                     </Grid>
 
                     <Grid ColumnDefinitions="120,*,Auto">
                         <TextBlock Grid.Column="0" Text="{Binding RestoreSourceLabel}" VerticalAlignment="Center" />
-                        <atom:TextBox x:Name="RestoreFileBox" Grid.Column="1" Text="{Binding RestoreFilePath}"
+                        <TextBox x:Name="RestoreFileBox" Grid.Column="1" Text="{Binding RestoreFilePath}"
                                       PlaceholderText="{Binding RestoreSourcePlaceholder}"
                                       HorizontalAlignment="Stretch" />
-                        <atom:Button Grid.Column="2" Content="..." Margin="6,0,0,0" Click="BtnBrowseRestoreFile_Click" ToolTip.Tip="选择要恢复的备份文件或目录" />
+                        <Button Grid.Column="2" Content="..." Margin="6,0,0,0" Click="BtnBrowseRestoreFile_Click" ToolTip.Tip="选择要恢复的备份文件或目录" />
                     </Grid>
 
                     <Grid ColumnDefinitions="120,*,Auto" IsVisible="{Binding NeedsClientTool}">
                         <TextBlock Grid.Column="0" Text="客户端工具" VerticalAlignment="Center" />
-                        <atom:TextBox Grid.Column="1" Text="{Binding ClientToolFilePath}"
+                        <TextBox Grid.Column="1" Text="{Binding ClientToolFilePath}"
                             PlaceholderText="备份：mysqldump / pg_dump / exp；恢复：mysql / psql 或 pg_restore / imp（SQL Server 无需）"
                                       HorizontalAlignment="Stretch" />
-                        <atom:Button Grid.Column="2" Content="..." Margin="6,0,0,0" Click="BtnBrowseTool_Click" ToolTip.Tip="选择数据库客户端工具可执行文件" />
+                        <Button Grid.Column="2" Content="..." Margin="6,0,0,0" Click="BtnBrowseTool_Click" ToolTip.Tip="选择数据库客户端工具可执行文件" />
                     </Grid>
 
                     <StackPanel Orientation="Horizontal" Spacing="8">
-                        <atom:CheckBox Content="压缩备份文件 (ZIP)" IsChecked="{Binding ZipFile}" />
+                        <CheckBox Content="压缩备份文件 (ZIP)" IsChecked="{Binding ZipFile}" />
                     </StackPanel>
                 </StackPanel>
 
@@ -75,11 +74,11 @@
 
         <ctrl:DialogFrame.Footer>
             <StackPanel Orientation="Horizontal" Spacing="8">
-                <atom:Button x:Name="BackupButton" Content="开始备份" ButtonType="Primary" Command="{Binding BackupCommand}"
+                <Button x:Name="BackupButton" Content="开始备份" Classes="Primary" Command="{Binding BackupCommand}"
                              IsEnabled="{Binding CanBackup}" />
-                <atom:Button x:Name="RestoreButton" Content="恢复备份" Click="BtnRestore_Click" IsEnabled="{Binding CanRestore}" />
-                <atom:Button Content="刷新连接" Click="BtnRefresh_Click" IsEnabled="{Binding !IsBusy}" />
-                <atom:Button Content="关闭" Click="BtnClose_Click" IsCancel="True" />
+                <Button x:Name="RestoreButton" Content="恢复备份" Click="BtnRestore_Click" IsEnabled="{Binding CanRestore}" />
+                <Button Content="刷新连接" Click="BtnRefresh_Click" IsEnabled="{Binding !IsBusy}" />
+                <Button Content="关闭" Click="BtnClose_Click" IsCancel="True" />
             </StackPanel>
         </ctrl:DialogFrame.Footer>
     </ctrl:DialogFrame>

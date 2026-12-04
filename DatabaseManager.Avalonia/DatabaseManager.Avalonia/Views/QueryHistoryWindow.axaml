@@ -1,6 +1,5 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        xmlns:atom="https://atomui.net"
         xmlns:ctrl="using:DatabaseManager.Avalonia.Controls"
         xmlns:vm="using:DatabaseManager.AppCore.ViewModels"
         xmlns:svc="using:DatabaseManager.AppCore.Services"
@@ -19,11 +18,11 @@
                 <!-- 顶部：过滤 -->
                 <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Spacing="8" Margin="0,0,0,8">
                     <TextBlock Text="过滤：" VerticalAlignment="Center" />
-                    <atom:TextBox Text="{Binding FilterText}" Width="280"
+                    <TextBox Text="{Binding FilterText}" Width="280"
                              PlaceholderText="按连接名或 SQL 内容过滤"
                              VerticalContentAlignment="Center" />
-                    <atom:Button Content="搜索" Command="{Binding RefreshCommand}" />
-                    <atom:CheckBox Content="仅收藏" IsChecked="{Binding ShowFavoritesOnly}" VerticalAlignment="Center" />
+                    <Button Content="搜索" Command="{Binding RefreshCommand}" />
+                    <CheckBox Content="仅收藏" IsChecked="{Binding ShowFavoritesOnly}" VerticalAlignment="Center" />
                 </StackPanel>
 
                 <!-- 中部：历史列表 + SQL 详情 -->
@@ -54,7 +53,7 @@
 
                     <GridSplitter Grid.Row="1" HorizontalAlignment="Stretch" Height="6" Background="{DynamicResource AppDividerBrush}" />
 
-                    <atom:TextBox Grid.Row="2" Text="{Binding SelectedSqlText, Mode=OneWay}" IsReadOnly="True"
+                    <TextBox Grid.Row="2" Text="{Binding SelectedSqlText, Mode=OneWay}" IsReadOnly="True"
                              FontFamily="Consolas,Menlo,monospace" FontSize="12"
                              TextWrapping="NoWrap"
                              ScrollViewer.HorizontalScrollBarVisibility="Auto"
@@ -65,12 +64,12 @@
 
         <ctrl:DialogFrame.Footer>
             <StackPanel Orientation="Horizontal" Spacing="8">
-                <atom:Button Content="插入到编辑器" ButtonType="Primary" Command="{Binding InsertToEditorCommand}"
+                <Button Content="插入到编辑器" Classes="Primary" Command="{Binding InsertToEditorCommand}"
                              ToolTip.Tip="把选中记录的 SQL 插入到当前查询编辑器光标处" />
-                <atom:Button Content="收藏" Command="{Binding ToggleFavoriteCommand}"
+                <Button Content="收藏" Command="{Binding ToggleFavoriteCommand}"
                              ToolTip.Tip="收藏/取消收藏选中记录（收藏项不会被自动清理）" />
-                <atom:Button Content="清空历史" Command="{Binding ClearCommand}" />
-                <atom:Button Content="关闭" Click="BtnClose_Click" />
+                <Button Content="清空历史" Command="{Binding ClearCommand}" />
+                <Button Content="关闭" Click="BtnClose_Click" />
             </StackPanel>
         </ctrl:DialogFrame.Footer>
     </ctrl:DialogFrame>

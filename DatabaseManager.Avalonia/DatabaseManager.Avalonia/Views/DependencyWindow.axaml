@@ -1,6 +1,5 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        xmlns:atom="https://atomui.net"
         xmlns:ctrl="using:DatabaseManager.Avalonia.Controls"
         xmlns:vm="using:DatabaseManager.AppCore.ViewModels"
         xmlns:models="using:DatabaseManager.AppCore.Models"
@@ -20,25 +19,25 @@
                 <StackPanel DockPanel.Dock="Top" Spacing="10" Margin="0,0,0,10">
                     <Grid ColumnDefinitions="90,*">
                         <TextBlock Grid.Column="0" Text="数据库" VerticalAlignment="Center" />
-                        <atom:ComboBox x:Name="ComboConnection" Grid.Column="1" HorizontalAlignment="Stretch" IsEnabled="{Binding !IsBusy}" />
+                        <ComboBox x:Name="ComboConnection" Grid.Column="1" HorizontalAlignment="Stretch" IsEnabled="{Binding !IsBusy}" />
                     </Grid>
 
                     <Grid ColumnDefinitions="90,*,90,*">
                         <TextBlock Grid.Column="0" Text="对象类型" VerticalAlignment="Center" />
-                        <atom:ComboBox x:Name="ComboObjectType" Grid.Column="1" HorizontalAlignment="Stretch" />
+                        <ComboBox x:Name="ComboObjectType" Grid.Column="1" HorizontalAlignment="Stretch" />
                         <TextBlock Grid.Column="2" Text="Schema" VerticalAlignment="Center" Margin="10,0,0,0" />
-                        <atom:TextBox Grid.Column="3" Text="{Binding Schema}" PlaceholderText="可留空" HorizontalAlignment="Stretch" />
+                        <TextBox Grid.Column="3" Text="{Binding Schema}" PlaceholderText="可留空" HorizontalAlignment="Stretch" />
                     </Grid>
 
                     <Grid ColumnDefinitions="90,*">
                         <TextBlock Grid.Column="0" Text="对象名" VerticalAlignment="Center" />
-                        <atom:TextBox Grid.Column="1" Text="{Binding ObjectName}" PlaceholderText="输入表 / 视图 / 函数 / 存储过程名"
+                        <TextBox Grid.Column="1" Text="{Binding ObjectName}" PlaceholderText="输入表 / 视图 / 函数 / 存储过程名"
                                       HorizontalAlignment="Stretch" />
                     </Grid>
 
                     <Grid ColumnDefinitions="90,*">
                         <TextBlock Grid.Column="0" Text="依赖方向" VerticalAlignment="Center" />
-                        <atom:ComboBox x:Name="ComboDirection" Grid.Column="1" HorizontalAlignment="Stretch" />
+                        <ComboBox x:Name="ComboDirection" Grid.Column="1" HorizontalAlignment="Stretch" />
                     </Grid>
                 </StackPanel>
 
@@ -84,11 +83,11 @@
 
         <ctrl:DialogFrame.Footer>
             <StackPanel Orientation="Horizontal" Spacing="8">
-                <atom:Button Content="分析依赖" ButtonType="Primary" Command="{Binding AnalyzeCommand}"
+                <Button Content="分析依赖" Classes="Primary" Command="{Binding AnalyzeCommand}"
                              IsEnabled="{Binding !IsBusy}" />
-                <atom:Button Content="取消" Command="{Binding CancelCommand}" IsEnabled="{Binding IsBusy}" />
-                <atom:Button Content="刷新连接" Click="BtnRefresh_Click" IsEnabled="{Binding !IsBusy}" />
-                <atom:Button Content="关闭" Click="BtnClose_Click" />
+                <Button Content="取消" Command="{Binding CancelCommand}" IsEnabled="{Binding IsBusy}" />
+                <Button Content="刷新连接" Click="BtnRefresh_Click" IsEnabled="{Binding !IsBusy}" />
+                <Button Content="关闭" Click="BtnClose_Click" />
             </StackPanel>
         </ctrl:DialogFrame.Footer>
     </ctrl:DialogFrame>

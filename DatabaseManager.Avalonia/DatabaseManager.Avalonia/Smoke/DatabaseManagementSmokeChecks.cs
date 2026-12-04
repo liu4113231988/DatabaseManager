@@ -59,7 +59,7 @@ internal static class DatabaseManagementSmokeChecks
             window.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "刷新连接"))
                 .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             await Task.Delay(200);
-            var selector = window.GetVisualDescendants().OfType<AtomUI.Desktop.Controls.ComboBox>().Single();
+            var selector = window.GetVisualDescendants().OfType<ComboBox>().Single();
             if (backupVm.SelectedConnection?.Database != "report_db" || (selector.SelectedItem as ConnectionItem)?.Database != "report_db"
                 || root.Connection!.Database != "app_db" || !backupVm.CanBackup || !backupVm.CanRestore)
                 throw new InvalidOperationException("Opening or refreshing backup/restore must preserve the clicked database without mutating the saved default.");

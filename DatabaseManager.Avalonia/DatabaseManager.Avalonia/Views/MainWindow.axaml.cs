@@ -1562,7 +1562,7 @@ public partial class MainWindow : Window
 
     private void QueryDatabase_SelectionChanged(object? sender, SelectionChangedEventArgs e)
     {
-        if (sender is not AtomUI.Desktop.Controls.ComboBox { DataContext: QueryTabViewModel tab } selector) return;
+        if (sender is not ComboBox { DataContext: QueryTabViewModel tab } selector) return;
         // 等双向绑定完成后恢复被拒绝的选择，避免界面显示与执行上下文不一致。
         Dispatcher.UIThread.Post(() =>
         {

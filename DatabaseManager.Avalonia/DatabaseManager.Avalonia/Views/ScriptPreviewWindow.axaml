@@ -1,6 +1,5 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        xmlns:atom="https://atomui.net"
         xmlns:ctrl="using:DatabaseManager.Avalonia.Controls"
         xmlns:vm="using:DatabaseManager.AppCore.ViewModels"
         xmlns:models="using:DatabaseManager.AppCore.Models"
@@ -44,7 +43,7 @@
                             <ListBox.ItemTemplate>
                                 <DataTemplate x:DataType="models:ScriptItem">
                                     <StackPanel Spacing="2">
-                                        <atom:CheckBox IsChecked="{Binding IsSelected, Mode=TwoWay}" Content="{Binding Title}" />
+                                        <CheckBox IsChecked="{Binding IsSelected, Mode=TwoWay}" Content="{Binding Title}" />
                                         <TextBlock Text="{Binding Description}" FontSize="11" Opacity="0.7"
                                                    Margin="22,0,0,0" TextTrimming="CharacterEllipsis" />
                                     </StackPanel>
@@ -57,7 +56,7 @@
 
                     <!-- 右：SQL 预览 -->
                     <Border Grid.Column="2" Grid.Row="0" BorderBrush="{DynamicResource AppDividerBrush}" BorderThickness="1">
-                        <atom:TextBox Text="{Binding SelectedScriptText, Mode=OneWay}" IsReadOnly="True"
+                        <TextBox Text="{Binding SelectedScriptText, Mode=OneWay}" IsReadOnly="True"
                                  FontFamily="Consolas,Menlo,monospace" FontSize="12"
                                  TextWrapping="NoWrap"
                                  ScrollViewer.HorizontalScrollBarVisibility="Auto"
@@ -83,12 +82,12 @@
 
         <ctrl:DialogFrame.Footer>
             <StackPanel Orientation="Horizontal" Spacing="8">
-                <atom:Button Content="全选" Command="{Binding SelectAllCommand}" />
-                <atom:Button Content="全不选" Command="{Binding SelectNoneCommand}" />
-                <atom:Button Content="保存脚本..." Click="BtnSaveScripts_Click" />
-                <atom:Button Content="执行选中" ButtonType="Primary" Command="{Binding ExecuteSelectedCommand}"
+                <Button Content="全选" Command="{Binding SelectAllCommand}" />
+                <Button Content="全不选" Command="{Binding SelectNoneCommand}" />
+                <Button Content="保存脚本..." Click="BtnSaveScripts_Click" />
+                <Button Content="执行选中" Classes="Primary" Command="{Binding ExecuteSelectedCommand}"
                              ToolTip.Tip="在目标库上执行勾选的脚本（结构脚本在单事务内执行）" />
-                <atom:Button Content="关闭" Click="BtnClose_Click" />
+                <Button Content="关闭" Click="BtnClose_Click" />
             </StackPanel>
         </ctrl:DialogFrame.Footer>
     </ctrl:DialogFrame>

@@ -1,6 +1,5 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        xmlns:atom="https://atomui.net"
         xmlns:ctrl="using:DatabaseManager.Avalonia.Controls"
         xmlns:vm="using:DatabaseManager.AppCore.ViewModels"
         xmlns:models="using:DatabaseManager.AppCore.Models"
@@ -22,18 +21,18 @@
                     <!-- 源/目标连接 -->
                     <Grid ColumnDefinitions="110,*,40,110,*">
                         <TextBlock Grid.Column="0" Text="源数据库" VerticalAlignment="Center" />
-                        <atom:ComboBox x:Name="ComboSource" Grid.Column="1" HorizontalAlignment="Stretch" IsEnabled="{Binding !IsBusy}" />
+                        <ComboBox x:Name="ComboSource" Grid.Column="1" HorizontalAlignment="Stretch" IsEnabled="{Binding !IsBusy}" />
 
                         <TextBlock Grid.Column="2" Text="⇄" FontSize="20" HorizontalAlignment="Center" VerticalAlignment="Center" />
 
                         <TextBlock Grid.Column="3" Text="目标数据库" VerticalAlignment="Center" />
-                        <atom:ComboBox x:Name="ComboTarget" Grid.Column="4" HorizontalAlignment="Stretch" IsEnabled="{Binding !IsBusy}" />
+                        <ComboBox x:Name="ComboTarget" Grid.Column="4" HorizontalAlignment="Stretch" IsEnabled="{Binding !IsBusy}" />
                     </Grid>
 
                     <!-- 展示模式 -->
                     <Grid ColumnDefinitions="110,*">
                         <TextBlock Grid.Column="0" Text="展示模式" VerticalAlignment="Center" />
-                        <atom:ComboBox x:Name="ComboMode" Grid.Column="1" HorizontalAlignment="Stretch" />
+                        <ComboBox x:Name="ComboMode" Grid.Column="1" HorizontalAlignment="Stretch" />
                     </Grid>
                 </StackPanel>
 
@@ -56,9 +55,9 @@
                                          Margin="0,0,0,8">
                                     <ListBox.ItemTemplate>
                                         <DataTemplate x:DataType="svc:TableItem">
-                                            <atom:CheckBox IsChecked="{Binding IsSelected}">
+                                            <CheckBox IsChecked="{Binding IsSelected}">
                                                 <TextBlock Text="{Binding DisplayName}" />
-                                            </atom:CheckBox>
+                                            </CheckBox>
                                         </DataTemplate>
                                     </ListBox.ItemTemplate>
                                 </ListBox>
@@ -73,7 +72,7 @@
                                             <DataTemplate x:DataType="models:DataCompareResultItem">
                                                 <StackPanel Spacing="2">
                                                     <StackPanel Orientation="Horizontal" Spacing="4">
-                                                        <atom:CheckBox IsChecked="{Binding IsSelected, Mode=TwoWay}"
+                                                        <CheckBox IsChecked="{Binding IsSelected, Mode=TwoWay}"
                                                                   MinWidth="0" Margin="0,0,2,0"
                                                                   ToolTip.Tip="勾选后参与同步/回滚脚本生成" />
                                                         <TextBlock Text="{Binding TableName}" FontWeight="SemiBold" />
@@ -155,17 +154,17 @@
 
         <ctrl:DialogFrame.Footer>
             <StackPanel Orientation="Horizontal" Spacing="8">
-                <atom:Button Content="执行对比" ButtonType="Primary" Command="{Binding ExecuteCommand}"
+                <Button Content="执行对比" Classes="Primary" Command="{Binding ExecuteCommand}"
                              IsEnabled="{Binding !IsBusy}" />
-                <atom:Button Content="取消" Command="{Binding CancelCommand}" IsEnabled="{Binding IsBusy}" />
-                <atom:Button Content="生成同步脚本..." Command="{Binding GenerateScriptsCommand}"
+                <Button Content="取消" Command="{Binding CancelCommand}" IsEnabled="{Binding IsBusy}" />
+                <Button Content="生成同步脚本..." Command="{Binding GenerateScriptsCommand}"
                              IsEnabled="{Binding !IsBusy}"
                              ToolTip.Tip="按勾选的表生成可审阅的同步脚本并预览，可在预览窗口执行" />
-                <atom:Button Content="生成回滚脚本..." Command="{Binding GenerateDataRollbackCommand}"
+                <Button Content="生成回滚脚本..." Command="{Binding GenerateDataRollbackCommand}"
                              IsEnabled="{Binding !IsBusy}"
                              ToolTip.Tip="按勾选的表生成回滚脚本（恢复目标库为对比前状态）" />
-                <atom:Button Content="刷新连接" Click="BtnRefresh_Click" IsEnabled="{Binding !IsBusy}" />
-                <atom:Button Content="关闭" Click="BtnClose_Click" />
+                <Button Content="刷新连接" Click="BtnRefresh_Click" IsEnabled="{Binding !IsBusy}" />
+                <Button Content="关闭" Click="BtnClose_Click" />
             </StackPanel>
         </ctrl:DialogFrame.Footer>
     </ctrl:DialogFrame>

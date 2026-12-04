@@ -1,6 +1,5 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        xmlns:atom="https://atomui.net"
         xmlns:ctrl="using:DatabaseManager.Avalonia.Controls"
         xmlns:vm="using:DatabaseManager.AppCore.ViewModels"
         xmlns:tpl="using:DatabaseManager.AppCore.Templating"
@@ -17,7 +16,7 @@
                 <!-- 顶部：类别筛选 -->
                 <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Spacing="8" Margin="0,0,0,12">
                     <TextBlock Text="类别" VerticalAlignment="Center" />
-                    <atom:ComboBox ItemsSource="{Binding Kinds}" SelectedItem="{Binding KindFilter, Mode=TwoWay}" Width="180" />
+                    <ComboBox ItemsSource="{Binding Kinds}" SelectedItem="{Binding KindFilter, Mode=TwoWay}" Width="180" />
                 </StackPanel>
 
                 <Grid ColumnDefinitions="260,8,*">
@@ -35,15 +34,15 @@
                     <ScrollViewer Grid.Column="2" VerticalScrollBarVisibility="Auto">
                         <StackPanel Spacing="8" Margin="4,0,0,0">
                             <TextBlock Text="名称" />
-                            <atom:TextBox Text="{Binding EditingName}" />
+                            <TextBox Text="{Binding EditingName}" />
                             <TextBlock Text="变量（每行：name|说明|示例|1 表示必填，0 表示可选）" />
-                            <atom:TextBox Text="{Binding VariablesText}" AcceptsReturn="True" Classes="multiline" MinHeight="70" FontFamily="Consolas,Menlo,monospace" />
+                            <TextBox Text="{Binding VariablesText}" AcceptsReturn="True" Classes="multiline" MinHeight="70" FontFamily="Consolas,Menlo,monospace" />
                             <TextBlock Text="适用方言（逗号分隔，留空表示不限）" />
-                            <atom:TextBox Text="{Binding DialectsText}" />
+                            <TextBox Text="{Binding DialectsText}" />
                             <TextBlock Text="模板内容" />
-                            <atom:TextBox Text="{Binding EditingContent}" AcceptsReturn="True" Classes="multiline" MinHeight="190" VerticalContentAlignment="Top" FontFamily="Consolas,Menlo,monospace" />
+                            <TextBox Text="{Binding EditingContent}" AcceptsReturn="True" Classes="multiline" MinHeight="190" VerticalContentAlignment="Top" FontFamily="Consolas,Menlo,monospace" />
                             <TextBlock Text="示例预览" />
-                            <atom:TextBox Text="{Binding PreviewText, Mode=OneWay}" IsReadOnly="True" AcceptsReturn="True" Classes="multiline" MinHeight="160" VerticalContentAlignment="Top" FontFamily="Consolas,Menlo,monospace" />
+                            <TextBox Text="{Binding PreviewText, Mode=OneWay}" IsReadOnly="True" AcceptsReturn="True" Classes="multiline" MinHeight="160" VerticalContentAlignment="Top" FontFamily="Consolas,Menlo,monospace" />
                         </StackPanel>
                     </ScrollViewer>
                 </Grid>
@@ -52,11 +51,11 @@
 
         <ctrl:DialogFrame.Footer>
             <StackPanel Orientation="Horizontal" Spacing="8">
-                <atom:Button Content="示例预览" Command="{Binding PreviewCommand}" />
-                <atom:Button Content="保存" ButtonType="Primary" Command="{Binding SaveCommand}" />
-                <atom:Button Content="恢复默认" Command="{Binding RestoreDefaultCommand}" />
-                <atom:Button Content="导出..." Command="{Binding ExportCommand}" />
-                <atom:Button Content="导入..." Command="{Binding ImportCommand}" />
+                <Button Content="示例预览" Command="{Binding PreviewCommand}" />
+                <Button Content="保存" Classes="Primary" Command="{Binding SaveCommand}" />
+                <Button Content="恢复默认" Command="{Binding RestoreDefaultCommand}" />
+                <Button Content="导出..." Command="{Binding ExportCommand}" />
+                <Button Content="导入..." Command="{Binding ImportCommand}" />
             </StackPanel>
         </ctrl:DialogFrame.Footer>
     </ctrl:DialogFrame>

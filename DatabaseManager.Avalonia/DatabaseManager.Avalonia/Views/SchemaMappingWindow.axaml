@@ -1,6 +1,5 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        xmlns:atom="https://atomui.net"
         xmlns:ctrl="using:DatabaseManager.Avalonia.Controls"
         xmlns:vm="using:DatabaseManager.AppCore.ViewModels"
         x:Class="DatabaseManager.Avalonia.Views.SchemaMappingWindow"
@@ -38,10 +37,10 @@
 
         <ctrl:DialogFrame.Footer>
             <StackPanel Orientation="Horizontal" Spacing="8">
-                <atom:Button Content="＋ 新增映射" Command="{Binding AddSchemaMappingCommand}" />
-                <atom:Button Content="－ 删除选中" Click="BtnRemoveMapping_Click" />
-                <atom:Button Content="刷新（自动映射）" Command="{Binding LoadSchemaMappingsCommand}" />
-                <atom:Button Content="关闭" Click="BtnClose_Click" />
+                <Button Content="＋ 新增映射" Command="{Binding AddSchemaMappingCommand}" />
+                <Button Content="－ 删除选中" Click="BtnRemoveMapping_Click" />
+                <Button Content="刷新（自动映射）" Command="{Binding LoadSchemaMappingsCommand}" />
+                <Button Content="关闭" Click="BtnClose_Click" />
             </StackPanel>
         </ctrl:DialogFrame.Footer>
     </ctrl:DialogFrame>

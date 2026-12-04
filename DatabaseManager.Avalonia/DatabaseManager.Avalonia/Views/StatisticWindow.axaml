@@ -1,6 +1,5 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        xmlns:atom="https://atomui.net"
         xmlns:ctrl="using:DatabaseManager.Avalonia.Controls"
         xmlns:vm="using:DatabaseManager.AppCore.ViewModels"
         x:Class="DatabaseManager.Avalonia.Views.StatisticWindow"
@@ -19,12 +18,12 @@
                 <StackPanel DockPanel.Dock="Top" Spacing="10" Margin="0,0,0,10">
                     <Grid ColumnDefinitions="90,*">
                         <TextBlock Grid.Column="0" Text="数据库" VerticalAlignment="Center" />
-                        <atom:ComboBox x:Name="ComboConnection" Grid.Column="1" HorizontalAlignment="Stretch" IsEnabled="{Binding !IsBusy}" />
+                        <ComboBox x:Name="ComboConnection" Grid.Column="1" HorizontalAlignment="Stretch" IsEnabled="{Binding !IsBusy}" />
                     </Grid>
 
                     <Grid ColumnDefinitions="90,*">
                         <TextBlock Grid.Column="0" Text="统计类型" VerticalAlignment="Center" />
-                        <atom:ComboBox x:Name="ComboStatisticType" Grid.Column="1" HorizontalAlignment="Stretch" />
+                        <ComboBox x:Name="ComboStatisticType" Grid.Column="1" HorizontalAlignment="Stretch" />
                     </Grid>
                 </StackPanel>
 
@@ -79,10 +78,10 @@
 
         <ctrl:DialogFrame.Footer>
             <StackPanel Orientation="Horizontal" Spacing="8">
-                <atom:Button Content="开始统计" ButtonType="Primary" Command="{Binding ExecuteCommand}"
+                <Button Content="开始统计" Classes="Primary" Command="{Binding ExecuteCommand}"
                              IsEnabled="{Binding !IsBusy}" />
-                <atom:Button Content="刷新连接" Click="BtnRefresh_Click" IsEnabled="{Binding !IsBusy}" />
-                <atom:Button Content="关闭" Click="BtnClose_Click" />
+                <Button Content="刷新连接" Click="BtnRefresh_Click" IsEnabled="{Binding !IsBusy}" />
+                <Button Content="关闭" Click="BtnClose_Click" />
             </StackPanel>
         </ctrl:DialogFrame.Footer>
     </ctrl:DialogFrame>

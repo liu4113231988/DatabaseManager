@@ -1,6 +1,5 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        xmlns:atom="https://atomui.net"
         xmlns:ctrl="using:DatabaseManager.Avalonia.Controls"
         xmlns:vm="using:DatabaseManager.AppCore.ViewModels"
         xmlns:models="using:DatabaseManager.AppCore.Models"
@@ -32,33 +31,33 @@
                         <!-- 源/目标连接 -->
                         <Grid ColumnDefinitions="90,*,40,90,*">
                             <TextBlock Grid.Column="0" Text="源数据库" VerticalAlignment="Center" FontWeight="SemiBold" Foreground="{DynamicResource AppTextBrush}" />
-                            <atom:ComboBox x:Name="ComboSource" Grid.Column="1" HorizontalAlignment="Stretch" IsEnabled="{Binding !IsBusy}" />
+                            <ComboBox x:Name="ComboSource" Grid.Column="1" HorizontalAlignment="Stretch" IsEnabled="{Binding !IsBusy}" />
 
                             <TextBlock Grid.Column="2" Text="→" FontSize="20" Foreground="{DynamicResource AppInfoBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" />
 
                             <TextBlock Grid.Column="3" Text="目标数据库" VerticalAlignment="Center" FontWeight="SemiBold" Foreground="{DynamicResource AppTextBrush}" />
-                            <atom:ComboBox x:Name="ComboTarget" Grid.Column="4" HorizontalAlignment="Stretch" IsEnabled="{Binding !IsBusy}" />
+                            <ComboBox x:Name="ComboTarget" Grid.Column="4" HorizontalAlignment="Stretch" IsEnabled="{Binding !IsBusy}" />
                         </Grid>
 
                         <!-- 模式 -->
                         <Grid ColumnDefinitions="90,*,*">
                             <TextBlock Grid.Column="0" Text="转换模式" VerticalAlignment="Center" FontWeight="SemiBold" Foreground="{DynamicResource AppTextBrush}" />
-                            <atom:ComboBox x:Name="ComboMode" Grid.Column="1" HorizontalAlignment="Stretch" />
+                            <ComboBox x:Name="ComboMode" Grid.Column="1" HorizontalAlignment="Stretch" />
                         </Grid>
 
                         <!-- 选项 -->
                         <Border Background="{DynamicResource AppSubsurfaceBrush}" CornerRadius="6" Padding="10,8">
                             <StackPanel Spacing="8">
                                 <StackPanel Orientation="Horizontal" Spacing="16">
-                                    <atom:CheckBox Content="目标执行" IsChecked="{Binding ExecuteOnTargetServer}" />
-                                    <atom:CheckBox Content="使用事务" IsChecked="{Binding UseTransaction}" />
-                                    <atom:CheckBox Content="BulkCopy 批量" IsChecked="{Binding BulkCopy}"
+                                    <CheckBox Content="目标执行" IsChecked="{Binding ExecuteOnTargetServer}" />
+                                    <CheckBox Content="使用事务" IsChecked="{Binding UseTransaction}" />
+                                    <CheckBox Content="BulkCopy 批量" IsChecked="{Binding BulkCopy}"
                                                    ToolTip.Tip="支持 SQL Server、MySQL、PostgreSQL、Oracle 及 SQLite 到 SQLite。其他组合使用普通插入。" />
-                                    <atom:CheckBox Content="出错继续" IsChecked="{Binding ContinueWhenErrorOccurs}" />
-                                    <atom:CheckBox Content="自动建 Schema" IsChecked="{Binding CreateSchemaIfNotExists}" />
-                                    <atom:CheckBox Content="Schema 预览" IsChecked="{Binding NeedPreview}" />
+                                    <CheckBox Content="出错继续" IsChecked="{Binding ContinueWhenErrorOccurs}" />
+                                    <CheckBox Content="自动建 Schema" IsChecked="{Binding CreateSchemaIfNotExists}" />
+                                    <CheckBox Content="Schema 预览" IsChecked="{Binding NeedPreview}" />
                                 </StackPanel>
-                                <atom:CheckBox Content="转换后校验" IsChecked="{Binding VerifyAfterConvert}"
+                                <CheckBox Content="转换后校验" IsChecked="{Binding VerifyAfterConvert}"
                                                ToolTip.Tip="数据写入目标库后，逐表比较源/目标行数与内容校验和；大表会额外增加读取耗时。" />
                             </StackPanel>
                         </Border>
@@ -151,16 +150,16 @@
 
         <ctrl:DialogFrame.Footer>
             <StackPanel Orientation="Horizontal" Spacing="8">
-                <atom:Button Content="Schema 映射" Click="BtnSchemaMapping_Click" />
-                <atom:Button Content="生成预览" Command="{Binding PreviewCommand}"
+                <Button Content="Schema 映射" Click="BtnSchemaMapping_Click" />
+                <Button Content="生成预览" Command="{Binding PreviewCommand}"
                              IsEnabled="{Binding !IsBusy}" />
-                <atom:Button Content="执行转换" ButtonType="Primary" Command="{Binding ExecuteCommand}"
+                <Button Content="执行转换" Classes="Primary" Command="{Binding ExecuteCommand}"
                              IsEnabled="{Binding !IsBusy}" />
-                <atom:Button Content="取消" Command="{Binding CancelExecuteCommand}"
+                <Button Content="取消" Command="{Binding CancelExecuteCommand}"
                              IsEnabled="{Binding IsBusy}"
                              ToolTip.Tip="取消正在执行的转换（任务中心中仍可见）" />
-                <atom:Button Content="刷新连接" Click="BtnRefresh_Click" IsEnabled="{Binding !IsBusy}" />
-                <atom:Button Content="关闭" Click="BtnClose_Click" />
+                <Button Content="刷新连接" Click="BtnRefresh_Click" IsEnabled="{Binding !IsBusy}" />
+                <Button Content="关闭" Click="BtnClose_Click" />
             </StackPanel>
         </ctrl:DialogFrame.Footer>
     </ctrl:DialogFrame>

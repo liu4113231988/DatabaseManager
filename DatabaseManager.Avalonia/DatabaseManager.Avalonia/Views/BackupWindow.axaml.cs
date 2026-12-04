@@ -32,7 +32,9 @@ public partial class BackupWindow : Window
         if (restoreMode)
         {
             Frame.Title = Title = "数据库恢复";
-            (BackupButton.ButtonType, RestoreButton.ButtonType) = (RestoreButton.ButtonType, BackupButton.ButtonType);
+            // 恢复模式下把主操作让给"恢复备份"：交换两按钮的 Primary 强调类
+            BackupButton.Classes.Remove("Primary");
+            RestoreButton.Classes.Add("Primary");
         }
     }
 

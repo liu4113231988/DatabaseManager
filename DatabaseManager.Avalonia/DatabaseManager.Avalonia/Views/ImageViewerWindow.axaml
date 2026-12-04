@@ -1,6 +1,5 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        xmlns:atom="https://atomui.net"
         xmlns:ctrl="using:DatabaseManager.Avalonia.Controls"
         xmlns:vm="using:DatabaseManager.AppCore.ViewModels"
         x:Class="DatabaseManager.Avalonia.Views.ImageViewerWindow"
@@ -35,7 +34,7 @@
                         <TextBlock DockPanel.Dock="Top" Text="十六进制内容" FontWeight="Bold" Margin="2,0,0,4" />
                         <Border BorderBrush="{DynamicResource AppDividerBrush}" BorderThickness="1" Height="140">
                             <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto">
-                                <atom:TextBox Text="{Binding HexText, Mode=TwoWay}"
+                                <TextBox Text="{Binding HexText, Mode=TwoWay}"
                                          AcceptsReturn="True" TextWrapping="Wrap"
                                          Classes="multiline"
                                          FontFamily="Consolas,Menlo,monospace" FontSize="12" />
@@ -58,9 +57,9 @@
 
         <ctrl:DialogFrame.Footer>
             <StackPanel Orientation="Horizontal" Spacing="8">
-                <atom:Button Content="预览" ButtonType="Primary" Command="{Binding ViewImageCommand}" />
-                <atom:Button Content="清空" Command="{Binding ClearCommand}" />
-                <atom:Button Content="关闭" Click="BtnClose_Click" />
+                <Button Content="预览" Classes="Primary" Command="{Binding ViewImageCommand}" />
+                <Button Content="清空" Command="{Binding ClearCommand}" />
+                <Button Content="关闭" Click="BtnClose_Click" />
             </StackPanel>
         </ctrl:DialogFrame.Footer>
     </ctrl:DialogFrame>

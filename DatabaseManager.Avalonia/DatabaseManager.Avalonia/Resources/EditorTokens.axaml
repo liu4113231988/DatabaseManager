@@ -1,0 +1,46 @@
+<ResourceDictionary xmlns="https://github.com/avaloniaui"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                    xmlns:local="using:DatabaseManager.Avalonia">
+	<!--
+		AvaloniaEdit 12 的 Simple 主题内部仍引用少量 Avalonia Fluent 的资源键
+		（搜索栏、补全提示、选择色）。项目已移除 FluentTheme，这里用应用令牌补齐，
+		避免编辑器在布局阶段因 KeyNotFoundException 中断整窗测量。
+	-->
+	<x:Double x:Key="FontSizeNormal">12</x:Double>
+	<FontFamily x:Key="ContentControlThemeFontFamily">Inter, Segoe UI, Microsoft YaHei UI, sans-serif</FontFamily>
+	<Thickness x:Key="ThemeBorderThickness">1</Thickness>
+	<ResourceDictionary.ThemeDictionaries>
+		<ResourceDictionary x:Key="Default">
+			<SolidColorBrush x:Key="ThemeBackgroundBrush">#FFFFFF</SolidColorBrush>
+			<Color x:Key="ThemeBackgroundColor">#FFFFFF</Color>
+			<Color x:Key="ThemeForegroundColor">#1F1F1F</Color>
+			<SolidColorBrush x:Key="ThemeBorderMidBrush">#B0B0B0</SolidColorBrush>
+			<Color x:Key="ThemeBorderLowColor">#D4D4D4</Color>
+			<Color x:Key="HighlightColor">#0078D4</Color>
+		</ResourceDictionary>
+		<ResourceDictionary x:Key="Light">
+			<SolidColorBrush x:Key="ThemeBackgroundBrush">#FFFFFF</SolidColorBrush>
+			<Color x:Key="ThemeBackgroundColor">#FFFFFF</Color>
+			<Color x:Key="ThemeForegroundColor">#1F1F1F</Color>
+			<SolidColorBrush x:Key="ThemeBorderMidBrush">#B0B0B0</SolidColorBrush>
+			<Color x:Key="ThemeBorderLowColor">#D4D4D4</Color>
+			<Color x:Key="HighlightColor">#0078D4</Color>
+		</ResourceDictionary>
+		<ResourceDictionary x:Key="Dark">
+			<SolidColorBrush x:Key="ThemeBackgroundBrush">#252526</SolidColorBrush>
+			<Color x:Key="ThemeBackgroundColor">#252526</Color>
+			<Color x:Key="ThemeForegroundColor">#F1F1F1</Color>
+			<SolidColorBrush x:Key="ThemeBorderMidBrush">#5A5A5F</SolidColorBrush>
+			<Color x:Key="ThemeBorderLowColor">#3F3F46</Color>
+			<Color x:Key="HighlightColor">#0098FF</Color>
+		</ResourceDictionary>
+		<ResourceDictionary x:Key="{x:Static local:AppThemeVariants.HighContrast}">
+			<SolidColorBrush x:Key="ThemeBackgroundBrush">#000000</SolidColorBrush>
+			<Color x:Key="ThemeBackgroundColor">#000000</Color>
+			<Color x:Key="ThemeForegroundColor">#FFFFFF</Color>
+			<SolidColorBrush x:Key="ThemeBorderMidBrush">#FFFFFF</SolidColorBrush>
+			<Color x:Key="ThemeBorderLowColor">#FFFFFF</Color>
+			<Color x:Key="HighlightColor">#FFD966</Color>
+		</ResourceDictionary>
+	</ResourceDictionary.ThemeDictionaries>
+</ResourceDictionary>

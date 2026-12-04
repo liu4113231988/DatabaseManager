@@ -1,7 +1,6 @@
 <Window xmlns="https://github.com/avaloniaui" 
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         
-        xmlns:atom="https://atomui.net"
         xmlns:ctrl="using:DatabaseManager.Avalonia.Controls"
         xmlns:m="using:DatabaseManager.AppCore.Services"
         xmlns:mods="using:DatabaseManager.AppCore.Models"
@@ -20,21 +19,21 @@
                 <!-- 连接与参数 -->
                 <Grid Grid.Row="0" ColumnDefinitions="Auto,*,Auto,Auto,Auto" Margin="0,0,0,8">
                     <TextBlock Grid.Column="0" Text="连接:" VerticalAlignment="Center" Margin="0,0,6,0" />
-                    <atom:ComboBox Grid.Column="1" x:Name="CmbConnection" HorizontalAlignment="Stretch" Margin="0,0,10,0">
+                    <ComboBox Grid.Column="1" x:Name="CmbConnection" HorizontalAlignment="Stretch" Margin="0,0,10,0">
                         <ComboBox.ItemTemplate>
                             <DataTemplate x:DataType="mods:ConnectionItem">
                                 <TextBlock Text="{Binding Description}" />
                             </DataTemplate>
                         </ComboBox.ItemTemplate>
-                    </atom:ComboBox>
+                    </ComboBox>
                     <TextBlock Grid.Column="2" Text="运行次数:" VerticalAlignment="Center" Margin="0,0,6,0" />
-                    <atom:TextBox Grid.Column="3" x:Name="TxtRuns" Text="5" Width="50" VerticalContentAlignment="Center" FontSize="11" Margin="0,0,10,0" />
-                    <atom:CheckBox Grid.Column="4" x:Name="ChkAnalyze" Content="服务端计划" VerticalAlignment="Center"
+                    <TextBox Grid.Column="3" x:Name="TxtRuns" Text="5" Width="50" VerticalContentAlignment="Center" FontSize="11" Margin="0,0,10,0" />
+                    <CheckBox Grid.Column="4" x:Name="ChkAnalyze" Content="服务端计划" VerticalAlignment="Center"
                               ToolTip.Tip="MySQL/PostgreSQL：EXPLAIN ANALYZE；SQL Server：STATISTICS XML；Oracle：DBMS_XPLAN 实际统计" />
                 </Grid>
 
                 <!-- SQL -->
-                <atom:TextBox Grid.Row="1" x:Name="TxtSql" PlaceholderText="粘贴要剖析的 SELECT 语句（以分号结尾会被忽略）"
+                <TextBox Grid.Row="1" x:Name="TxtSql" PlaceholderText="粘贴要剖析的 SELECT 语句（以分号结尾会被忽略）"
                          MinHeight="90" AcceptsReturn="True" TextWrapping="Wrap" FontSize="12" Classes="multiline"
                          FontFamily="Consolas, Microsoft YaHei UI, monospace" Margin="0,0,0,8" />
 
@@ -56,7 +55,7 @@
                             <DataGridTextColumn Header="错误" Binding="{Binding Error}" Width="*" />
                         </DataGrid.Columns>
                     </DataGrid>
-                    <atom:TextBox Grid.Column="1" x:Name="TxtAnalyze" IsReadOnly="True" AcceptsReturn="True" TextWrapping="Wrap" Classes="multiline"
+                    <TextBox Grid.Column="1" x:Name="TxtAnalyze" IsReadOnly="True" AcceptsReturn="True" TextWrapping="Wrap" Classes="multiline"
                              FontSize="11" FontFamily="Consolas, Microsoft YaHei UI, monospace"
                              PlaceholderText="服务端执行计划/阶段输出（勾选后且数据库支持时显示）" />
                 </Grid>
@@ -68,8 +67,8 @@
 
         <ctrl:DialogFrame.Footer>
             <StackPanel Orientation="Horizontal" Spacing="8">
-                <atom:Button x:Name="BtnRun" Content="剖析" Click="BtnRun_Click" />
-                <atom:Button Content="关闭" Click="BtnClose_Click" />
+                <Button x:Name="BtnRun" Content="剖析" Click="BtnRun_Click" />
+                <Button Content="关闭" Click="BtnClose_Click" />
             </StackPanel>
         </ctrl:DialogFrame.Footer>
     </ctrl:DialogFrame>

@@ -1,6 +1,5 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        xmlns:atom="https://atomui.net"
         xmlns:ctrl="using:DatabaseManager.Avalonia.Controls"
         xmlns:m="using:DatabaseManager.AppCore.Models"
         xmlns:vm="using:DatabaseManager.AppCore.ViewModels"
@@ -20,7 +19,7 @@
                 <StackPanel DockPanel.Dock="Top" Spacing="10" Margin="0,0,0,10">
                     <Grid ColumnDefinitions="90,*">
                         <TextBlock Grid.Column="0" Text="数据库" VerticalAlignment="Center" />
-                        <atom:ComboBox x:Name="ComboConnection" Grid.Column="1" HorizontalAlignment="Stretch"
+                        <ComboBox x:Name="ComboConnection" Grid.Column="1" HorizontalAlignment="Stretch"
                                        ItemsSource="{Binding Connections}" SelectedItem="{Binding SelectedConnection, Mode=TwoWay}"
                                        IsEnabled="{Binding !IsBusy}">
                             <ComboBox.ItemTemplate>
@@ -28,18 +27,18 @@
                                     <TextBlock Text="{Binding Description}" />
                                 </DataTemplate>
                             </ComboBox.ItemTemplate>
-                        </atom:ComboBox>
+                        </ComboBox>
                     </Grid>
 
                     <Grid ColumnDefinitions="90,*,Auto">
                         <TextBlock Grid.Column="0" Text="输出文件" VerticalAlignment="Center" />
-                        <atom:TextBox Grid.Column="1" Text="{Binding FilePath}" PlaceholderText="生成的 Word 文档路径（.docx）"
+                        <TextBox Grid.Column="1" Text="{Binding FilePath}" PlaceholderText="生成的 Word 文档路径（.docx）"
                                       HorizontalAlignment="Stretch" />
-                        <atom:Button Grid.Column="2" Content="..." Margin="6,0,0,0" Click="BtnBrowseFile_Click" />
+                        <Button Grid.Column="2" Content="..." Margin="6,0,0,0" Click="BtnBrowseFile_Click" />
                     </Grid>
 
                     <StackPanel Orientation="Horizontal" Spacing="16">
-                        <atom:CheckBox Content="显示表注释" IsChecked="{Binding ShowTableComment}" />
+                        <CheckBox Content="显示表注释" IsChecked="{Binding ShowTableComment}" />
                     </StackPanel>
                 </StackPanel>
 
@@ -88,10 +87,10 @@
 
         <ctrl:DialogFrame.Footer>
             <StackPanel Orientation="Horizontal" Spacing="8">
-                <atom:Button Content="生成文档" ButtonType="Primary" Command="{Binding GenerateCommand}"
+                <Button Content="生成文档" Classes="Primary" Command="{Binding GenerateCommand}"
                              IsEnabled="{Binding !IsBusy}" />
-                <atom:Button Content="刷新连接" Command="{Binding RefreshConnectionsCommand}" IsEnabled="{Binding !IsBusy}" />
-                <atom:Button Content="关闭" Click="BtnClose_Click" />
+                <Button Content="刷新连接" Command="{Binding RefreshConnectionsCommand}" IsEnabled="{Binding !IsBusy}" />
+                <Button Content="关闭" Click="BtnClose_Click" />
             </StackPanel>
         </ctrl:DialogFrame.Footer>
     </ctrl:DialogFrame>

@@ -1,6 +1,5 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        xmlns:atom="https://atomui.net"
         xmlns:ctrl="using:DatabaseManager.Avalonia.Controls"
         xmlns:vm="using:DatabaseManager.AppCore.ViewModels"
         xmlns:svc="using:DatabaseManager.AppCore.Services"
@@ -30,11 +29,11 @@
                         <!-- 左：搜索 + 脚本列表 -->
                         <DockPanel Grid.Column="0">
                             <StackPanel DockPanel.Dock="Top" Spacing="6" Margin="0,0,0,6">
-                                <atom:TextBox Text="{Binding SearchText}" PlaceholderText="搜索名称或内容"
+                                <TextBox Text="{Binding SearchText}" PlaceholderText="搜索名称或内容"
                                          HorizontalAlignment="Stretch" VerticalContentAlignment="Center" />
                                 <StackPanel Orientation="Horizontal" Spacing="8">
-                                    <atom:Button Content="搜索" Command="{Binding RefreshCommand}" />
-                                    <atom:CheckBox Content="仅收藏" IsChecked="{Binding ShowFavoritesOnly}" VerticalAlignment="Center" />
+                                    <Button Content="搜索" Command="{Binding RefreshCommand}" />
+                                    <CheckBox Content="仅收藏" IsChecked="{Binding ShowFavoritesOnly}" VerticalAlignment="Center" />
                                 </StackPanel>
                             </StackPanel>
                             <ListBox ItemsSource="{Binding Scripts}" SelectedItem="{Binding SelectedScript}"
@@ -58,19 +57,19 @@
                         <!-- 右：编辑区 -->
                         <DockPanel Grid.Column="2" Margin="0,0,0,6">
                             <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Spacing="8" Margin="0,0,0,6">
-                                <atom:Button Content="＋ 新建" Click="BtnNew_Click" />
-                                <atom:Button Content="保存" ButtonType="Primary" Command="{Binding SaveCommand}" />
-                                <atom:Button Content="删除" Command="{Binding DeleteCommand}" />
-                                <atom:Button Content="收藏" Command="{Binding ToggleFavoriteCommand}"
+                                <Button Content="＋ 新建" Click="BtnNew_Click" />
+                                <Button Content="保存" Classes="Primary" Command="{Binding SaveCommand}" />
+                                <Button Content="删除" Command="{Binding DeleteCommand}" />
+                                <Button Content="收藏" Command="{Binding ToggleFavoriteCommand}"
                                              ToolTip.Tip="收藏/取消收藏当前脚本（收藏项置顶展示）" />
                             </StackPanel>
                             <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Spacing="8" Margin="0,0,0,6">
                                 <TextBlock Text="名称：" VerticalAlignment="Center" />
-                                <atom:TextBox Text="{Binding EditingName}" Width="220" VerticalContentAlignment="Center" />
+                                <TextBox Text="{Binding EditingName}" Width="220" VerticalContentAlignment="Center" />
                                 <TextBlock Text="分类：" VerticalAlignment="Center" />
-                                <atom:TextBox Text="{Binding EditingCategory}" Width="140" VerticalContentAlignment="Center" />
+                                <TextBox Text="{Binding EditingCategory}" Width="140" VerticalContentAlignment="Center" />
                             </StackPanel>
-                            <atom:TextBox Text="{Binding EditingSqlText}"
+                            <TextBox Text="{Binding EditingSqlText}"
                                      IsEnabled="{Binding IsBuiltInSelected, Converter={x:Static conv:BoolOppositeConverter.Instance}}"
                                      FontFamily="Consolas,Menlo,monospace" FontSize="12"
                                      AcceptsReturn="True" TextWrapping="NoWrap"
@@ -106,7 +105,7 @@
                         <DockPanel Grid.Column="2" Margin="0,0,0,6">
                             <TextBlock DockPanel.Dock="Top" Text="{Binding SelectedScript.Name}" FontWeight="SemiBold"
                                        Margin="2,0,0,6" />
-                            <atom:TextBox Text="{Binding EditingSqlText, Mode=OneWay}" IsReadOnly="True"
+                            <TextBox Text="{Binding EditingSqlText, Mode=OneWay}" IsReadOnly="True"
                                      FontFamily="Consolas,Menlo,monospace" FontSize="12"
                                      AcceptsReturn="True" TextWrapping="NoWrap"
                                      Classes="multiline"
@@ -120,9 +119,9 @@
 
         <ctrl:DialogFrame.Footer>
             <StackPanel Orientation="Horizontal" Spacing="8">
-                <atom:Button Content="插入到编辑器" ButtonType="Primary" Command="{Binding InsertToEditorCommand}"
+                <Button Content="插入到编辑器" Classes="Primary" Command="{Binding InsertToEditorCommand}"
                              ToolTip.Tip="把当前编辑区内容插入到查询编辑器光标处" />
-                <atom:Button Content="关闭" Click="BtnClose_Click" />
+                <Button Content="关闭" Click="BtnClose_Click" />
             </StackPanel>
         </ctrl:DialogFrame.Footer>
     </ctrl:DialogFrame>

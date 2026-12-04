@@ -1,6 +1,5 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        xmlns:atom="https://atomui.net"
         xmlns:ctrl="using:DatabaseManager.Avalonia.Controls"
         xmlns:vm="using:DatabaseManager.AppCore.ViewModels"
         x:Class="DatabaseManager.Avalonia.Views.ConnectWindow"
@@ -24,45 +23,45 @@
                         <TextBlock Text="数据库类型" FontWeight="SemiBold" Foreground="{DynamicResource AppTextBrush}" FontSize="12" />
                         <TextBlock x:Name="TxtConnectionHint" TextWrapping="Wrap" FontSize="11"
                                    Foreground="{DynamicResource AppTextSecondaryBrush}" />
-                        <atom:ComboBox x:Name="ComboDatabaseType"
+                        <ComboBox x:Name="ComboDatabaseType"
                                        HorizontalAlignment="Stretch"
                                        SelectionChanged="ComboDatabaseType_SelectionChanged" />
                     </StackPanel>
 
                     <StackPanel x:Name="PanelKingbaseMode" Spacing="6" IsVisible="False">
                         <TextBlock Text="KingbaseES 兼容模式" FontWeight="SemiBold" Foreground="{DynamicResource AppTextBrush}" FontSize="12" />
-                        <atom:ComboBox x:Name="ComboKingbaseMode" HorizontalAlignment="Stretch" />
+                        <ComboBox x:Name="ComboKingbaseMode" HorizontalAlignment="Stretch" />
                         <TextBlock Text="当前仅验证 PG 兼容模式；Auto 将按 PG 路径尝试连接。" FontSize="11" Foreground="{DynamicResource AppTextSecondaryBrush}" TextWrapping="Wrap" />
                     </StackPanel>
 
                     <StackPanel x:Name="PanelDuckDbMode" Spacing="6" IsVisible="False">
                         <TextBlock Text="DuckDB 连接方式" FontWeight="SemiBold" Foreground="{DynamicResource AppTextBrush}" FontSize="12" />
                         <StackPanel Orientation="Horizontal" Spacing="16">
-                            <atom:CheckBox x:Name="ChkDuckDbMemory" Content="内存模式（:memory:）" />
-                            <atom:CheckBox x:Name="ChkDuckDbReadOnly" Content="只读模式" />
+                            <CheckBox x:Name="ChkDuckDbMemory" Content="内存模式（:memory:）" />
+                            <CheckBox x:Name="ChkDuckDbReadOnly" Content="只读模式" />
                         </StackPanel>
                         <TextBlock Text="DuckDB 为嵌入式数据库，无需服务器/端口/账号：「数据库」处填写数据库文件路径（如 D:\data\demo.db）；勾选内存模式则忽略文件路径。" FontSize="11" Foreground="{DynamicResource AppTextSecondaryBrush}" TextWrapping="Wrap" />
                     </StackPanel>
 
                     <StackPanel Spacing="6">
                         <TextBlock Text="连接名称" FontWeight="SemiBold" Foreground="{DynamicResource AppTextBrush}" FontSize="12" />
-                        <atom:TextBox x:Name="TxtProfileName" PlaceholderText="连接名称（Profile Name）" />
+                        <TextBox x:Name="TxtProfileName" PlaceholderText="连接名称（Profile Name）" />
                     </StackPanel>
 
                     <Grid x:Name="PanelServerPort" ColumnDefinitions="*,*">
                         <StackPanel Spacing="6" Grid.Column="0" Margin="0,0,7,0">
                             <TextBlock Text="服务器" FontWeight="SemiBold" Foreground="{DynamicResource AppTextBrush}" FontSize="12" />
-                            <atom:TextBox x:Name="TxtServer" PlaceholderText="服务器地址" />
+                            <TextBox x:Name="TxtServer" PlaceholderText="服务器地址" />
                         </StackPanel>
                         <StackPanel Spacing="6" Grid.Column="1" Margin="7,0,0,0">
                             <TextBlock Text="端口" FontWeight="SemiBold" Foreground="{DynamicResource AppTextBrush}" FontSize="12" />
-                            <atom:TextBox x:Name="TxtPort" PlaceholderText="默认端口" />
+                            <TextBox x:Name="TxtPort" PlaceholderText="默认端口" />
                         </StackPanel>
                     </Grid>
 
                     <StackPanel x:Name="PanelAuthentication" Spacing="6">
                         <TextBlock Text="认证方式" FontWeight="SemiBold" Foreground="{DynamicResource AppTextBrush}" FontSize="12" />
-                        <atom:ComboBox x:Name="ComboAuthentication" HorizontalAlignment="Stretch" />
+                        <ComboBox x:Name="ComboAuthentication" HorizontalAlignment="Stretch" />
                         <TextBlock x:Name="TxtWindowsAuthenticationHint" IsVisible="False"
                                    Text="Windows 身份验证使用当前运行程序的 Windows 账号。"
                                    FontSize="11" Foreground="{DynamicResource AppTextSecondaryBrush}" />
@@ -71,18 +70,18 @@
                     <Grid x:Name="PanelUserPassword" ColumnDefinitions="*,*">
                         <StackPanel x:Name="PanelUserId" Spacing="6" Grid.Column="0" Margin="0,0,7,0">
                             <TextBlock Text="用户名" FontWeight="SemiBold" Foreground="{DynamicResource AppTextBrush}" FontSize="12" />
-                            <atom:TextBox x:Name="TxtUserId" PlaceholderText="用户名" />
+                            <TextBox x:Name="TxtUserId" PlaceholderText="用户名" />
                         </StackPanel>
                         <StackPanel x:Name="PanelPassword" Spacing="6" Grid.Column="1" Margin="7,0,0,0">
                             <TextBlock Text="密码" FontWeight="SemiBold" Foreground="{DynamicResource AppTextBrush}" FontSize="12" />
-                            <atom:TextBox x:Name="TxtPassword" PlaceholderText="密码" PasswordChar="*" />
+                            <TextBox x:Name="TxtPassword" PlaceholderText="密码" PasswordChar="*" />
                         </StackPanel>
                     </Grid>
 
                     <StackPanel Orientation="Horizontal" Spacing="16">
-                        <atom:CheckBox x:Name="ChkRememberPassword" Content="记住密码" IsChecked="True" />
-                        <atom:CheckBox x:Name="ChkIsDba" Content="DBA" />
-                        <atom:CheckBox x:Name="ChkUseSsl" Content="使用 SSL" />
+                        <CheckBox x:Name="ChkRememberPassword" Content="记住密码" IsChecked="True" />
+                        <CheckBox x:Name="ChkIsDba" Content="DBA" />
+                        <CheckBox x:Name="ChkUseSsl" Content="使用 SSL" />
                     </StackPanel>            <StackPanel x:Name="PanelSsh" Spacing="6">
                         <TextBlock Text="SSH 隧道" FontWeight="SemiBold" Foreground="{DynamicResource AppTextBrush}" FontSize="12" />
                         <Border Background="{DynamicResource AppSurfaceBrush}"
@@ -90,13 +89,13 @@
                                 CornerRadius="4">
                             <Expander Header="展开 SSH 隧道配置" HorizontalAlignment="Stretch" MinHeight="32">
                                 <StackPanel Spacing="6" Margin="12,8,12,12">
-                                    <atom:CheckBox x:Name="ChkSsh"  Content="启用 SSH 隧道" />
-                                    <atom:TextBox x:Name="TxtSshHost" PlaceholderText="SSH 主机" />
-                                    <atom:TextBox x:Name="TxtSshPort" Text="22" PlaceholderText="SSH 端口" />
-                                    <atom:TextBox x:Name="TxtSshUser" PlaceholderText="SSH 用户名" />
-                                    <atom:TextBox x:Name="TxtSshKey" PlaceholderText="私钥文件路径（留空使用密码认证）" />
-                                    <atom:TextBox x:Name="TxtSshSecret" PasswordChar="*" PlaceholderText="SSH 密码或私钥口令" />
-                                    <atom:TextBox x:Name="TxtSshFingerprint" PlaceholderText="经可信渠道核对的 SHA256: 主机指纹" />
+                                    <CheckBox x:Name="ChkSsh"  Content="启用 SSH 隧道" />
+                                    <TextBox x:Name="TxtSshHost" PlaceholderText="SSH 主机" />
+                                    <TextBox x:Name="TxtSshPort" Text="22" PlaceholderText="SSH 端口" />
+                                    <TextBox x:Name="TxtSshUser" PlaceholderText="SSH 用户名" />
+                                    <TextBox x:Name="TxtSshKey" PlaceholderText="私钥文件路径（留空使用密码认证）" />
+                                    <TextBox x:Name="TxtSshSecret" PasswordChar="*" PlaceholderText="SSH 密码或私钥口令" />
+                                    <TextBox x:Name="TxtSshFingerprint" PlaceholderText="经可信渠道核对的 SHA256: 主机指纹" />
                                     <TextBlock Text="数据库服务器填写 SSH 主机可访问的地址，并显式填写数据库端口。断线后下次操作重新建立隧道，失败 SQL 不自动重放。" TextWrapping="Wrap" FontSize="11" Foreground="{DynamicResource AppTextSecondaryBrush}" />
                                 </StackPanel>
                             </Expander>
@@ -106,12 +105,12 @@
                     <Grid ColumnDefinitions="*,200">
                         <StackPanel Spacing="6" Grid.Column="0" Margin="0,0,7,0">
                             <TextBlock Text="分组" FontWeight="SemiBold" Foreground="{DynamicResource AppTextBrush}" FontSize="12" />
-                            <atom:TextBox x:Name="TxtGroup" PlaceholderText="分组名（留空则不分组，如：生产环境）"
+                            <TextBox x:Name="TxtGroup" PlaceholderText="分组名（留空则不分组，如：生产环境）"
                                           ToolTip.Tip="分组为「生产环境」「生产」「prod」或「production」时，查询工具栏会标记该连接并确认可能的写入。" />
                         </StackPanel>
                         <StackPanel Spacing="6" Grid.Column="1" Margin="7,0,0,0">
                             <TextBlock Text="颜色标签" FontWeight="SemiBold" Foreground="{DynamicResource AppTextBrush}" FontSize="12" />
-                            <atom:ComboBox x:Name="ComboColorTag" HorizontalAlignment="Stretch">
+                            <ComboBox x:Name="ComboColorTag" HorizontalAlignment="Stretch">
                                 <ComboBox.ItemTemplate>
                                     <DataTemplate>
                                         <StackPanel Orientation="Horizontal" Spacing="6">
@@ -120,22 +119,22 @@
                                         </StackPanel>
                                     </DataTemplate>
                                 </ComboBox.ItemTemplate>
-                            </atom:ComboBox>
+                            </ComboBox>
                         </StackPanel>
                     </Grid>
 
                     <StackPanel Spacing="6">
                         <TextBlock x:Name="LblDatabase" Text="数据库" FontWeight="SemiBold" Foreground="{DynamicResource AppTextBrush}" FontSize="12" />
                         <Grid ColumnDefinitions="*,Auto,Auto">
-                            <atom:ComboBox x:Name="ComboDatabase" Grid.Column="0" Margin="0,0,8,0"
+                            <ComboBox x:Name="ComboDatabase" Grid.Column="0" Margin="0,0,8,0"
                                            HorizontalAlignment="Stretch" IsEditable="True" />
-                            <atom:TextBox x:Name="TxtDatabasePath" Grid.Column="0" Margin="0,0,8,0"
+                            <TextBox x:Name="TxtDatabasePath" Grid.Column="0" Margin="0,0,8,0"
                                           IsVisible="False" PlaceholderText="选择或填写数据库文件路径" />
-                            <atom:Button x:Name="BtnBrowseDatabase" Grid.Column="1" Content="选择文件" Margin="0,0,8,0"
+                            <Button x:Name="BtnBrowseDatabase" Grid.Column="1" Content="选择文件" Margin="0,0,8,0"
                                          IsVisible="False" Click="BtnBrowseDatabase_Click" />
-                            <atom:Button x:Name="BtnLoadDatabases" Grid.Column="1" Content="加载数据库" Margin="0,0,8,0"
+                            <Button x:Name="BtnLoadDatabases" Grid.Column="1" Content="加载数据库" Margin="0,0,8,0"
                                          Click="BtnLoadDatabases_Click" />
-                            <atom:Button x:Name="BtnTestConnection" Grid.Column="2" Content="测试连接"
+                            <Button x:Name="BtnTestConnection" Grid.Column="2" Content="测试连接"
                                          Click="BtnTestConnection_Click" />
                         </Grid>
                     </StackPanel>
@@ -151,8 +150,8 @@
         </ctrl:DialogFrame.FooterLeading>
         <ctrl:DialogFrame.Footer>
             <StackPanel Orientation="Horizontal" Spacing="8">
-                <atom:Button Content="取消" IsCancel="True" Click="BtnCancel_Click" />
-                <atom:Button Content="确定" ButtonType="Primary" IsDefault="True" Click="BtnConfirm_Click" />
+                <Button Content="取消" IsCancel="True" Click="BtnCancel_Click" />
+                <Button Content="确定" Classes="Primary" IsDefault="True" Click="BtnConfirm_Click" />
             </StackPanel>
         </ctrl:DialogFrame.Footer>
     </ctrl:DialogFrame>
