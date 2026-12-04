@@ -595,7 +595,7 @@
                                         <Button Classes="compact" Click="QueryReplace_Click" Content="查找替换" />
                                         <Button Classes="compact" Click="QueryRemoveRow_Click" Content="－ 删除"
                                                 ToolTip.Tip="删除选中的行（保存时生效）" />
-                                        <Button Classes="compact Primary" Command="{Binding SaveEditsCommand}" Content="💾 保存"
+                                        <Button Classes="compact primary" Command="{Binding SaveEditsCommand}" Content="💾 保存"
                                                 IsEnabled="{Binding HasPendingChanges}"
                                                 ToolTip.Tip="将结果网格修改独立提交到当前标签的数据库" />
                                         <Button Classes="compact" Click="QueryRevert_Click" Content="↺ 还原"
