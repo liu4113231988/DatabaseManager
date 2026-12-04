@@ -66,6 +66,11 @@
                 <!-- 结果树：对象 → 匹配行预览 -->
                 <Border Grid.Row="4" BorderBrush="{DynamicResource AppBorderBrush}" BorderThickness="1" CornerRadius="4">
                     <TreeView x:Name="ResultsTree" DoubleTapped="ResultsTree_DoubleTapped">
+                        <TreeView.ItemsPanel>
+                            <ItemsPanelTemplate>
+                                <VirtualizingStackPanel />
+                            </ItemsPanelTemplate>
+                        </TreeView.ItemsPanel>
                         <TreeView.DataTemplates>
                             <TreeDataTemplate x:DataType="models:FullDataSearchTableResult"
                                               ItemsSource="{Binding Rows}">

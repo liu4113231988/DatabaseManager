@@ -56,6 +56,11 @@
                                   SelectedItem="{Binding SelectedDifference}"
                                   ScrollViewer.HorizontalScrollBarVisibility="Auto"
                                   ScrollViewer.VerticalScrollBarVisibility="Auto">
+                            <TreeView.ItemsPanel>
+                                <ItemsPanelTemplate>
+                                    <VirtualizingStackPanel />
+                                </ItemsPanelTemplate>
+                            </TreeView.ItemsPanel>
                             <TreeView.ItemTemplate>
                                 <TreeDataTemplate x:DataType="models:SchemaCompareItem"
                                                   ItemsSource="{Binding Children}">

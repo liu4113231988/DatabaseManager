@@ -10,7 +10,7 @@ namespace DatabaseManager.AppCore.Common;
 
 /// <summary>
 /// 统一的对话框辅助工具（确认 / 输入 / 提示）。
-/// 供 ObjectTreeContextMenuBuilder 等非 Window 类使用；Window 内的轻量提示可继续使用 MsBox.Avalonia。
+/// 供 ObjectTreeContextMenuBuilder 等非 Window 类使用；Window 内的轻量提示使用 Ursa MessageBox。
 /// </summary>
 public static class DialogHelper
 {

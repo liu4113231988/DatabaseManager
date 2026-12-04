@@ -35,6 +35,11 @@
                     <TextBlock DockPanel.Dock="Top" Text="树形视图" FontWeight="Bold" Margin="2,0,0,4" />
                     <Border BorderBrush="{DynamicResource AppDividerBrush}" BorderThickness="1">
                         <TreeView ItemsSource="{Binding TreeNodes}">
+                            <TreeView.ItemsPanel>
+                                <ItemsPanelTemplate>
+                                    <VirtualizingStackPanel />
+                                </ItemsPanelTemplate>
+                            </TreeView.ItemsPanel>
                             <TreeView.ItemTemplate>
                                 <TreeDataTemplate DataType="vm:JsonTreeNode" ItemsSource="{Binding Children}">
                                     <TextBlock Text="{Binding DisplayText}"

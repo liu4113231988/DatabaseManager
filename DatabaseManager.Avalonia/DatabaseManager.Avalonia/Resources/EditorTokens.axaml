@@ -1,6 +1,6 @@
 <ResourceDictionary xmlns="https://github.com/avaloniaui"
                     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-                    xmlns:local="using:DatabaseManager.Avalonia">
+                    xmlns:semi="https://irihi.tech/semi">
 	<!--
 		AvaloniaEdit 12 的 Simple 主题内部仍引用少量 Avalonia Fluent 的资源键
 		（搜索栏、补全提示、选择色）。项目已移除 FluentTheme，这里用应用令牌补齐，
@@ -34,7 +34,15 @@
 			<Color x:Key="ThemeBorderLowColor">#3F3F46</Color>
 			<Color x:Key="HighlightColor">#0098FF</Color>
 		</ResourceDictionary>
-		<ResourceDictionary x:Key="{x:Static local:AppThemeVariants.HighContrast}">
+		<ResourceDictionary x:Key="{x:Static semi:SemiTheme.NightSky}">
+			<SolidColorBrush x:Key="ThemeBackgroundBrush">#000000</SolidColorBrush>
+			<Color x:Key="ThemeBackgroundColor">#000000</Color>
+			<Color x:Key="ThemeForegroundColor">#FFFFFF</Color>
+			<SolidColorBrush x:Key="ThemeBorderMidBrush">#FFFFFF</SolidColorBrush>
+			<Color x:Key="ThemeBorderLowColor">#FFFFFF</Color>
+			<Color x:Key="HighlightColor">#FFD966</Color>
+		</ResourceDictionary>
+		<ResourceDictionary x:Key="{x:Static semi:SemiTheme.Desert}">
 			<SolidColorBrush x:Key="ThemeBackgroundBrush">#000000</SolidColorBrush>
 			<Color x:Key="ThemeBackgroundColor">#000000</Color>
 			<Color x:Key="ThemeForegroundColor">#FFFFFF</Color>

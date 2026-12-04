@@ -9,6 +9,7 @@ using Avalonia.Input.Platform;
 using Avalonia.Interactivity;
 using Avalonia.Layout;
 using Avalonia.Media;
+using Avalonia.Platform;
 using Avalonia.Styling;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
@@ -20,6 +21,7 @@ using DatabaseManager.AppCore.ViewModels;
 using DatabaseManager.Avalonia.Controls;
 using DatabaseManager.Avalonia.Views.Workbench;
 using Microsoft.Extensions.DependencyInjection;
+using Semi.Avalonia;
 using Ursa.Controls;
 
 namespace DatabaseManager.Avalonia.Views;
@@ -161,6 +163,13 @@ public partial class MainWindow : Window
             ApplyFontScale(appSettings.Settings.FontScale);
         }
 
+        // 跟随系统模式下，系统切换高对比/深浅时实时重解析主题。
+        _platformSettings = Application.Current?.PlatformSettings;
+        if (_platformSettings is not null)
+        {
+            _platformSettings.ColorValuesChanged += PlatformSettings_ColorValuesChanged;
+        }
+
         // 最大化会扩展原生客户区。将其放到首帧布局/绘制之后，避免启动时短暂露出尚未重绘的黑色区域。
         System.Diagnostics.Trace.WriteLine("startup|appearance-end");
         if (_restoreMaximizedAfterFirstRender)
@@ -195,6 +204,43 @@ public partial class MainWindow : Window
 
     private IAppSettingsService? _appSettings;
 
+    /// <summary>
+    /// 解析主题变体：设置页的高对比固定 NightSky；跟随系统时若系统开启高对比，
+    /// 按系统深浅映射 Semi 的 NightSky（深）/ Desert（浅）。
+    /// </summary>
+    private static ThemeVariant ResolveThemeVariant(string mode)
+    {
+        switch (mode)
+        {
+            case ThemeModes.Light:
+                return ThemeVariant.Light;
+            case ThemeModes.Dark:
+                return ThemeVariant.Dark;
+            case ThemeModes.HighContrast:
+                return SemiTheme.NightSky;
+        }
+
+        if (Application.Current?.PlatformSettings?.GetColorValues() is { } colors
+            && colors.ContrastPreference == ColorContrastPreference.High)
+        {
+            return colors.ThemeVariant == PlatformThemeVariant.Dark ? SemiTheme.NightSky : SemiTheme.Desert;
+        }
+
+        return ThemeVariant.Default;
+    }
+
+    private IPlatformSettings? _platformSettings;
+
+    private void PlatformSettings_ColorValuesChanged(object? sender, PlatformColorValues e)
+    {
+        if (_appSettings is not { } settings || settings.Settings.ThemeMode != ThemeModes.System)
+        {
+            return;
+        }
+
+        Dispatcher.UIThread.Post(() => ApplyThemeMode(ThemeModes.System));
+    }
+
     /// <summary>应用主题外观（跟随系统/亮色/深色/高对比）并持久化。</summary>
     private void ApplyThemeMode(string mode)
     {
@@ -203,13 +249,7 @@ public partial class MainWindow : Window
             return;
         }
 
-        app.RequestedThemeVariant = mode switch
-        {
-            ThemeModes.Light => ThemeVariant.Light,
-            ThemeModes.Dark => ThemeVariant.Dark,
-            ThemeModes.HighContrast => AppThemeVariants.HighContrast,
-            _ => ThemeVariant.Default,
-        };
+        app.RequestedThemeVariant = ResolveThemeVariant(mode);
 
         if (_appSettings is { } settings && !string.Equals(settings.Settings.ThemeMode, mode, StringComparison.Ordinal))
         {
@@ -507,6 +547,11 @@ public partial class MainWindow : Window
             {
                 _taskCenter.TaskFinished -= TaskCenter_TaskFinished;
                 _taskCenter.RunsChanged -= TaskCenter_RunsChanged;
+            }
+
+            if (_platformSettings is not null)
+            {
+                _platformSettings.ColorValuesChanged -= PlatformSettings_ColorValuesChanged;
             }
         }
         finally
