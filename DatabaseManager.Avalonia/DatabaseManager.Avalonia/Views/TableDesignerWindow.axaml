@@ -1,6 +1,7 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:atom="https://atomui.net"
+        xmlns:ctrl="using:DatabaseManager.Avalonia.Controls"
         xmlns:vm="using:DatabaseManager.AppCore.ViewModels"
         xmlns:models="using:DatabaseManager.AppCore.Models"
         x:Class="DatabaseManager.Avalonia.Views.TableDesignerWindow"
@@ -10,43 +11,32 @@
         Icon="/Assets/database-manager.ico"
         WindowStartupLocation="CenterOwner">
 
-    <!-- VS/SSMS 风格：标题区（含模式胶囊）+ 表信息卡 + 工具栏 + Tabs + 蓝条状态条 -->
-    <DockPanel Background="{DynamicResource AppWindowBgBrush}">
-
-        <!-- 顶部标题区 -->
-        <Border DockPanel.Dock="Top" Background="{DynamicResource AppSurfaceBrush}"
-                BorderBrush="{DynamicResource AppBorderBrush}" BorderThickness="0,0,0,1" Padding="20,12,20,10">
-            <Grid ColumnDefinitions="*,Auto,Auto">
-                <StackPanel Grid.Column="0" Spacing="2">
-                    <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                        <TextBlock Text="表设计器" FontSize="16" FontWeight="SemiBold"
-                                   Foreground="{DynamicResource AppTextBrush}" />
-                        <Border CornerRadius="3" Padding="7,1" VerticalAlignment="Center"
-                                Background="{DynamicResource AppNodeBadgeBrush}">
-                            <StackPanel Orientation="Horizontal">
-                                <TextBlock Text="新建表" FontSize="11" FontWeight="SemiBold"
-                                           Foreground="{DynamicResource AppWarningBrush}"
-                                           IsVisible="{Binding IsNew}" />
-                                <TextBlock Text="编辑表" FontSize="11"
-                                           Foreground="{DynamicResource AppTextSecondaryBrush}"
-                                           IsVisible="{Binding !IsNew}" />
-                            </StackPanel>
-                        </Border>
-                        <Border CornerRadius="3" Padding="7,1" VerticalAlignment="Center"
-                                Background="{DynamicResource AppHighlightBrush}"
-                                IsVisible="{Binding HasChanges}">
-                            <TextBlock Text="● 未保存" FontSize="11" FontWeight="SemiBold"
-                                       Foreground="{DynamicResource AppWarningBrush}" />
-                        </Border>
+    <ctrl:DialogFrame Title="表设计器" Subtitle="可视化编辑表结构、列、主键与约束">
+        <!-- 标题区附加：新建/编辑模式与未保存徽标 -->
+        <ctrl:DialogFrame.HeaderContent>
+            <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                <Border CornerRadius="3" Padding="7,1" VerticalAlignment="Center"
+                        Background="{DynamicResource AppNodeBadgeBrush}">
+                    <StackPanel Orientation="Horizontal">
+                        <TextBlock Text="新建表" FontSize="11" FontWeight="SemiBold"
+                                   Foreground="{DynamicResource AppWarningBrush}"
+                                   IsVisible="{Binding IsNew}" />
+                        <TextBlock Text="编辑表" FontSize="11"
+                                   Foreground="{DynamicResource AppTextSecondaryBrush}"
+                                   IsVisible="{Binding !IsNew}" />
                     </StackPanel>
-                    <TextBlock Text="可视化编辑表结构、列、主键与约束" FontSize="11"
-                               Foreground="{DynamicResource AppTextSecondaryBrush}" />
-                </StackPanel>
-            </Grid>
-        </Border>
+                </Border>
+                <Border CornerRadius="3" Padding="7,1" VerticalAlignment="Center"
+                        Background="{DynamicResource AppHighlightBrush}"
+                        IsVisible="{Binding HasChanges}">
+                    <TextBlock Text="● 未保存" FontSize="11" FontWeight="SemiBold"
+                               Foreground="{DynamicResource AppWarningBrush}" />
+                </Border>
+            </StackPanel>
+        </ctrl:DialogFrame.HeaderContent>
 
-        <!-- 底部状态条 -->
-        <Border DockPanel.Dock="Bottom" Background="{DynamicResource AppStatusBarBrush}" Padding="14,4">
+        <!-- 状态条：库/表与未保存提示 -->
+        <ctrl:DialogFrame.StatusContent>
             <StackPanel Orientation="Horizontal" Spacing="6">
                 <TextBlock Text="表设计器" Foreground="{DynamicResource AppStatusBarTextBrush}"
                            FontSize="11" VerticalAlignment="Center" />
@@ -62,10 +52,11 @@
                            FontSize="11" FontWeight="SemiBold" VerticalAlignment="Center" Margin="8,0,0,0"
                            IsVisible="{Binding HasChanges}" />
             </StackPanel>
-        </Border>
+        </ctrl:DialogFrame.StatusContent>
 
         <!-- 内容区 -->
-        <DockPanel Margin="16,12,16,12">
+        <ctrl:DialogFrame.Body>
+        <DockPanel>
 
             <!-- 表信息卡 -->
             <Border DockPanel.Dock="Top" Background="{DynamicResource AppSurfaceBrush}"
@@ -384,6 +375,7 @@
                 </TabItem>
             </TabControl>
         </DockPanel>
-    </DockPanel>
+        </ctrl:DialogFrame.Body>
+    </ctrl:DialogFrame>
 
 </Window>
