@@ -9,8 +9,9 @@ internal static class TableDesignerChecks
         VerifyColumnParser();
         VerifyInlineEditingModels();
         await VerifyViewModelNotificationsAsync();
+        await VerifyDataTypeOptionsAsync();
         await VerifyPartitionCapabilityAsync();
-        Console.WriteLine("Table designer checks passed: column parsing, inline editing, change tracking and partition capability.");
+        Console.WriteLine("Table designer checks passed: column parsing, inline editing, data type options, change tracking and partition capability.");
     }
 
     private static void VerifyColumnParser()
@@ -63,6 +64,15 @@ internal static class TableDesignerChecks
             "Loading a table must succeed and reset the dirty flag.");
         Check(vm.PartitionSummary.Contains("分区", StringComparison.Ordinal),
             "Partition summary must be populated during load.");
+        Check(vm.DataTypeOptions.Contains("numeric") && vm.DataTypeOptions.Contains("character varying")
+              && !vm.DataTypeOptions.Any(name => name.Contains('[')),
+            "Data type candidates must reuse the connection dialect specifications and exclude array types.");
+
+        var loadedColumn = vm.Columns[0];
+        Check(loadedColumn.MaxLength == 12 && loadedColumn.Precision == 18 && loadedColumn.Scale == 5,
+            "Loading a table must not rewrite existing length/precision/scale values.");
+        Check(!loadedColumn.SupportsLength && loadedColumn.SupportsPrecision && loadedColumn.SupportsScale,
+            "Loaded columns must derive parameter availability from the data type specification.");
 
         var index = new TableDesignIndex { Name = "IX_orders" };
         vm.Indexes.Add(index);
@@ -82,6 +92,38 @@ internal static class TableDesignerChecks
         Check(vm.HasChanges, "Inline primary key editing must mark the designer dirty.");
     }
 
+    private static async Task VerifyDataTypeOptionsAsync()
+    {
+        var stub = new DesignServiceStub();
+        var vm = new TableDesignerViewModel(stub);
+        await vm.LoadAsync("conn", "db", "orders", "public", isNew: false);
+
+        vm.AddColumnCommand.Execute(null);
+        var column = vm.Columns[^1];
+        Check(column.DataType == "character varying",
+            "New columns must prefer a text type available in the current dialect.");
+        Check(column.SupportsLength && column.MaxLength == 100 && !column.SupportsPrecision && !column.SupportsScale,
+            "Text types must enable length and fill a reasonable default.");
+
+        column.DataType = "numeric";
+        Check(!column.SupportsLength && column.SupportsPrecision && column.SupportsScale
+              && column.MaxLength is null && column.Precision == 38 && column.Scale == 4,
+            "Switching to numeric must clear length and apply configured precision/scale defaults.");
+
+        column.DataType = "integer";
+        Check(!column.SupportsLength && !column.SupportsPrecision && !column.SupportsScale
+              && column.MaxLength is null && column.Precision is null && column.Scale is null,
+            "Switching to a type without arguments must clear unsupported values.");
+
+        column.MaxLength = 42;
+        column.Precision = 7;
+        column.Scale = 2;
+        column.DataType = "custom_biz_type";
+        Check(column.SupportsLength && column.SupportsPrecision && column.SupportsScale
+              && column.MaxLength == 42 && column.Precision == 7 && column.Scale == 2,
+            "Custom types must remain editable and preserve manually entered values.");
+    }
+
     private static async Task VerifyPartitionCapabilityAsync()
     {
         var connectionService = new QueryExecutionChecks.Connections(new ConnectionItem
@@ -89,6 +131,9 @@ internal static class TableDesignerChecks
             Name = "sqlite", DatabaseType = "Sqlite", Database = ":memory:",
         });
         var service = new DefaultTableDesignService(connectionService);
+        var newTable = await service.LoadTableAsync("sqlite", "main", "orders", null, isNew: true);
+        Check(newTable.IsSuccess && newTable.DatabaseType == "Sqlite",
+            "Loading a table must report the connection database type for data type candidates.");
         var result = await service.LoadPartitionAsync("sqlite", "main", "orders", null);
         Check(result.IsSuccess && result.DatabaseType == "Sqlite"
               && result.Summary.Contains("暂不提供分区元数据读取", StringComparison.Ordinal),
@@ -114,10 +159,14 @@ internal static class TableDesignerChecks
             => Task.FromResult(new TableDesignLoadResult
             {
                 IsSuccess = true,
+                DatabaseType = "Postgres",
                 Design = new TableDesignInfo
                 {
                     DatabaseName = databaseName, Schema = schema, Name = tableName, IsNew = isNew,
-                    Columns = new List<TableDesignColumn> { new() { Name = "id", DataType = "int" } },
+                    Columns = new List<TableDesignColumn>
+                    {
+                        new() { Name = "amount", DataType = "numeric", MaxLength = 12, Precision = 18, Scale = 5 },
+                    },
                 },
             });
 
