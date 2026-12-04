@@ -19,8 +19,14 @@
         <!-- 底部先声明状态条再声明页脚，使页脚位于状态条上方 -->
         <Border DockPanel.Dock="Bottom" Background="{DynamicResource AppStatusBarBrush}" Padding="14,4"
                 IsVisible="{Binding #Root.ShowStatusBar}">
-            <TextBlock Text="{Binding #Root.StatusMessage}" Foreground="{DynamicResource AppStatusBarTextBrush}"
-                       FontSize="11" VerticalAlignment="Center" TextWrapping="Wrap" />
+            <Grid>
+                <!-- StatusContent 非空时使用自定义状态内容，否则显示 StatusMessage 文本 -->
+                <TextBlock Text="{Binding #Root.StatusMessage}" Foreground="{DynamicResource AppStatusBarTextBrush}"
+                           FontSize="11" VerticalAlignment="Center" TextWrapping="Wrap"
+                           IsVisible="{Binding #Root.StatusContent, Converter={x:Static ObjectConverters.IsNull}}" />
+                <ContentPresenter Content="{Binding #Root.StatusContent}"
+                                  IsVisible="{Binding #Root.StatusContent, Converter={x:Static ObjectConverters.IsNotNull}}" />
+            </Grid>
         </Border>
         <Border DockPanel.Dock="Bottom" Background="{DynamicResource AppSubtleBrush}"
                 BorderBrush="{DynamicResource AppBorderBrush}" BorderThickness="0,1,0,0" Padding="20,12"

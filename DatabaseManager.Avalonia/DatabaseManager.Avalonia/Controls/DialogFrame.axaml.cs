@@ -23,6 +23,9 @@ public partial class DialogFrame : UserControl
     public static readonly StyledProperty<object?> FooterProperty =
         AvaloniaProperty.Register<DialogFrame, object?>(nameof(Footer));
 
+    public static readonly StyledProperty<object?> StatusContentProperty =
+        AvaloniaProperty.Register<DialogFrame, object?>(nameof(StatusContent));
+
     public static readonly StyledProperty<bool> ShowStatusBarProperty =
         AvaloniaProperty.Register<DialogFrame, bool>(nameof(ShowStatusBar), true);
 
@@ -54,6 +57,12 @@ public partial class DialogFrame : UserControl
     {
         get => GetValue(FooterProperty);
         set => SetValue(FooterProperty, value);
+    }
+
+    public object? StatusContent
+    {
+        get => GetValue(StatusContentProperty);
+        set => SetValue(StatusContentProperty, value);
     }
 
     public bool ShowStatusBar

@@ -11,20 +11,10 @@
         Icon="/Assets/database-manager.ico"
         WindowStartupLocation="CenterOwner">
 
-    <DockPanel Margin="0" Background="{DynamicResource AppWindowBgBrush}">
-
-        <!-- 顶部标题区 -->
-        <Border DockPanel.Dock="Top" Background="{DynamicResource AppSurfaceBrush}"
-                BorderBrush="{DynamicResource AppBorderBrush}" BorderThickness="0,0,0,1" Padding="20,14,20,12">
-            <StackPanel Spacing="2">
-                <TextBlock Text="连接管理" FontSize="16" FontWeight="SemiBold" Foreground="{DynamicResource AppTextBrush}" />
-                <TextBlock Text="管理已保存的数据库连接；可测试、编辑、删除或按数据库类型筛选" FontSize="11"
-                           Foreground="{DynamicResource AppTextSecondaryBrush}" />
-            </StackPanel>
-        </Border>
-
-        <!-- 状态条：SSMS 风格底部蓝条 -->
-        <Border DockPanel.Dock="Bottom" Background="{DynamicResource AppStatusBarBrush}" Padding="14,4">
+    <ctrl:DialogFrame Title="连接管理"
+                      Subtitle="管理已保存的数据库连接；可测试、编辑、删除或按数据库类型筛选">
+        <!-- 状态条保留连接数统计 -->
+        <ctrl:DialogFrame.StatusContent>
             <StackPanel Orientation="Horizontal" Spacing="6">
                 <TextBlock Text="{Binding Connections.Count, Mode=OneWay}" Foreground="{DynamicResource AppStatusBarTextBrush}"
                            FontSize="11" FontWeight="SemiBold" VerticalAlignment="Center" />
@@ -35,75 +25,70 @@
                 <TextBlock Text="{Binding StatusMessage}" Foreground="{DynamicResource AppStatusBarTextBrush}"
                            FontSize="11" VerticalAlignment="Center" />
             </StackPanel>
-        </Border>
+        </ctrl:DialogFrame.StatusContent>
 
-        <!-- 工具栏 -->
-        <Border DockPanel.Dock="Top" Background="{DynamicResource AppSubtleBrush}"
-                BorderBrush="{DynamicResource AppBorderBrush}" BorderThickness="0,0,0,1" Padding="16,8">
-            <Grid ColumnDefinitions="Auto,*,Auto,Auto,Auto,Auto">
-                <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+        <ctrl:DialogFrame.Body>
+            <DockPanel>
+                <!-- 顶部：数据库类型筛选 -->
+                <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Spacing="8" Margin="0,0,0,10">
                     <TextBlock Text="数据库类型" FontSize="11" VerticalAlignment="Center"
                                Foreground="{DynamicResource AppTextSecondaryBrush}" />
                     <atom:ComboBox x:Name="ComboDatabaseType" Width="160" MinWidth="160"
                                    SelectionChanged="ComboDatabaseType_SelectionChanged" />
                 </StackPanel>
 
-                <atom:Button Grid.Column="2" Content="刷新" Margin="6,0,0,0"
-                             Click="BtnRefresh_Click" />
-                <atom:Button Grid.Column="3" Content="新增" ButtonType="Primary" Margin="6,0,0,0"
-                             Click="BtnAdd_Click" IsEnabled="{Binding !IsBusy}" />
-                <atom:Button Grid.Column="4" Content="编辑" Margin="6,0,0,0"
-                             Click="BtnEdit_Click" IsEnabled="{Binding CanModifySelection}" />
-                <atom:Button Grid.Column="5" Content="删除" Margin="6,0,0,0"
-                             Click="BtnDelete_Click" IsEnabled="{Binding CanModifySelection}">
+                <!-- 连接列表 -->
+                <Grid>
+                    <Border Classes="surface" Padding="4">
+                        <ListBox x:Name="ConnectionList" ItemsSource="{Binding Connections}"
+                                 SelectedItem="{Binding SelectedConnection}"
+                                 ScrollViewer.HorizontalScrollBarVisibility="Auto"
+                                 Background="Transparent">
+                            <ListBox.ItemTemplate>
+                                <DataTemplate x:DataType="models:ConnectionItem">
+                                    <Border Padding="12,10" Margin="2" CornerRadius="6">
+                                        <Grid ColumnDefinitions="Auto,*,Auto">
+                                            <Border Grid.Column="0" Width="8" Height="32" CornerRadius="4"
+                                                    Background="{Binding ColorTag, Converter={StaticResource StringToBrushConverter}}"
+                                                    VerticalAlignment="Center" />
+                                            <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center" Margin="10,0,0,0">
+                                                <TextBlock Text="{Binding Name}" FontWeight="SemiBold" FontSize="13"
+                                                           Foreground="{DynamicResource AppTextBrush}" />
+                                                <TextBlock Text="{Binding Description}" FontSize="11" Opacity="0.7" />
+                                            </StackPanel>
+                                            <TextBlock Grid.Column="2" Text="{Binding Server}" FontSize="11" Opacity="0.55"
+                                                       VerticalAlignment="Center" />
+                                        </Grid>
+                                    </Border>
+                                </DataTemplate>
+                            </ListBox.ItemTemplate>
+                        </ListBox>
+                    </Border>
+
+                    <!-- 空态：连接数为 0 时显示 -->
+                    <ctrl:EmptyState IsVisible="{Binding ShowEmptyState}"
+                                     Title="还没有保存的连接"
+                                     Description="点击「新增」创建第一条连接" />
+                    <ctrl:BusyOverlay IsActive="{Binding IsBusy}" Message="正在读取连接..." />
+                </Grid>
+            </DockPanel>
+        </ctrl:DialogFrame.Body>
+
+        <ctrl:DialogFrame.Footer>
+            <StackPanel Orientation="Horizontal" Spacing="8">
+                <atom:Button Content="刷新" Click="BtnRefresh_Click" />
+                <atom:Button Content="新增" ButtonType="Primary" Click="BtnAdd_Click" IsEnabled="{Binding !IsBusy}" />
+                <atom:Button Content="编辑" Click="BtnEdit_Click" IsEnabled="{Binding CanModifySelection}" />
+                <atom:Button Content="删除" Click="BtnDelete_Click" IsEnabled="{Binding CanModifySelection}">
                     <Button.Styles>
                         <Style Selector="atom|Button">
                             <Setter Property="Foreground" Value="#C44545" />
                         </Style>
                     </Button.Styles>
                 </atom:Button>
-            </Grid>
-        </Border>
+                <atom:Button Content="关闭" Click="BtnClose_Click" />
+            </StackPanel>
+        </ctrl:DialogFrame.Footer>
+    </ctrl:DialogFrame>
 
-        <!-- 底部右侧按钮（先 Dock 到底部） -->
-        <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8" Margin="0,12,16,12">
-            <atom:Button Content="关闭" Click="BtnClose_Click" />
-        </StackPanel>
-
-        <!-- 连接列表（Fill：填满工具栏与底部之间的剩余空间） -->
-        <Grid Margin="16,12,16,0">
-            <Border Classes="surface" Padding="4">
-                <ListBox x:Name="ConnectionList" ItemsSource="{Binding Connections}"
-                         SelectedItem="{Binding SelectedConnection}"
-                         ScrollViewer.HorizontalScrollBarVisibility="Auto"
-                         Background="Transparent">
-                    <ListBox.ItemTemplate>
-                        <DataTemplate x:DataType="models:ConnectionItem">
-                            <Border Padding="12,10" Margin="2" CornerRadius="6">
-                                <Grid ColumnDefinitions="Auto,*,Auto">
-                                    <Border Grid.Column="0" Width="8" Height="32" CornerRadius="4"
-                                            Background="{Binding ColorTag, Converter={StaticResource StringToBrushConverter}}"
-                                            VerticalAlignment="Center" />
-                                    <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center" Margin="10,0,0,0">
-                                        <TextBlock Text="{Binding Name}" FontWeight="SemiBold" FontSize="13"
-                                                   Foreground="{DynamicResource AppTextBrush}" />
-                                        <TextBlock Text="{Binding Description}" FontSize="11" Opacity="0.7" />
-                                    </StackPanel>
-                                    <TextBlock Grid.Column="2" Text="{Binding Server}" FontSize="11" Opacity="0.55"
-                                               VerticalAlignment="Center" />
-                                </Grid>
-                            </Border>
-                        </DataTemplate>
-                    </ListBox.ItemTemplate>
-                </ListBox>
-            </Border>
-
-            <!-- 空态：连接数为 0 时显示 -->
-            <ctrl:EmptyState IsVisible="{Binding ShowEmptyState}"
-                             Title="还没有保存的连接"
-                             Description="点击「新增」创建第一条连接" />
-            <ctrl:BusyOverlay IsActive="{Binding IsBusy}" Message="正在读取连接..." />
-        </Grid>
-
-    </DockPanel>
 </Window>
