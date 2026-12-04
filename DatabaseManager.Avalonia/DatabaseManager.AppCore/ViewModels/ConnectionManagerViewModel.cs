@@ -35,6 +35,13 @@ public partial class ConnectionManagerViewModel : ViewModelBase
     [ObservableProperty]
     private bool _isBusy;
 
+    /// <summary>编辑/删除仅在选中连接且空闲时可用。</summary>
+    public bool CanModifySelection => SelectedConnection is not null && !IsBusy;
+
+    partial void OnSelectedConnectionChanged(ConnectionItem? value) => OnPropertyChanged(nameof(CanModifySelection));
+
+    partial void OnIsBusyChanged(bool value) => OnPropertyChanged(nameof(CanModifySelection));
+
     public ConnectionManagerViewModel(IDbConnectionService connectionService)
     {
         _connectionService = connectionService;
@@ -71,7 +78,8 @@ public partial class ConnectionManagerViewModel : ViewModelBase
             }
             SelectedConnection = string.IsNullOrEmpty(selectedId)
                 ? null : Connections.FirstOrDefault(item => item.Id == selectedId);
-            StatusMessage = $"{Connections.Count} 条连接";
+            // 连接数已在状态栏单独展示，这里只保留刷新结果，避免重复计数。
+            StatusMessage = "就绪";
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }
         catch (Exception ex)
