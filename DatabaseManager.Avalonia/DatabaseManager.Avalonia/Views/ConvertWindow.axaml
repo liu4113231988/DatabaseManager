@@ -1,6 +1,7 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:atom="https://atomui.net"
+        xmlns:ctrl="using:DatabaseManager.Avalonia.Controls"
         xmlns:vm="using:DatabaseManager.AppCore.ViewModels"
         xmlns:models="using:DatabaseManager.AppCore.Models"
         x:Class="DatabaseManager.Avalonia.Views.ConvertWindow"
@@ -10,76 +11,146 @@
         Icon="/Assets/database-manager.ico"
         WindowStartupLocation="CenterOwner">
 
-    <DockPanel Background="{DynamicResource AppWindowBgBrush}">
-        <!-- 顶部标题区 -->
-        <Border DockPanel.Dock="Top" Background="{DynamicResource AppSurfaceBrush}"
-                BorderBrush="{DynamicResource AppBorderBrush}" BorderThickness="0,0,0,1" Padding="20,14,20,12">
-            <StackPanel Spacing="2">
-                <TextBlock Text="数据库转换" FontSize="16" FontWeight="SemiBold" Foreground="{DynamicResource AppTextBrush}" />
-                <TextBlock Text="在源数据库与目标数据库之间迁移结构和数据" FontSize="11"
-                           Foreground="{DynamicResource AppTextSecondaryBrush}" />
-            </StackPanel>
-        </Border>
-        <!-- 底部状态条 -->
-        <Border DockPanel.Dock="Bottom" Background="{DynamicResource AppStatusBarBrush}" Padding="14,4">
-            <TextBlock Text="数据库转换" Foreground="{DynamicResource AppStatusBarTextBrush}"
-                       FontSize="11" VerticalAlignment="Center" />
-        </Border>
+    <ctrl:DialogFrame Title="数据库转换"
+                      Subtitle="在源数据库与目标数据库之间迁移结构和数据"
+                      StatusMessage="{Binding StatusMessage}">
+        <ctrl:DialogFrame.Body>
+            <DockPanel>
+                <!-- 顶部：源/目标选择与模式 -->
+                <Border DockPanel.Dock="Top" Classes="surface" Padding="18" Margin="0,0,0,16">
+                    <StackPanel Spacing="14">
+                        <Grid ColumnDefinitions="*,Auto" Margin="0,0,0,2">
+                            <StackPanel Spacing="2">
+                                <TextBlock Text="数据库转换" FontSize="20" FontWeight="SemiBold" Foreground="{DynamicResource AppTextBrush}" />
+                                <TextBlock Text="在源数据库与目标数据库之间迁移结构和数据。" FontSize="12" Foreground="{DynamicResource AppTextSecondaryBrush}" />
+                            </StackPanel>
+                            <Border Grid.Column="1" Background="{DynamicResource AppInfoSoftBgBrush}" CornerRadius="12" Padding="10,4" VerticalAlignment="Center">
+                                <TextBlock Text="迁移工作台" FontSize="11" Foreground="{DynamicResource AppInfoBrush}" FontWeight="SemiBold" />
+                            </Border>
+                        </Grid>
 
-        <!-- 内容区 -->
-        <DockPanel Margin="16">
+                        <!-- 源/目标连接 -->
+                        <Grid ColumnDefinitions="90,*,40,90,*">
+                            <TextBlock Grid.Column="0" Text="源数据库" VerticalAlignment="Center" FontWeight="SemiBold" Foreground="{DynamicResource AppTextBrush}" />
+                            <atom:ComboBox x:Name="ComboSource" Grid.Column="1" HorizontalAlignment="Stretch" IsEnabled="{Binding !IsBusy}" />
 
+                            <TextBlock Grid.Column="2" Text="→" FontSize="20" Foreground="{DynamicResource AppInfoBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" />
 
-        <!-- 顶部：源/目标选择与模式 -->
-        <Border DockPanel.Dock="Top" Classes="surface" Padding="18" Margin="0,0,0,16">
-        <StackPanel Spacing="14">
+                            <TextBlock Grid.Column="3" Text="目标数据库" VerticalAlignment="Center" FontWeight="SemiBold" Foreground="{DynamicResource AppTextBrush}" />
+                            <atom:ComboBox x:Name="ComboTarget" Grid.Column="4" HorizontalAlignment="Stretch" IsEnabled="{Binding !IsBusy}" />
+                        </Grid>
 
-            <Grid ColumnDefinitions="*,Auto" Margin="0,0,0,2">
-                <StackPanel Spacing="2">
-                    <TextBlock Text="数据库转换" FontSize="20" FontWeight="SemiBold" Foreground="{DynamicResource AppTextBrush}" />
-                    <TextBlock Text="在源数据库与目标数据库之间迁移结构和数据。" FontSize="12" Foreground="{DynamicResource AppTextSecondaryBrush}" />
-                </StackPanel>
-                <Border Grid.Column="1" Background="{DynamicResource AppInfoSoftBgBrush}" CornerRadius="12" Padding="10,4" VerticalAlignment="Center">
-                    <TextBlock Text="迁移工作台" FontSize="11" Foreground="{DynamicResource AppInfoBrush}" FontWeight="SemiBold" />
+                        <!-- 模式 -->
+                        <Grid ColumnDefinitions="90,*,*">
+                            <TextBlock Grid.Column="0" Text="转换模式" VerticalAlignment="Center" FontWeight="SemiBold" Foreground="{DynamicResource AppTextBrush}" />
+                            <atom:ComboBox x:Name="ComboMode" Grid.Column="1" HorizontalAlignment="Stretch" />
+                        </Grid>
+
+                        <!-- 选项 -->
+                        <Border Background="{DynamicResource AppSubsurfaceBrush}" CornerRadius="6" Padding="10,8">
+                            <StackPanel Spacing="8">
+                                <StackPanel Orientation="Horizontal" Spacing="16">
+                                    <atom:CheckBox Content="目标执行" IsChecked="{Binding ExecuteOnTargetServer}" />
+                                    <atom:CheckBox Content="使用事务" IsChecked="{Binding UseTransaction}" />
+                                    <atom:CheckBox Content="BulkCopy 批量" IsChecked="{Binding BulkCopy}"
+                                                   ToolTip.Tip="支持 SQL Server、MySQL、PostgreSQL、Oracle 及 SQLite 到 SQLite。其他组合使用普通插入。" />
+                                    <atom:CheckBox Content="出错继续" IsChecked="{Binding ContinueWhenErrorOccurs}" />
+                                    <atom:CheckBox Content="自动建 Schema" IsChecked="{Binding CreateSchemaIfNotExists}" />
+                                    <atom:CheckBox Content="Schema 预览" IsChecked="{Binding NeedPreview}" />
+                                </StackPanel>
+                                <atom:CheckBox Content="转换后校验" IsChecked="{Binding VerifyAfterConvert}"
+                                               ToolTip.Tip="数据写入目标库后，逐表比较源/目标行数与内容校验和；大表会额外增加读取耗时。" />
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
                 </Border>
-            </Grid>
 
-            <!-- 源/目标连接 -->
-            <Grid ColumnDefinitions="90,*,40,90,*">
-                <TextBlock Grid.Column="0" Text="源数据库" VerticalAlignment="Center" FontWeight="SemiBold" Foreground="{DynamicResource AppTextBrush}" />
-                <atom:ComboBox x:Name="ComboSource" Grid.Column="1" HorizontalAlignment="Stretch" IsEnabled="{Binding !IsBusy}" />
+                <!-- 中部：TabControl（预览 / 日志） -->
+                <TabControl x:Name="MainTabs" SelectionChanged="MainTabs_SelectionChanged">
+                    <!-- Schema 预览页 -->
+                    <TabItem Header="Schema 预览" IsEnabled="{Binding HasPreview}">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="280" />
+                                <ColumnDefinition Width="6" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
 
-                <TextBlock Grid.Column="2" Text="→" FontSize="20" Foreground="{DynamicResource AppInfoBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                            <!-- 左：表列表 -->
+                            <DockPanel Grid.Column="0" Margin="0,0,0,4">
+                                <TextBlock DockPanel.Dock="Top" Text="目标库表结构" FontWeight="Bold" Margin="2,0,0,4" />
+                                <Border Classes="surface" Padding="4">
+                                    <ListBox ItemsSource="{Binding PreviewTables}"
+                                             SelectedItem="{Binding SelectedPreviewTable}"
+                                             ScrollViewer.VerticalScrollBarVisibility="Auto">
+                                        <ListBox.ItemTemplate>
+                                            <DataTemplate x:DataType="models:SchemaPreviewTable">
+                                                <StackPanel Spacing="1">
+                                                    <TextBlock Text="{Binding DisplayName}" />
+                                                    <TextBlock FontSize="11" Opacity="0.6">
+                                                        <TextBlock.Text>
+                                                            <MultiBinding StringFormat="{}{0} 列">
+                                                                <Binding Path="ColumnCount" />
+                                                            </MultiBinding>
+                                                        </TextBlock.Text>
+                                                    </TextBlock>
+                                                </StackPanel>
+                                            </DataTemplate>
+                                        </ListBox.ItemTemplate>
+                                    </ListBox>
+                                </Border>
+                            </DockPanel>
 
-                <TextBlock Grid.Column="3" Text="目标数据库" VerticalAlignment="Center" FontWeight="SemiBold" Foreground="{DynamicResource AppTextBrush}" />
-                <atom:ComboBox x:Name="ComboTarget" Grid.Column="4" HorizontalAlignment="Stretch" IsEnabled="{Binding !IsBusy}" />
-            </Grid>
+                            <GridSplitter Grid.Column="1" Width="4" Background="{DynamicResource AppDividerBrush}" />
 
-            <!-- 模式 -->
-            <Grid ColumnDefinitions="90,*,*">
-                <TextBlock Grid.Column="0" Text="转换模式" VerticalAlignment="Center" FontWeight="SemiBold" Foreground="{DynamicResource AppTextBrush}" />
-                <atom:ComboBox x:Name="ComboMode" Grid.Column="1" HorizontalAlignment="Stretch" />
-            </Grid>
+                            <!-- 右：列定义 -->
+                            <DockPanel Grid.Column="2" Margin="0,0,0,4">
+                                <TextBlock DockPanel.Dock="Top" Text="列定义（可编辑数据类型/长度/精度/小数位/默认值）"
+                                           FontWeight="Bold" Margin="2,0,0,4" />
+                                <Border Classes="surface" Padding="4">
+                                    <DataGrid ItemsSource="{Binding SelectedPreviewTable.Columns}"
+                                              AutoGenerateColumns="False"
+                                              GridLinesVisibility="All"
+                                              IsReadOnly="False"
+                                              CanUserResizeColumns="True"
+                                              ScrollViewer.HorizontalScrollBarVisibility="Auto"
+                                              ScrollViewer.VerticalScrollBarVisibility="Auto">
+                                        <DataGrid.Columns>
+                                            <DataGridTextColumn Header="列名" Binding="{Binding Name}" Width="1.2*" IsReadOnly="True" />
+                                            <DataGridTextColumn Header="数据类型" Binding="{Binding DataType}" Width="1.2*" />
+                                            <DataGridTextColumn Header="长度" Binding="{Binding MaxLength}" Width="0.7*" />
+                                            <DataGridTextColumn Header="精度" Binding="{Binding Precision}" Width="0.7*" />
+                                            <DataGridTextColumn Header="小数位" Binding="{Binding Scale}" Width="0.7*" />
+                                            <DataGridTextColumn Header="默认值" Binding="{Binding DefaultValue}" Width="1*" />
+                                        </DataGrid.Columns>
+                                    </DataGrid>
+                                </Border>
+                                <TextBlock Text="提示：编辑列定义后点击「执行转换」，将按调整后的目标结构执行转换。"
+                                           Margin="2,6,0,0" Opacity="0.6" />
+                            </DockPanel>
+                        </Grid>
+                    </TabItem>
 
-            <!-- 选项 -->
-            <Border Background="{DynamicResource AppSubsurfaceBrush}" CornerRadius="6" Padding="10,8">
-            <StackPanel Spacing="8">
-                <StackPanel Orientation="Horizontal" Spacing="16">
-                    <atom:CheckBox Content="目标执行" IsChecked="{Binding ExecuteOnTargetServer}" />
-                    <atom:CheckBox Content="使用事务" IsChecked="{Binding UseTransaction}" />
-                    <atom:CheckBox Content="BulkCopy 批量" IsChecked="{Binding BulkCopy}"
-                                   ToolTip.Tip="支持 SQL Server、MySQL、PostgreSQL、Oracle 及 SQLite 到 SQLite。其他组合使用普通插入。" />
-                    <atom:CheckBox Content="出错继续" IsChecked="{Binding ContinueWhenErrorOccurs}" />
-                    <atom:CheckBox Content="自动建 Schema" IsChecked="{Binding CreateSchemaIfNotExists}" />
-                    <atom:CheckBox Content="Schema 预览" IsChecked="{Binding NeedPreview}" />
-                </StackPanel>
-                <atom:CheckBox Content="转换后校验" IsChecked="{Binding VerifyAfterConvert}"
-                               ToolTip.Tip="数据写入目标库后，逐表比较源/目标行数与内容校验和；大表会额外增加读取耗时。" />
-            </StackPanel>
-            </Border>
+                    <!-- 日志页 -->
+                    <TabItem Header="转换日志">
+                        <Border Classes="surface" Padding="4">
+                            <ListBox x:Name="LogList" ItemsSource="{Binding Logs}"
+                                     ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                                     ScrollViewer.VerticalScrollBarVisibility="Auto">
+                                <ListBox.ItemTemplate>
+                                    <DataTemplate>
+                                        <TextBlock Text="{Binding}" TextWrapping="Wrap" FontFamily="Consolas,Menlo,monospace" FontSize="12" />
+                                    </DataTemplate>
+                                </ListBox.ItemTemplate>
+                            </ListBox>
+                        </Border>
+                    </TabItem>
+                </TabControl>
+            </DockPanel>
+        </ctrl:DialogFrame.Body>
 
-            <!-- 执行按钮 -->
-            <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right">
+        <ctrl:DialogFrame.Footer>
+            <StackPanel Orientation="Horizontal" Spacing="8">
                 <atom:Button Content="Schema 映射" Click="BtnSchemaMapping_Click" />
                 <atom:Button Content="生成预览" Command="{Binding PreviewCommand}"
                              IsEnabled="{Binding !IsBusy}" />
@@ -91,100 +162,7 @@
                 <atom:Button Content="刷新连接" Click="BtnRefresh_Click" IsEnabled="{Binding !IsBusy}" />
                 <atom:Button Content="关闭" Click="BtnClose_Click" />
             </StackPanel>
-        </StackPanel>
-        </Border>
-
-        <!-- 状态栏 -->
-        <Border DockPanel.Dock="Bottom" Background="{DynamicResource AppSubtleBrush}" BorderBrush="{DynamicResource AppBorderBrush}" BorderThickness="1"
-                CornerRadius="6" Padding="12,6" Margin="0,12,0,0">
-            <TextBlock Text="{Binding StatusMessage}" Foreground="{DynamicResource AppTextSecondaryBrush}"
-                       VerticalAlignment="Center" Opacity="0.9" FontSize="11" TextWrapping="Wrap"
-                       MaxLines="2" TextTrimming="CharacterEllipsis" />
-        </Border>
-
-        <!-- 中部：TabControl（预览 / 日志） -->
-        <TabControl x:Name="MainTabs" SelectionChanged="MainTabs_SelectionChanged">
-
-            <!-- Schema 预览页 -->
-            <TabItem Header="Schema 预览" IsEnabled="{Binding HasPreview}">
-                <Grid>
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="280" />
-                        <ColumnDefinition Width="6" />
-                        <ColumnDefinition Width="*" />
-                    </Grid.ColumnDefinitions>
-
-                    <!-- 左：表列表 -->
-                    <DockPanel Grid.Column="0" Margin="0,0,0,4">
-                        <TextBlock DockPanel.Dock="Top" Text="目标库表结构" FontWeight="Bold" Margin="2,0,0,4" />
-                        <Border Classes="surface" Padding="4">
-                            <ListBox ItemsSource="{Binding PreviewTables}"
-                                     SelectedItem="{Binding SelectedPreviewTable}"
-                                     ScrollViewer.VerticalScrollBarVisibility="Auto">
-                                <ListBox.ItemTemplate>
-                                    <DataTemplate x:DataType="models:SchemaPreviewTable">
-                                        <StackPanel Spacing="1">
-                                            <TextBlock Text="{Binding DisplayName}" />
-                                            <TextBlock FontSize="11" Opacity="0.6">
-                                                <TextBlock.Text>
-                                                    <MultiBinding StringFormat="{}{0} 列">
-                                                        <Binding Path="ColumnCount" />
-                                                    </MultiBinding>
-                                                </TextBlock.Text>
-                                            </TextBlock>
-                                        </StackPanel>
-                                    </DataTemplate>
-                                </ListBox.ItemTemplate>
-                            </ListBox>
-                        </Border>
-                    </DockPanel>
-
-                    <GridSplitter Grid.Column="1" Width="4" Background="{DynamicResource AppDividerBrush}" />
-
-                    <!-- 右：列定义 -->
-                    <DockPanel Grid.Column="2" Margin="0,0,0,4">
-                        <TextBlock DockPanel.Dock="Top" Text="列定义（可编辑数据类型/长度/精度/小数位/默认值）"
-                                   FontWeight="Bold" Margin="2,0,0,4" />
-                        <Border Classes="surface" Padding="4">
-                            <DataGrid ItemsSource="{Binding SelectedPreviewTable.Columns}"
-                                      AutoGenerateColumns="False"
-                                      GridLinesVisibility="All"
-                                      IsReadOnly="False"
-                                      CanUserResizeColumns="True"
-                                      ScrollViewer.HorizontalScrollBarVisibility="Auto"
-                                      ScrollViewer.VerticalScrollBarVisibility="Auto">
-                                <DataGrid.Columns>
-                                    <DataGridTextColumn Header="列名" Binding="{Binding Name}" Width="1.2*" IsReadOnly="True" />
-                                    <DataGridTextColumn Header="数据类型" Binding="{Binding DataType}" Width="1.2*" />
-                                    <DataGridTextColumn Header="长度" Binding="{Binding MaxLength}" Width="0.7*" />
-                                    <DataGridTextColumn Header="精度" Binding="{Binding Precision}" Width="0.7*" />
-                                    <DataGridTextColumn Header="小数位" Binding="{Binding Scale}" Width="0.7*" />
-                                    <DataGridTextColumn Header="默认值" Binding="{Binding DefaultValue}" Width="1*" />
-                                </DataGrid.Columns>
-                            </DataGrid>
-                        </Border>
-                        <TextBlock Text="提示：编辑列定义后点击「执行转换」，将按调整后的目标结构执行转换。"
-                                   Margin="2,6,0,0" Opacity="0.6" />
-                    </DockPanel>
-                </Grid>
-            </TabItem>
-
-            <!-- 日志页 -->
-            <TabItem Header="转换日志">
-                <Border Classes="surface" Padding="4">
-                    <ListBox x:Name="LogList" ItemsSource="{Binding Logs}"
-                             ScrollViewer.HorizontalScrollBarVisibility="Disabled"
-                             ScrollViewer.VerticalScrollBarVisibility="Auto">
-                        <ListBox.ItemTemplate>
-                            <DataTemplate>
-                                <TextBlock Text="{Binding}" TextWrapping="Wrap" FontFamily="Consolas,Menlo,monospace" FontSize="12" />
-                            </DataTemplate>
-                        </ListBox.ItemTemplate>
-                    </ListBox>
-                </Border>
-            </TabItem>
-        </TabControl>
-        </DockPanel>
-    </DockPanel>
+        </ctrl:DialogFrame.Footer>
+    </ctrl:DialogFrame>
 
 </Window>
