@@ -142,19 +142,21 @@
                     <Grid RowDefinitions="*,Auto" Margin="0,10,0,0">
                         <Border Grid.Row="0" BorderBrush="{DynamicResource AppBorderBrush}"
                                 BorderThickness="1" CornerRadius="4" ClipToBounds="True">
-                            <DataGrid ItemsSource="{Binding Columns}"
+                            <DataGrid x:Name="ColumnsGrid"
+                                      ItemsSource="{Binding Columns}"
                                       AutoGenerateColumns="False"
                                       GridLinesVisibility="Horizontal"
                                       HeadersVisibility="Column"
                                       CanUserResizeColumns="True"
+                                      SelectionChanged="ColumnsGrid_SelectionChanged"
                                       ScrollViewer.VerticalScrollBarVisibility="Auto">
                                 <DataGrid.Columns>
                                     <DataGridTextColumn Header="列名" Binding="{Binding Name}" Width="1.2*" MinWidth="100"
                                                         IsReadOnly="False" />
                                     <DataGridTextColumn Header="数据类型" Binding="{Binding DataType}" Width="1.1*" MinWidth="90" />
-                                    <DataGridTextColumn Header="长度" Binding="{Binding MaxLength}" Width="0.55*" />
-                                    <DataGridTextColumn Header="精度" Binding="{Binding Precision}" Width="0.55*" />
-                                    <DataGridTextColumn Header="小数位" Binding="{Binding Scale}" Width="0.55*" />
+                                    <DataGridTextColumn Header="长度" Binding="{Binding MaxLength}" Width="0.55*" MinWidth="72" />
+                                    <DataGridTextColumn Header="精度" Binding="{Binding Precision}" Width="0.55*" MinWidth="72" />
+                                    <DataGridTextColumn Header="小数位" Binding="{Binding Scale}" Width="0.55*" MinWidth="72" />
                                     <DataGridCheckBoxColumn Header="可空" Binding="{Binding IsNullable}" Width="Auto" />
                                     <DataGridCheckBoxColumn Header="自增" Binding="{Binding IsIdentity}" Width="Auto" />
                                     <DataGridTextColumn Header="默认值" Binding="{Binding DefaultValue}" Width="1*" MinWidth="90" />
@@ -169,7 +171,8 @@
                                        FontSize="11" Opacity="0.6" TextTrimming="CharacterEllipsis" />
                             <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6">
                                 <atom:Button Content="＋ 新增列" Command="{Binding AddColumnCommand}" />
-                                <atom:Button Content="删除选中列" Click="BtnRemoveColumn_Click" />
+                                <atom:Button x:Name="BtnRemoveColumn" Content="删除选中列" Click="BtnRemoveColumn_Click"
+                                             IsEnabled="False" />
                             </StackPanel>
                         </Grid>
                     </Grid>

@@ -57,6 +57,12 @@ public partial class TableDesignerWindow : Window
 
     #region 列操作
 
+    private void ColumnsGrid_SelectionChanged(object? sender, SelectionChangedEventArgs e)
+    {
+        if (sender is DataGrid grid)
+            BtnRemoveColumn.IsEnabled = grid.SelectedItem is TableDesignColumn;
+    }
+
     private void BtnRemoveColumn_Click(object? sender, RoutedEventArgs e)
     {
         if (_vm is null)
