@@ -29,6 +29,8 @@ public partial class MainWindowViewModel : ViewModelBase
     /// <summary>主界面左侧"对象浏览器"当前展示的连接集合。</summary>
     public ObservableCollection<ConnectionItem> Connections { get; } = new();
 
+    public bool HasConnections => Connections.Count > 0;
+
     public bool IsSelectedQueryProduction => FindConnection(SelectedQueryTab?.ConnectionName)?.IsProduction == true;
 
     /// <summary>查询标签页集合（对齐 DBeaver 多标签设计）。</summary>
@@ -228,6 +230,7 @@ public partial class MainWindowViewModel : ViewModelBase
         _historyService = historyService;
         _scriptLibraryService = scriptLibraryService;
         _appSettingsService = appSettingsService;
+        Connections.CollectionChanged += (_, _) => OnPropertyChanged(nameof(HasConnections));
         ObjectsExplorer = objectsExplorer;
         QueryEditor = queryEditor;
         QueryEditor.PropertyChanged += (_, e) =>

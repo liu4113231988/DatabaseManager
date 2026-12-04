@@ -380,6 +380,16 @@
                             <RowDefinition Height="*" />
                         </Grid.RowDefinitions>
 
+                        <!-- 空态：尚未配置连接时给出入口提示 -->
+                        <StackPanel Grid.Row="1" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                    Spacing="6" Margin="16" IsVisible="{Binding !HasConnections}">
+                            <TextBlock Text="尚无数据库连接" FontSize="13" FontWeight="SemiBold"
+                                       HorizontalAlignment="Center" Foreground="{DynamicResource AppTextBrush}" />
+                            <TextBlock Text="点击工具栏「连接」或菜单「连接 → 新建连接」开始"
+                                       FontSize="11" TextAlignment="Center" TextWrapping="Wrap"
+                                       Foreground="{DynamicResource AppTextSecondaryBrush}" />
+                        </StackPanel>
+
                         <!-- 对象树：所有连接平铺展示（dbeaver 风格），双击或右键连接 -->
                         <TreeView Grid.Row="1"
                                   x:Name="ObjectsTree"
