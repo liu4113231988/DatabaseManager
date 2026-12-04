@@ -4,8 +4,6 @@ using Avalonia.Controls.Templates;
 using Avalonia.Interactivity;
 using DatabaseManager.AppCore.Models;
 using DatabaseManager.AppCore.ViewModels;
-using MsBox.Avalonia;
-using MsBox.Avalonia.Enums;
 
 namespace DatabaseManager.Avalonia.Views;
 

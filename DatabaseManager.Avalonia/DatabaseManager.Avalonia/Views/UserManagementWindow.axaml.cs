@@ -3,8 +3,7 @@ using Avalonia.Interactivity;
 using DatabaseInterpreter.Model;
 using DatabaseManager.AppCore.Models;
 using DatabaseManager.AppCore.Services;
-using MsBox.Avalonia;
-using MsBox.Avalonia.Enums;
+using Ursa.Controls;
 
 namespace DatabaseManager.Avalonia.Views;
 
@@ -497,6 +496,5 @@ public partial class UserManagementWindow : Window
             : "*.*";
 
     private Task ShowErrorAsync(string message)
-        => MessageBoxManager.GetMessageBoxStandard("错误", message, ButtonEnum.Ok, MsBox.Avalonia.Enums.Icon.Error)
-            .ShowWindowDialogAsync(this);
+        => MessageBox.ShowAsync(this, message, "错误", MessageBoxIcon.Error, MessageBoxButton.OK);
 }

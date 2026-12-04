@@ -2,8 +2,7 @@ using Avalonia.Controls;
 using Avalonia.Interactivity;
 using Avalonia.Platform.Storage;
 using DatabaseManager.AppCore.ViewModels;
-using MsBox.Avalonia;
-using MsBox.Avalonia.Enums;
+
 
 namespace DatabaseManager.Avalonia.Views;
 

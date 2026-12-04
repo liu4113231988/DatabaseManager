@@ -7,7 +7,7 @@ using Avalonia.Media;
 namespace DatabaseManager.Avalonia.Views;
 
 /// <summary>
-/// 中文确认对话框，替代 MsBox 的 Yes/No（其按钮文案为英文且无法本地化）。
+/// 中文确认对话框，避免通用消息框按钮文案为英文且无法本地化。
 /// 返回值：true = 是，false = 否，null = 取消（仅三按钮时可能返回）。
 /// </summary>
 public static class ConfirmDialog

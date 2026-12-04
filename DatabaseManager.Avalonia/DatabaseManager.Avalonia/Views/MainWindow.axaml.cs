@@ -20,8 +20,7 @@ using DatabaseManager.AppCore.ViewModels;
 using DatabaseManager.Avalonia.Controls;
 using DatabaseManager.Avalonia.Views.Workbench;
 using Microsoft.Extensions.DependencyInjection;
-using MsBox.Avalonia;
-using MsBox.Avalonia.Enums;
+using Ursa.Controls;
 
 namespace DatabaseManager.Avalonia.Views;
 
@@ -585,9 +584,9 @@ public partial class MainWindow : Window
             await Task.Delay(100);
         if (!taskCenter.HasRunning) return true;
 
-        await MessageBoxManager.GetMessageBoxStandard("正在取消后台任务",
+        await MessageBox.ShowAsync(this,
             "部分任务还在停止或清理。请在任务中心查看进度，等任务结束后再退出。",
-            ButtonEnum.Ok, MsBox.Avalonia.Enums.Icon.Warning).ShowWindowDialogAsync(this);
+            "正在取消后台任务", MessageBoxIcon.Warning, MessageBoxButton.OK);
         return false;
     }
 
@@ -595,9 +594,9 @@ public partial class MainWindow : Window
     {
         if (vm.QueryTabs.Any(t => t.IsSavingChanges))
         {
-            await MessageBoxManager.GetMessageBoxStandard("正在保存数据",
+            await MessageBox.ShowAsync(this,
                 "请等待结果集修改保存完成，再退出应用。",
-                ButtonEnum.Ok, MsBox.Avalonia.Enums.Icon.Warning).ShowWindowDialogAsync(this);
+                "正在保存数据", MessageBoxIcon.Warning, MessageBoxButton.OK);
             return false;
         }
         var dataChangedTabs = vm.QueryTabs.Where(t => t.HasPendingChanges).ToList();
@@ -1474,8 +1473,7 @@ public partial class MainWindow : Window
 - 导入导出(CSV/Excel) / 备份 / 诊断 / 优化 / 统计
 
 感谢使用！";
-        var box = MessageBoxManager.GetMessageBoxStandard(title, msg, ButtonEnum.Ok, MsBox.Avalonia.Enums.Icon.Info);
-        await box.ShowWindowDialogAsync(this);
+        await MessageBox.ShowAsync(this, msg, title, MessageBoxIcon.Information, MessageBoxButton.OK);
     }
 
     /// <summary>打开脚本文件对话框并加载到查询编辑器。</summary>
@@ -1700,9 +1698,8 @@ public partial class MainWindow : Window
         var connection = vm.GetSelectedQueryConnection();
         if (connection is null)
         {
-            await MessageBoxManager.GetMessageBoxStandard(
-                    "执行计划", "请先为当前查询标签绑定连接。", ButtonEnum.Ok, MsBox.Avalonia.Enums.Icon.Warning)
-                .ShowWindowDialogAsync(this);
+            await MessageBox.ShowAsync(this,
+                "请先为当前查询标签绑定连接。", "执行计划", MessageBoxIcon.Warning, MessageBoxButton.OK);
             return;
         }
 
@@ -1790,7 +1787,7 @@ public partial class MainWindow : Window
                 _services.GetRequiredService<DatabaseManager.AppCore.Templating.ITemplateEngine>());
             await new TemplateManagerWindow(vm).ShowDialog(this);
         }
-        catch (Exception ex) { await MessageBoxManager.GetMessageBoxStandard("模板加载失败", ex.Message).ShowAsync(); }
+        catch (Exception ex) { await MessageBox.ShowAsync(this, ex.Message, "模板加载失败", MessageBoxIcon.Error, MessageBoxButton.OK); }
     }
 
     private void MenuScriptLibrary_Click(object? sender, RoutedEventArgs e)
@@ -2860,9 +2857,9 @@ public partial class MainWindow : Window
     {
         if (tab.IsSavingChanges)
         {
-            await MessageBoxManager.GetMessageBoxStandard("正在保存数据",
+            await MessageBox.ShowAsync(this,
                 "请等待结果集修改保存完成后再关闭该标签页。",
-                ButtonEnum.Ok, MsBox.Avalonia.Enums.Icon.Warning).ShowWindowDialogAsync(this);
+                "正在保存数据", MessageBoxIcon.Warning, MessageBoxButton.OK);
             return false;
         }
 

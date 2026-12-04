@@ -5,8 +5,7 @@ using Avalonia.Interactivity;
 using Avalonia.Threading;
 using DatabaseManager.AppCore.Models;
 using DatabaseManager.AppCore.ViewModels;
-using MsBox.Avalonia;
-using MsBox.Avalonia.Enums;
+
 
 namespace DatabaseManager.Avalonia.Views;
 

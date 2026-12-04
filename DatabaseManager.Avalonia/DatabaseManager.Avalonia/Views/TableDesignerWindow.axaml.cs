@@ -9,8 +9,7 @@ using Avalonia.Layout;
 using Avalonia.VisualTree;
 using DatabaseManager.AppCore.Models;
 using DatabaseManager.AppCore.ViewModels;
-using MsBox.Avalonia;
-using MsBox.Avalonia.Enums;
+
 
 namespace DatabaseManager.Avalonia.Views;
 

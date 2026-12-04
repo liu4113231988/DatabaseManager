@@ -73,8 +73,7 @@
     <PackageReference Include="Irihi.Ursa" />
     <PackageReference Include="Irihi.Ursa.Themes.Semi" />
 
-    <!-- 消息框 -->
-    <PackageReference Include="MessageBox.Avalonia" />
+    <!-- 消息框（含图标）统一由 Ursa 提供，不再依赖 MessageBox.Avalonia -->
   </ItemGroup>
 
   <ItemGroup>

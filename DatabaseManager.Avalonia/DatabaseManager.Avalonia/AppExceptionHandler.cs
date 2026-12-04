@@ -2,8 +2,7 @@ using System.Text;
 using Avalonia;
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Threading;
-using MsBox.Avalonia;
-using MsBox.Avalonia.Enums;
+using Ursa.Controls;
 
 namespace DatabaseManager.Avalonia;
 
@@ -118,12 +117,12 @@ internal static class AppExceptionHandler
                         return;
                     }
 
-                    var box = MessageBoxManager.GetMessageBoxStandard(
-                        "操作失败",
+                    await MessageBox.ShowAsync(
+                        lifetime.MainWindow,
                         BuildUserMessage(exception, context),
-                        ButtonEnum.Ok,
-                        Icon.Error);
-                    await box.ShowWindowDialogAsync(lifetime.MainWindow);
+                        "操作失败",
+                        MessageBoxIcon.Error,
+                        MessageBoxButton.OK);
                 }
                 catch (Exception dialogException)
                 {

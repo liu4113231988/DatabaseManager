@@ -6,8 +6,7 @@ using DatabaseInterpreter.Model;
 using DatabaseManager.AppCore.Models;
 using DatabaseManager.AppCore.Services;
 using DatabaseManager.AppCore.ViewModels;
-using MsBox.Avalonia;
-using MsBox.Avalonia.Enums;
+using Ursa.Controls;
 
 namespace DatabaseManager.Avalonia.Views;
 
@@ -418,10 +417,8 @@ public partial class ConnectWindow : Window
     }
 
     private async Task ShowInfoAsync(string message)
-        => await MessageBoxManager.GetMessageBoxStandard("提示", message, ButtonEnum.Ok, MsBox.Avalonia.Enums.Icon.Info)
-            .ShowWindowDialogAsync(this);
+        => await MessageBox.ShowAsync(this, message, "提示", MessageBoxIcon.Information, MessageBoxButton.OK);
 
     private async Task ShowErrorAsync(string message)
-        => await MessageBoxManager.GetMessageBoxStandard("错误", message, ButtonEnum.Ok, MsBox.Avalonia.Enums.Icon.Error)
-            .ShowWindowDialogAsync(this);
+        => await MessageBox.ShowAsync(this, message, "错误", MessageBoxIcon.Error, MessageBoxButton.OK);
 }
