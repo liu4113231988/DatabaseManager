@@ -30,9 +30,9 @@
                 <TextBlock x:Name="TxtTestResult" Grid.Column="0" VerticalAlignment="Center"
                            FontSize="11" Foreground="{DynamicResource AppTextSecondaryBrush}"
                            TextTrimming="CharacterEllipsis" />
-                <atom:Button Grid.Column="1" Content="取消" Margin="0,0,8,0"
+                <atom:Button Grid.Column="1" Content="取消" Margin="0,0,8,0" IsCancel="True"
                              Click="BtnCancel_Click" />
-                <atom:Button Grid.Column="2" Content="确定" ButtonType="Primary"
+                <atom:Button Grid.Column="2" Content="确定" ButtonType="Primary" IsDefault="True"
                              Click="BtnConfirm_Click" />
             </Grid>
         </Border>

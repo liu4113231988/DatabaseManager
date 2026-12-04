@@ -187,8 +187,8 @@
                             <atom:TextBox x:Name="TxtCronExpression" Text="0 2 * * *" Width="130" VerticalContentAlignment="Center" FontSize="11" />
                         </StackPanel>
                         <atom:CheckBox x:Name="ChkEnabled" Content="启用" IsChecked="True" VerticalAlignment="Center" FontSize="11" />
-                        <atom:Button Classes="primary" Content="保存" Click="BtnSave_Click" />
-                        <atom:Button Classes="ghost" Content="取消" Click="BtnFormCancel_Click" />
+                        <atom:Button Classes="primary" Content="保存" Click="BtnSave_Click" IsDefault="True" />
+                        <atom:Button Classes="ghost" Content="取消" Click="BtnFormCancel_Click" IsCancel="True" />
                     </StackPanel>
                 </StackPanel>
                 </ScrollViewer>
