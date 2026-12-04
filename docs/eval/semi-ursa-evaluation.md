@@ -69,12 +69,12 @@ DatabaseManager.Avalonia/DatabaseManager.UiEval/bin/Debug/net10.0/DatabaseManage
 
 | 包 | 包内实际内容 | 许可元数据 | 依赖 |
 | --- | --- | --- | --- |
-| Semi.Avalonia.TreeDataGrid 12.0.0 | 仅 1 个导出类型 `TreeDataGridSemiTheme : Styles`，是主题，不含控件 | nuspec 无 `<license>` 字段；项目地址指向独立仓库 | Avalonia.Controls.TreeDataGrid 12.0.0 |
+| Semi.Avalonia.TreeDataGrid 12.0.0 | 仅 1 个导出类型 `TreeDataGridSemiTheme : Styles`，是主题，不含控件 | nuspec 无 `<license>` 字段（本项目不以许可证类型作为迁移依据） | Avalonia.Controls.TreeDataGrid 12.0.0 |
 | Irihi.Ursa 2.3.1 | 与 Tree 相关的只有 `TreeComboBox` / `TreeComboBoxItem`，没有 TreeDataGrid | MIT | Avalonia 12.0.2 |
 | Avalonia.Controls.TreeDataGrid 12.0.0 | 47 个导出类型，含 `Avalonia.Controls.TreeDataGrid` 控件、列与数据源 | nuspec 无 `<license>` 字段；README 明示「自 11.2.0 起需要 Avalonia Accelerate 许可」；build props 声明 `AvaloniaUILicenseKeyProduct=Avalonia.Controls.TreeDataGrid` | Avalonia 12.0.0 + AvaloniaUI.Licensing 3.0.7 |
 | Avalonia 内置 TreeView | `Avalonia.Controls` 自带控件 | Avalonia 本体 MIT | — |
 
-结论：Semi 与 Ursa 都没有提供可用的 TreeDataGrid 控件；唯一实现是商业许可的官方包，且 Semi 主题包自身许可字段缺失、来源是独立仓库。按约束不使用绕过许可的手段。
+结论：Semi 与 Ursa 都没有提供可用的 TreeDataGrid 控件；唯一实现是官方 `Avalonia.Controls.TreeDataGrid`，运行时强制校验 Avalonia Accelerate 许可（缺许可证无法启动），属于必须替换的组件，因此改用内置 `TreeView`。本项目为开源非商业项目，许可证类型本身不作为迁移依据，但运行时必须凭授权才能启动的组件仍需替换。
 
 无许可时的构建错误原文：
 
@@ -156,11 +156,11 @@ DatabaseManager.UiEval.exe --selfcheck --out-dir artifacts/ui-eval-aot
 
 ## 风险与待办
 
-1. **TreeDataGrid 没有免费实现**：Semi/Ursa 均不提供控件，官方包需 Avalonia Accelerate 许可；本次用内置 TreeView 替代。若业务确需列式层次表格，需采购许可。
+1. **TreeDataGrid 运行时需许可证**：Semi/Ursa 均不提供控件；官方包在运行时强制校验 Avalonia Accelerate 许可，属于必须替换的一类。本开源非商业项目不采购许可，改用内置 TreeView。若业务确需列式层次表格，再另行评估。
 2. **TreeView 默认不虚拟化**：2 万根节点默认会实例化 20,009 个容器、首帧约 57 s；必须显式设置 `ItemsPanel` 为 `VirtualizingStackPanel`（降至 29 个、约 0.4 s），升级 Avalonia 时需回归。
-3. **AvaloniaEdit**：Semi 不提供编辑器主题，SQL 高亮编辑器的边框、滚动条、选择色需单独适配，本次未验证。
+3. **AvaloniaEdit**：Semi 不提供编辑器主题；改用 AvaloniaEdit 自带 Simple 主题，并用 `Resources/EditorTokens.axaml` 补齐其依赖的少量 Fluent 资源键（否则布局阶段会抛 KeyNotFoundException）。
 4. **高对比资源覆盖**：DataGrid 卫星包没有独立高对比字典，依赖 Semi 令牌别名；建议升级时加入截图回归。
-5. **AtomUI 扩展 API**：`ButtonType`、`IsCancel`、`IsDefault`、图标体系等不是标准 Avalonia 能力，需逐项找替代。
+5. **AtomUI 扩展 API**：`ButtonType` 不是标准 Avalonia 能力（`IsCancel` / `IsDefault` 本身是标准属性），需逐项找替代。
 6. **Ursa 对话框体系**：本次覆盖 MessageBox 与日期控件；`Dialog / OverlayDialog / StandardDialogWindow` 的 ViewModel 契约未做业务级验证。
 7. **系统高对比端到端**：代码路径已实现，未在真实系统高对比模式下做切换验证。
 
