@@ -1502,20 +1502,26 @@ public partial class MainWindow : Window
     private async void MenuAbout_Click(object? sender, RoutedEventArgs e)
     {
         var title = "关于 DatabaseManager";
-        var version = typeof(Program).Assembly.GetName().Version?.ToString() ?? "1.0.0";
+        var version = typeof(Program).Assembly.GetName().Version is { } v
+            ? $"{v.Major}.{v.Minor}.{v.Build}"
+            : "1.3.0";
         var msg =
-@"DatabaseManager (Avalonia 版)
+@"DatabaseManager
+跨平台数据库管理与迁移工具
 ================================
 版本: " + version + @"
-框架: .NET 8 + Avalonia 11
-许可证: 开源
+技术栈: .NET 10 + Avalonia
+        主题 Semi.Avalonia / 控件与对话框 Ursa
+许可证: MIT License
 ================================
-特性:
-- 跨平台数据库管理工具（Windows/macOS/Linux）
-- 支持 SQL Server / MySQL / Oracle / Postgres / SQLite / KingbaseES / DuckDB / 达梦(DM8)
-- 连接管理 / 对象浏览 / 查询执行 / 数据编辑
+开源仓库:
+https://github.com/liu4113231988/DatabaseManager
+
+主要功能:
+- 支持 SQL Server / MySQL / Oracle / PostgreSQL / SQLite / KingbaseES / DuckDB / 达梦(DM8)
+- 连接管理 / 对象浏览 / SQL 编辑与执行 / 数据编辑
 - 表设计 / 结构对比 / 数据对比 / 数据库转换
-- 导入导出(CSV/Excel) / 备份 / 诊断 / 优化 / 统计
+- 导入导出 / 备份恢复 / 诊断优化 / 统计
 
 感谢使用！";
         await MessageBox.ShowAsync(this, msg, title, MessageBoxIcon.Information, MessageBoxButton.OK);
