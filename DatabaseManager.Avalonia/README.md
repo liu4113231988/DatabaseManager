@@ -1,6 +1,6 @@
 # DatabaseManager.Avalonia
 
-DatabaseManager 的主线跨平台客户端，基于 **Avalonia UI** 构建，运行于 Windows、Linux 与 macOS。`DatabaseManager.CoreApp` 的 WinForms 实现仅保留为历史兼容代码，已过时；所有新功能与修复均以本项目为准。
+DatabaseManager 的主线跨平台客户端，基于 **Avalonia UI** 构建，运行于 Windows、Linux 与 macOS。所有新功能与修复均以本项目为准。
 
 ## 目标架构
 

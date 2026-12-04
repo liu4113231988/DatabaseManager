@@ -158,7 +158,7 @@
 # DatabaseManager 功能清单（已完成 vs 未完成）
 
 > 本文档汇总两条开发主线：
-> - **WinForms 版**（`DatabaseManager.CoreApp`，原树结构功能缺失清单，见下文）
+> - **WinForms 版**（`DatabaseManager.CoreApp` 已删除，原树结构功能缺失清单仅保留供追溯，见下文）
 > - **Avalonia 迁移版**（`DatabaseManager.Avalonia/`，跨平台重写主线，已完成能力详见 `DatabaseManager.Avalonia/README.md`，未完成事项详见 `DatabaseManager.Avalonia/docs/backlog.md`）
 
 ## 📋 检查日期：2026-04-05  

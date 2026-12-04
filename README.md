@@ -6,13 +6,11 @@
 
 当前产品客户端为 **DatabaseManager.Avalonia**：基于 Avalonia UI + AtomUI，支持 Windows / Linux / macOS。它通过 `DatabaseManager.AppCore` 承载 UI 无关的业务服务和 ViewModel，并复用 `DatabaseInterpreter`、`DatabaseConverter` 与 `DatabaseManager.Core` 等核心引擎。
 
-> ⚠️ `DatabaseManager.CoreApp` 是历史 WinForms 实现，仅为兼容既有代码和功能参考而保留，**已过时且不再作为主线维护或新功能交付目标**。新功能、缺陷修复和跨平台使用请统一使用 Avalonia 客户端。
-
 ---
 
 ## 解决方案结构
 
-推荐使用 `DatabaseManager.Avalonia/DatabaseManager.Avalonia.sln`，其中包含 Avalonia 客户端及其所需核心项目。根目录 `DatabaseManager.sln` 保留完整历史解决方案，包含已过时的 WinForms 客户端。
+推荐使用 `DatabaseManager.Avalonia/DatabaseManager.Avalonia.sln`，其中包含 Avalonia 客户端及其所需核心项目。根目录 `DatabaseManager.sln` 保留完整历史解决方案与共享核心项目。
 
 | 项目 | 说明 |
 | --- | --- |
@@ -22,7 +20,6 @@
 | **DatabaseConverter.Core** | 数据库结构与数据迁移（转换）核心引擎 |
 | **SqlAnalyser.Core** | SQL 解析/分析库（多方言语法解析） |
 | **DatabaseManager.Core** | 客户端共享的核心模型、配置、通用逻辑 |
-| **DatabaseManager.CoreApp** | 已过时的 WinForms 客户端，仅供兼容和历史功能参考 |
 | **DatabaseManager.AppCore** | Avalonia 客户端的 UI 无关业务层（服务、ViewModel、配置与 DI） |
 | **DatabaseManager.Avalonia** | 推荐使用的 Avalonia 跨平台 UI 客户端 |
 | **DatabaseManager.FileUtility** | 文件/导出辅助工具库 |
@@ -241,7 +238,7 @@ dotnet run --project DatabaseManager.Avalonia/DatabaseManager.AppCore.Regression
 
 - `DatabaseInterpreter/`：核心数据访问与 Schema 解析引擎及各数据库适配器。
 - `DatabaseConverter/`：结构与数据迁移引擎及各数据库适配器。
-- `DatabaseManager/`：共享客户端核心（`Core`）、工具（`FileUtility`、`Profile`），以及已过时的 WinForms `CoreApp`。
+- `DatabaseManager/`：共享客户端核心（`Core`）、工具（`FileUtility`、`Profile`）。
 - `DatabaseManager.Avalonia/`：主线 Avalonia 跨平台客户端（`AppCore` 业务层 + `Avalonia` UI 层 + 技术与测试文档）。
 
 ---

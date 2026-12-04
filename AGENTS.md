@@ -2,7 +2,7 @@
 
 ## Project Structure & Module Organization
 
-The active client lives under `DatabaseManager.Avalonia/`. Its solution contains `DatabaseManager.Avalonia` (AXAML views and controls), `DatabaseManager.AppCore` (UI-independent models, services, and view models), and `DatabaseManager.AppCore.RegressionTests` (executable regression checks). Shared database engines are organized in `DatabaseInterpreter/` and SQL conversion components in `DatabaseConverter/`. The older WinForms code remains under `DatabaseManager/` for compatibility; implement new UI work in Avalonia unless a change explicitly targets legacy code. Architecture and delivery notes live in `DatabaseManager.Avalonia/docs/`; screenshots and smoke-test evidence belong in `docs/smoke/` or `resources/`.
+The active client lives under `DatabaseManager.Avalonia/`. Its solution contains `DatabaseManager.Avalonia` (AXAML views and controls), `DatabaseManager.AppCore` (UI-independent models, services, and view models), and `DatabaseManager.AppCore.RegressionTests` (executable regression checks). Shared database engines are organized in `DatabaseInterpreter/` and SQL conversion components in `DatabaseConverter/`. Implement new UI work in Avalonia. Architecture and delivery notes live in `DatabaseManager.Avalonia/docs/`; screenshots and smoke-test evidence belong in `docs/smoke/` or `resources/`.
 
 ## Build, Test, and Development Commands
 
