@@ -8,6 +8,7 @@ using System;
 using System.Collections.Generic;
 using System.Data.Common;
 using System.Linq;
+using System.Text;
 using System.Text.RegularExpressions;
 
 namespace DatabaseConverter.Core
@@ -263,6 +264,11 @@ namespace DatabaseConverter.Core
                     {
                         this.tokensWithConcatChars.Add(token);
                     }
+
+                    // 表达式型列（函数调用、算术运算）不进入上面的逐标识符分支，
+                    // 其内部仍带着源方言引用符（例如 MySQL 的反引号），必须在输出前统一替换。
+                    token.Symbol = this.ReplaceEmbeddedQuotationChars(token.Symbol);
+                    token.Symbol = this.ReplaceBareFunction(token.Symbol);
                 }
             }
 
@@ -309,6 +315,183 @@ namespace DatabaseConverter.Core
         private void HandleQuotationChar(Statement statement, TokenInfo token, List<TokenInfo> tokens)
         {
             this.ReplaceQuotationChar(statement, token, tokens);
+        }
+
+        private static readonly string[] BareFunctionNames = ["SYSDATE", "SYSTIMESTAMP", "CURRENT_DATE"];
+
+        /// <summary>
+        /// Oracle 的 SYSDATE / SYSTIMESTAMP / CURRENT_DATE 是不带括号的函数，解析阶段会被当成标识符，
+        /// 生成时又被加上引用符变成列名（如 "SYSDATE"），目标库执行即报错。
+        /// 这里按 FunctionMapping 配置换成目标方言的写法；带参数的函数仍走 FunctionTranslator。
+        /// </summary>
+        private string ReplaceBareFunction(string symbol)
+        {
+            if (string.IsNullOrEmpty(symbol) || this.sourceDbType != DatabaseType.Oracle || this.targetDbType == DatabaseType.Oracle)
+            {
+                return symbol;
+            }
+
+            string name = symbol.Trim();
+
+            if (name.Length >= 2 && (name[0] == '"' || name[0] == '`' || name[0] == '['))
+            {
+                char rightChar = name[0] == '[' ? ']' : name[0];
+
+                if (name[name.Length - 1] != rightChar)
+                {
+                    return symbol;
+                }
+
+                name = name.Substring(1, name.Length - 2);
+            }
+
+            if (!BareFunctionNames.Contains(name, StringComparer.OrdinalIgnoreCase))
+            {
+                return symbol;
+            }
+
+            string mapped = FunctionMappingManager.FunctionMappings
+                .Select(group => new
+                {
+                    Source = group.FirstOrDefault(item => item.DbType == nameof(DatabaseType.Oracle)),
+                    Target = group.FirstOrDefault(item => item.DbType == this.targetDbType.ToString()),
+                })
+                .Where(item => item.Source?.Function != null && item.Target?.Function != null)
+                .Where(item => item.Source.Function.Split(',').Any(f => f.Trim().Equals(name, StringComparison.OrdinalIgnoreCase)))
+                .Select(item => item.Target.Function.Split(',')[0].Trim())
+                .FirstOrDefault(item => !string.IsNullOrEmpty(item));
+
+            if (string.IsNullOrEmpty(mapped))
+            {
+                return symbol;
+            }
+
+            // SQL Server 的对应写法（GETDATE / SYSDATETIMEOFFSET）必须带括号才是函数调用。
+            if (this.targetDbType == DatabaseType.SqlServer && !mapped.EndsWith(")", StringComparison.Ordinal))
+            {
+                mapped += "()";
+            }
+
+            return mapped;
+        }
+
+        /// <summary>
+        /// 把表达式内部残留的源方言引用符替换为目标方言引用符。
+        /// 复杂列（例如 MySQL 的 concat(`a`.`name`, 'x') 或 `a`.`amount` + 1）不会走到逐标识符处理分支，
+        /// 若原样输出，目标库会因反引号/方括号报语法错误。字符串字面量保持原样，只改写标识符边界符。
+        /// </summary>
+        private string ReplaceEmbeddedQuotationChars(string symbol)
+        {
+            if (string.IsNullOrEmpty(symbol))
+            {
+                return symbol;
+            }
+
+            char? sourceLeft = this.SourceDbInterpreter.QuotationLeftChar;
+            char? sourceRight = this.SourceDbInterpreter.QuotationRightChar;
+            char? targetLeft = this.TargetDbInterpreter.QuotationLeftChar;
+            char? targetRight = this.TargetDbInterpreter.QuotationRightChar;
+
+            if (sourceLeft == null || sourceRight == null)
+            {
+                return symbol;
+            }
+
+            // 目标方言不使用引用符（SQLite：SupportQuotationChar = false），只能去掉源引用符。
+            bool stripQuotes = targetLeft == null || targetRight == null;
+
+            if (!stripQuotes && sourceLeft == targetLeft && sourceRight == targetRight)
+            {
+                return symbol;
+            }
+
+            if (!symbol.Contains(sourceLeft.Value))
+            {
+                return symbol;
+            }
+
+            StringBuilder builder = new StringBuilder(symbol.Length + 8);
+
+            int index = 0;
+
+            while (index < symbol.Length)
+            {
+                char current = symbol[index];
+
+                if (current == '\'')
+                {
+                    builder.Append(current);
+                    index++;
+
+                    while (index < symbol.Length)
+                    {
+                        char inner = symbol[index];
+                        builder.Append(inner);
+                        index++;
+
+                        if (inner == '\\' && index < symbol.Length)
+                        {
+                            builder.Append(symbol[index]);
+                            index++;
+
+                            continue;
+                        }
+
+                        if (inner != '\'')
+                        {
+                            continue;
+                        }
+
+                        if (index < symbol.Length && symbol[index] == '\'')
+                        {
+                            builder.Append(symbol[index]);
+                            index++;
+
+                            continue;
+                        }
+
+                        break;
+                    }
+
+                    continue;
+                }
+
+                if (current == sourceLeft.Value)
+                {
+                    int close = symbol.IndexOf(sourceRight.Value, index + 1);
+
+                    if (close > index)
+                    {
+                        string inner = symbol.Substring(index + 1, close - index - 1);
+
+                        if (!stripQuotes)
+                        {
+                            builder.Append(targetLeft.Value);
+                            builder.Append(inner);
+                            builder.Append(targetRight.Value);
+                        }
+                        else if (Regex.IsMatch(inner, @"^[A-Za-z_][A-Za-z0-9_$]*$"))
+                        {
+                            builder.Append(inner);
+                        }
+                        else
+                        {
+                            // 含空格或特殊字符的标识符去引号会改变语义，保留原文交由人工确认。
+                            builder.Append(symbol, index, close - index + 1);
+                        }
+
+                        index = close + 1;
+
+                        continue;
+                    }
+                }
+
+                builder.Append(current);
+
+                index++;
+            }
+
+            return builder.ToString();
         }
 
         private void ReplaceQuotationChar(Statement statement, TokenInfo token, List<TokenInfo> tokens)

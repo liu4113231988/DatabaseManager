@@ -1586,7 +1586,26 @@ namespace SqlAnalyser.Core
                 }
                 else if (child is ExpressionContext exp)
                 {
-                    statements.Last().Value = this.CreateToken(exp);
+                    if (statements.Count == 0)
+                    {
+                        // 触发器里的 `:NEW.col := expr` 左值是绑定变量形式，不在 general_element 节点里，
+                        // 直接 Last() 会抛 "Sequence contains no elements"。这里按原文还原左值。
+                        string text = node.GetText();
+                        int assignIndex = text.IndexOf(":=", StringComparison.Ordinal);
+
+                        if (assignIndex > 0)
+                        {
+                            statements.Add(new SetStatement
+                            {
+                                Key = new TokenInfo(text.Substring(0, assignIndex)) { Type = TokenType.VariableName },
+                            });
+                        }
+                    }
+
+                    if (statements.Count > 0)
+                    {
+                        statements.Last().Value = this.CreateToken(exp);
+                    }
                 }
             }
 

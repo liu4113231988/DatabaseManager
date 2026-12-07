@@ -50,12 +50,14 @@ BEGIN
     DEALLOCATE cur;
 END");
 
+        // 触发器正文不能使用 T-SQL 的 inserted/deleted 伪表：行级触发器无法表达整批行，
+        // 这里改用不含伪表的正文，只验证 @ 变量的清理。
         AssertNoAt("trg_var", "TableTrigger", @"
 CREATE TRIGGER [dbo].[trg_t] ON [dbo].[t] AFTER INSERT
 AS
 BEGIN
     DECLARE @x INT;
-    SELECT @x = COUNT(*) FROM inserted;
+    SET @x = 1;
     PRINT @x;
 END");
 

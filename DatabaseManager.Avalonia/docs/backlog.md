@@ -93,6 +93,15 @@
 - 尚未建立 Oracle / Kdbndp / DM / DuckDB / SqlClient / ODBC 的 AOT 支持矩阵；Oracle 若干认证/钱包路径因可选程序集缺失在 AOT 分析中判定必然抛异常。
 - 其他表结构变更、文件格式边界、其他数据库及认证方式待真实实例验收；Linux AOT 不在范围内，正式 CoreCLR 包继续保留。
 
+### 2.6 跨库转换已识别缺口
+
+> 2026-12-07：类型映射、引用符与 PostgreSQL 精度类型已修复并有确定性回归（`DataTypeConversionChecks` / `ScriptFidelityChecks` / `TriggerConversionChecks`）。以下为仍存在的缺口。
+
+- MySQL 触发器中 `SET NEW.col = ...` 无法解析（第三方 MySQL 语法包报 `extraneous input '.updated'`）。需要语法包更新或语句级预处理，暂以明确报错终止。
+- 带参数的 PL/pgSQL 例程一律拒绝（`RoutineCompatibility` 只放行无参数子集）；`LANGUAGE sql` 的纯 SQL 正文函数尚未纳入该子集。
+- PostgreSQL 触发器的正文存放在独立函数中，触发器本身必须依赖函数转换结果手工改写（当前显式拒绝）。
+- Oracle `SYSTIMESTAMP` → MySQL/SQLite 的精度与类型细节、`MINUS`、外连接 `(+)` 尚未纳入残留语法检查，遇到时可能仍需人工确认。
+
 ## 三、待评估 / 待决定
 
 - **更多数据库类型**：MariaDB、ClickHouse 按需求评估；MongoDB / Redis / Snowflake 作为独立产品线评估。

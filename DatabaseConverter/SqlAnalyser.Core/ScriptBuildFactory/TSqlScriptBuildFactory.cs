@@ -175,11 +175,13 @@ namespace SqlAnalyser.Core
 
             StringBuilder sb = new StringBuilder();
 
-            string time = (script.Time == TriggerTime.BEFORE || script.Time == TriggerTime.INSTEAD_OF) ? "INSTEAD OF" : script.Time.ToString();
+            // SQL Server 没有 BEFORE 触发器；INSTEAD OF 与 BEFORE 的语义并不等价，
+            // 静默改写会让本该被取消的操作照常执行。转换入口已在 TriggerCompatibility 中拦截。
+            string time = (script.Time == TriggerTime.INSTEAD_OF) ? "INSTEAD OF" : script.Time.ToString();
             string events = string.Join(",", script.Events);
 
             sb.AppendLine($"CREATE TRIGGER {script.NameWithSchema} ON {script.TableName}");
-            sb.AppendLine($"{time} {events} NOT FOR REPLICATION ");
+            sb.AppendLine($"{time} {events} ");
 
             sb.AppendLine("AS");
             sb.AppendLine("BEGIN");

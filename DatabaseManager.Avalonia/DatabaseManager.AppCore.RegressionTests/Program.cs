@@ -195,6 +195,8 @@ static class Program
         TranslationChecks.Run();
         CrossDatabaseConversionChecks.Run();
         DataTypeConversionChecks.Run();
+        ScriptFidelityChecks.Run();
+        TriggerConversionChecks.Run();
         ExcelMigrationChecks.Run();
         WordExportChecks.Run();
         QueryConnectionContextChecks.RunAsync().GetAwaiter().GetResult();

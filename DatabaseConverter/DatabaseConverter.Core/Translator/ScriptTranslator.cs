@@ -139,6 +139,9 @@ namespace DatabaseConverter.Core
                 if (script is RoutineScript routine)
                     RoutineCompatibility.Prepare(routine, this.sourceDbType, this.targetDbType, definition);
 
+                if (script is TriggerScript trigger)
+                    TriggerCompatibility.Prepare(trigger, this.sourceDbType, this.targetDbType, definition);
+
                 if (string.IsNullOrEmpty(dbObj.Name) && !string.IsNullOrEmpty(script.Name?.Symbol))
                 {
                     if (this.AutoMakeupSchemaName)
@@ -155,6 +158,7 @@ namespace DatabaseConverter.Core
                     dbObj.Definition = this.ReplaceVariables(dbObj.Definition, TriggerVariableMappingManager.GetVariableMappings());
                 dbObj.Definition = this.RemoveResidualSqlServerVariables(dbObj.Definition);
                 dbObj.Definition = TranslateHelper.TranslateComments(this.sourceDbInterpreter, this.targetDbInterpreter, dbObj.Definition);
+                SourceSyntaxGuard.Validate(dbObj.Definition, this.sourceDbType, this.targetDbType);
                 if (string.IsNullOrWhiteSpace(dbObj.Definition))
                     throw new NotSupportedException("The converter did not produce a target definition.");
 
@@ -219,7 +223,8 @@ namespace DatabaseConverter.Core
                     if (this.targetDbType == DatabaseType.Postgres)
                     {
                         string name = this.targetDbInterpreter.GetQuotedString($"func_{dbObj.Name}");
-                        string nameWithSchema = string.IsNullOrEmpty(script.Schema) ? this.targetDbInterpreter.GetQuotedString(name) : $"{script.Schema}.{name}";
+                        // name 已带有目标方言的引用符，不能再套一层引用，否则会生成 ""func_x""。
+                        string nameWithSchema = string.IsNullOrEmpty(script.Schema) ? name : $"{script.Schema}.{name}";
 
                         NameToken triggerFunctionName = new NameToken(nameWithSchema);
 

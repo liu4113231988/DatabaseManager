@@ -98,6 +98,18 @@ namespace DatabaseConverter.Core
 
             DataTypeInfo dataTypeInfo = dbInterpreter.GetDataTypeInfo(dataType);
 
+            // PostgreSQL 会把精度写在多词类型中间（timestamp(3) without time zone、time(6) with time zone），
+            // 默认拆分只在括号位于结尾时生效，否则整串被当作类型名，后续找不到映射而被迫拒绝转换。
+            if (dataTypeInfo.DataType != null && dataTypeInfo.DataType.Contains("(") && string.IsNullOrEmpty(dataTypeInfo.Args))
+            {
+                DataTypeInfo regexInfo = DataTypeHelper.GetDataTypeInfoByRegex(dataType);
+
+                if (!string.IsNullOrEmpty(regexInfo.Args))
+                {
+                    dataTypeInfo = regexInfo;
+                }
+            }
+
             string dataTypeName = dataTypeInfo.DataType.Trim().ToLower();
 
             column.DataType = dataTypeName;
