@@ -37,7 +37,7 @@ namespace DatabaseConverter.Core
             string originalDataType = dataTypeInfo.DataType;
 
             DataTypeInfo dti = this.sourceDbInterpreter.GetDataTypeInfo(originalDataType);
-            string sourceDataType = dti.DataType;
+            string sourceDataType = this.NormalizeSourceDataTypeName(dti.DataType);
 
             dataTypeInfo.DataType = sourceDataType;
 
@@ -444,6 +444,44 @@ namespace DatabaseConverter.Core
             {
                 throw new NotSupportedException($"No mapping for {this.sourceDbType} type {originalDataType} → {this.targetDbType}.");
             }
+        }
+
+        /// <summary>
+        /// PostgreSQL 的类型别名（varchar、int4、float8、bool、timestamptz 等）在源 SQL 正文里很常见，
+        /// 而规范配置与映射文件按规范名登记。这里先归一化，避免 "No mapping for Postgres type varchar"。
+        /// </summary>
+        private string NormalizeSourceDataTypeName(string dataType)
+        {
+            if (this.sourceDbType is not (DatabaseType.Postgres or DatabaseType.KingbaseES) || string.IsNullOrWhiteSpace(dataType))
+            {
+                return dataType;
+            }
+
+            string name = dataType.Trim();
+            string suffix = string.Empty;
+
+            if (name.EndsWith("[]", StringComparison.Ordinal))
+            {
+                suffix = "[]";
+                name = name.Substring(0, name.Length - suffix.Length).Trim();
+            }
+
+            string mapped = name.ToLowerInvariant() switch
+            {
+                "varchar" => "character varying",
+                "int" or "int4" => "integer",
+                "int2" => "smallint",
+                "int8" => "bigint",
+                "float4" => "real",
+                "float8" => "double precision",
+                "bool" => "boolean",
+                "decimal" => "numeric",
+                "timestamptz" => "timestamp with time zone",
+                "timetz" => "time with time zone",
+                _ => null
+            };
+
+            return mapped == null ? dataType : mapped + suffix;
         }
 
         /// <summary>

@@ -197,6 +197,7 @@ static class Program
         DataTypeConversionChecks.Run();
         ScriptFidelityChecks.Run();
         TriggerConversionChecks.Run();
+        PostgresRoutineChecks.Run();
         ExcelMigrationChecks.Run();
         WordExportChecks.Run();
         QueryConnectionContextChecks.RunAsync().GetAwaiter().GetResult();

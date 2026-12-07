@@ -784,7 +784,13 @@ namespace SqlAnalyser.Core
 
             statement.FromItems = new List<FromItem>();
 
-            statement.FromItems.Add(new FromItem() { TableName = tableName });
+            // 只有真的写了 FROM 才把目标表放进连接源。否则 Oracle/MySQL 会把普通 UPDATE
+            // 改写成 "SET (col)=(SELECT ... FROM 同一张表)" 的连接更新，语义错误。
+            // 注意：这个语法包里可选子句会返回空上下文，必须看 from_list() 是否为空。
+            if (from?.from_list() != null)
+            {
+                statement.FromItems.Add(new FromItem() { TableName = tableName });
+            }
 
             if (sets != null)
             {
@@ -813,7 +819,7 @@ namespace SqlAnalyser.Core
                 }
             }
 
-            if (from != null)
+            if (from?.from_list() != null)
             {
                 statement.FromItems.AddRange(this.ParseFromClause(from));
             }
@@ -845,7 +851,8 @@ namespace SqlAnalyser.Core
 
             bool conditionUsed = false;
 
-            if (usingClause != null)
+            // 这个语法版本里 USING 子句可以为空上下文，from_list() 为 null 会让所有 DELETE 直接空引用崩溃。
+            if (usingClause?.from_list() != null)
             {
                 var froms = usingClause.from_list().table_ref();
 

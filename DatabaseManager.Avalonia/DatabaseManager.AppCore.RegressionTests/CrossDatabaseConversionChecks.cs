@@ -123,7 +123,7 @@ internal static class CrossDatabaseConversionChecks
             "CREATE OR REPLACE FUNCTION public.probe() RETURNS integer AS $body$BEGIN RETURN 1; END;$body$ LANGUAGE plpgsql;"));
         Has("SET @i = 1", Translate<Procedure>(Postgres, SqlServer,
             "CREATE OR REPLACE PROCEDURE public.probe() LANGUAGE plpgsql AS $$DECLARE i integer; BEGIN i := 1; END;$$;"));
-        Has("portable subset", Translate<Procedure>(Postgres, SqlServer,
+        Has("outside the converted subset", Translate<Procedure>(Postgres, SqlServer,
             "CREATE OR REPLACE PROCEDURE public.probe() LANGUAGE plpgsql AS $$BEGIN RAISE NOTICE 'text'; END;$$;", true));
     }
 

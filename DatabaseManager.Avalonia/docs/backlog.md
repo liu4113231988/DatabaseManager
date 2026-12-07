@@ -95,10 +95,13 @@
 
 ### 2.6 跨库转换已识别缺口
 
-> 2026-12-07：类型映射、引用符与 PostgreSQL 精度类型已修复并有确定性回归（`DataTypeConversionChecks` / `ScriptFidelityChecks` / `TriggerConversionChecks`）。以下为仍存在的缺口。
+> 2026-12-07：类型映射、引用符与 PostgreSQL 精度类型已修复并有确定性回归（`DataTypeConversionChecks` / `ScriptFidelityChecks` / `TriggerConversionChecks` / `PostgresRoutineChecks`）。带参数的 PostgreSQL 例程已纳入受限子集。以下为仍存在的缺口。
 
 - MySQL 触发器中 `SET NEW.col = ...` 无法解析（第三方 MySQL 语法包报 `extraneous input '.updated'`）。需要语法包更新或语句级预处理，暂以明确报错终止。
-- 带参数的 PL/pgSQL 例程一律拒绝（`RoutineCompatibility` 只放行无参数子集）；`LANGUAGE sql` 的纯 SQL 正文函数尚未纳入该子集。
+- 带参数的 PL/pgSQL 例程已支持「直筒式子集」（DML / 赋值 / RETURN / DECLARE），仍不支持控制流（`IF` / `LOOP` / `CASE` 语句 / `EXCEPTION`）、`RAISE`、`RETURN QUERY`、游标与动态 SQL；这些需要真正的 PL/pgSQL 语句级解析器。
+- `LANGUAGE sql` 中读取表的正文（`SELECT ... FROM ...`）尚未支持，需要 `RETURN (SELECT ...)` 生成能力。
+- `SELECT ... INTO <变量>` 只对 SQL Server 目标有效；MySQL / Oracle / PostgreSQL 生成器把 `INTO` 当建表名，需要区分「INTO 变量」与「INTO 表」。
+- MySQL 例程生成器不输出参数默认值，带默认值的例程转 MySQL 会被拒绝（保留调用契约优先于覆盖）。
 - PostgreSQL 触发器的正文存放在独立函数中，触发器本身必须依赖函数转换结果手工改写（当前显式拒绝）。
 - Oracle `SYSTIMESTAMP` → MySQL/SQLite 的精度与类型细节、`MINUS`、外连接 `(+)` 尚未纳入残留语法检查，遇到时可能仍需人工确认。
 

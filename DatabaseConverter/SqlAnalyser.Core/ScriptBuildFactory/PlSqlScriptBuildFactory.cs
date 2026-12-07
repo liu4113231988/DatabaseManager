@@ -126,7 +126,9 @@ namespace SqlAnalyser.Core
 
             sb.AppendLine("AS");
 
-            int declareStartIndex = sb.Length - 1;
+            // 变量声明要插到 AS 换行之后、BEGIN 之前；用 sb.Length - 1 会插在换行符前，
+            // 生成 "ASv_name clob;" 这种连在一起、无法执行的头部。
+            int declareStartIndex = sb.Length;
 
             sb.AppendLine("BEGIN");
 

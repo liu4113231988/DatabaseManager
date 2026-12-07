@@ -1,4 +1,5 @@
 using DatabaseInterpreter.Model;
+using SqlAnalyser.Core;
 using SqlAnalyser.Model;
 using System;
 using System.Collections.Generic;
@@ -11,27 +12,52 @@ namespace DatabaseConverter.Core
     // be represented, do not publish an executable-looking but incorrect script.
     internal static class RoutineCompatibility
     {
-        // The PostgreSQL SQL grammar doesn't parse PL/pgSQL bodies. Support a
-        // small, whole-body-matched subset until a PL/pgSQL parser is available.
-        // Never split on newlines or silently keep an empty target body.
-        private static readonly Regex PgSimpleRoutine = new Regex(
-            @"\A\s*CREATE\s+(?:OR\s+REPLACE\s+)?(?:FUNCTION|PROCEDURE)\s+(?:[a-z_][a-z0-9_$]*|""(?:""""|[^""])*"")(?:\s*\.\s*(?:[a-z_][a-z0-9_$]*|""(?:""""|[^""])*""))?\s*\(\s*\)\s*(?:RETURNS\s+(?<type>smallint|integer|bigint|int[248]?|numeric(?:\s*\(\s*\d+(?:\s*,\s*\d+)?\s*\))?|decimal(?:\s*\(\s*\d+(?:\s*,\s*\d+)?\s*\))?)\s+)?(?:LANGUAGE\s+plpgsql\s+AS\s+|AS\s+)(?<tag>\$(?:[a-z_][a-z0-9_]*)?\$)(?<body>[\s\S]*?)\k<tag>\s*(?:LANGUAGE\s+plpgsql\s*)?;?\s*\z",
-            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
-        private static readonly Regex PgSimpleReturn = new Regex(
-            @"\A\s*BEGIN\s+RETURN\s+(?<value>[+-]?\d+(?:\.\d+)?)\s*;\s*END\s*;?\s*\z",
+        private const string ExpressionPrefix = "SELECT ";
+
+        private static readonly Regex LanguageClause = new Regex(
+            @"\bLANGUAGE\s+(?<lang>[A-Za-z_][A-Za-z0-9_]*)\b",
             RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
-        private static readonly Regex PgSimpleAssignment = new Regex(
-            @"\A\s*DECLARE\s+(?<name>[a-z_][a-z0-9_]*)\s+(?<type>smallint|integer|bigint|int[248]?)\s*;\s*BEGIN\s+\k<name>\s*:=\s*(?<value>[+-]?\d+)\s*;\s*END\s*;?\s*\z",
+
+        // PostgreSQL argument modes are dropped by the grammar, so they have to be
+        // rejected from the raw text before the signature is regenerated.
+        private static readonly Regex ParameterMode = new Regex(
+            @"\b(?:OUT|INOUT|VARIADIC)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+        private static readonly Regex Assignment = new Regex(
+            @"\A(?<name>[A-Za-z_][A-Za-z0-9_$]*)\s*:=\s*(?<value>[\s\S]+)\z",
+            RegexOptions.CultureInvariant);
+
+        private static readonly Regex DeclarationHead = new Regex(
+            @"\A(?<name>[A-Za-z_][A-Za-z0-9_$]*)\s+(?<type>[\s\S]+)\z",
+            RegexOptions.CultureInvariant);
+
+        private static readonly Regex DeclarationModifier = new Regex(
+            @"\b(?:CONSTANT|COLLATE|CURSOR|ALIAS)\b|%TYPE|%ROWTYPE",
             RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+        // Clauses that either map to the target default or are preserved by the
+        // generated script. Anything else left in the header/trailer is rejected.
+        private static readonly Regex[] DroppedClauses =
+        {
+            new Regex(@"\bLANGUAGE\s+[A-Za-z_][A-Za-z0-9_]*\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant),
+            new Regex(@"\bSECURITY\s+INVOKER\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant),
+            new Regex(@"\bCALLED\s+ON\s+NULL\s+INPUT\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant),
+            new Regex(@"\bPARALLEL\s+UNSAFE\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant),
+            new Regex(@"\bVOLATILE\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)
+        };
 
         public static void Prepare(RoutineScript routine, DatabaseType source, DatabaseType target, string definition)
         {
             if (target == DatabaseType.Sqlite)
                 throw new NotSupportedException("SQLite does not support SQL-defined functions or stored procedures.");
 
+            // MySQL 的例程生成器不输出参数默认值，静默丢弃会改变调用方的可选参数契约。
+            if (target == DatabaseType.MySql && routine.Parameters.Any(parameter => parameter.DefaultValue != null))
+                throw new NotSupportedException("The MySQL generator cannot keep parameter default values; make the default explicit at every call site or use a target that supports it.");
+
             if (source == DatabaseType.Postgres)
             {
-                TranslatePortablePostgresBody(routine, definition);
+                TranslatePortablePostgresRoutine(routine, target, definition);
                 return;
             }
 
@@ -91,41 +117,695 @@ namespace DatabaseConverter.Core
             }
         }
 
-        private static void TranslatePortablePostgresBody(RoutineScript routine, string definition)
+        /// <summary>
+        /// The PostgreSQL grammar parses the signature but not the routine body: it is a
+        /// dollar-quoted literal. Translate the portable subset of that literal and reject
+        /// everything else, so no routine is emitted with a silently changed contract.
+        /// </summary>
+        private static void TranslatePortablePostgresRoutine(RoutineScript routine, DatabaseType target, string definition)
         {
-            var match = PgSimpleRoutine.Match(definition);
-            if (!match.Success || !Regex.IsMatch(definition.Substring(0, match.Groups["tag"].Index) +
-                    definition.Substring(match.Groups["body"].Index + match.Groups["body"].Length + match.Groups["tag"].Length),
-                    @"\bLANGUAGE\s+plpgsql\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
-                throw new NotSupportedException("This PL/pgSQL routine requires a manual rewrite; the converter cannot preserve its body and attributes.");
+            PostgresRoutineText text = ReadDollarQuotedBody(definition);
+            (string parameters, int afterParameters) = ReadParameterList(text.Header);
 
-            string body = match.Groups["body"].Value;
-            var scalar = PgSimpleReturn.Match(body);
-            if (routine.Type == RoutineType.FUNCTION && match.Groups["type"].Success && scalar.Success)
+            if (ParameterMode.IsMatch(parameters))
+                throw Unsupported("OUT, INOUT and VARIADIC parameters lose their direction during conversion; use an explicit result contract.");
+
+            if (parameters.Contains('"'))
+                throw Unsupported("Quoted parameter names cannot be mapped to every target; rename them to unquoted lowercase identifiers.");
+
+            string residue = StripReturnClause(routine, text.Header.Substring(afterParameters));
+            ValidateRoutineOptions(residue + " " + text.Trailer);
+
+            string language = ReadLanguage(text.Header + " " + text.Trailer);
+
+            routine.Statements.Clear();
+
+            if (string.Equals(language, "sql", StringComparison.OrdinalIgnoreCase))
+                AddSqlLanguageBody(routine, text.Body, text.BodyStart);
+            else if (string.Equals(language, "plpgsql", StringComparison.OrdinalIgnoreCase))
+                AddPlPgSqlBody(routine, text.Body, text.BodyStart);
+            else
+                throw Unsupported($"The body language '{language ?? "unspecified"}' is not converted; only SQL and PL/pgSQL bodies are supported.");
+
+            // SELECT ... INTO <variable> 只在 T-SQL 生成器里被当作变量赋值，
+            // PostgreSQL / MySQL / Oracle 的生成器会把它当成建表，必须拒绝。
+            if (target != DatabaseType.SqlServer && routine.Statements.Any(HasSelectInto))
+                throw Unsupported("SELECT ... INTO <variable> only converts to SQL Server; the other targets render INTO as a table name. Rewrite it as a scalar subquery assignment.");
+
+            if (routine.Type == RoutineType.FUNCTION)
             {
-                routine.ReturnDataType = new TokenInfo(CanonicalPostgresType(match.Groups["type"].Value)) { Type = TokenType.DataType };
-                routine.Statements.Add(new ReturnStatement { Value = new TokenInfo(scalar.Groups["value"].Value) });
+                if (routine.Statements.Count == 0 || routine.Statements[^1] is not ReturnStatement { Value: not null })
+                    throw Unsupported("A function body must end with RETURN <expression> so the converted routine still returns a value.");
+
+                if (target == DatabaseType.SqlServer && routine.Statements.Any(IsSqlServerFunctionRestricted))
+                    throw new NotSupportedException("A SQL Server scalar function cannot contain data modification or query statements; move that logic to a procedure and keep the function to a single RETURN expression.");
+            }
+        }
+
+        private static bool HasSelectInto(Statement statement)
+        {
+            return statement is SelectStatement select && select.Intos?.Count > 0;
+        }
+
+        private static bool IsSqlServerFunctionRestricted(Statement statement) => statement switch
+        {
+            InsertStatement or UpdateStatement or DeleteStatement or TruncateStatement => true,
+            SelectStatement select => !(select.Intos?.Count > 0),
+            _ => false
+        };
+
+        #region definition text
+
+        private readonly record struct PostgresRoutineText(string Header, string Body, int BodyStart, string Trailer);
+
+        private static PostgresRoutineText ReadDollarQuotedBody(string definition)
+        {
+            Match open = Regex.Match(definition, @"\bAS\b\s*(?<tag>\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$)",
+                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+            if (!open.Success)
+                throw Unsupported("The routine body must be a dollar-quoted string literal.");
+
+            string tag = open.Groups["tag"].Value;
+            int bodyStart = open.Groups["tag"].Index + tag.Length;
+            int close = definition.IndexOf(tag, bodyStart, StringComparison.Ordinal);
+
+            if (close < 0)
+                throw Unsupported("The dollar-quote tag that closes the routine body is missing.");
+
+            return new PostgresRoutineText(
+                definition.Substring(0, open.Index),
+                definition.Substring(bodyStart, close - bodyStart),
+                bodyStart,
+                definition.Substring(close + tag.Length));
+        }
+
+        private static (string Parameters, int End) ReadParameterList(string header)
+        {
+            int open = header.IndexOf('(');
+
+            if (open < 0)
+                throw Unsupported("The routine parameter list could not be read.");
+
+            int depth = 0;
+
+            for (int i = open; i < header.Length; i++)
+            {
+                char c = header[i];
+
+                if (c == '\'' || c == '"')
+                {
+                    i = SkipQuoted(header, i) - 1;
+                    continue;
+                }
+
+                if (c == '(')
+                {
+                    depth++;
+                    continue;
+                }
+
+                if (c != ')')
+                    continue;
+
+                depth--;
+
+                if (depth == 0)
+                    return (header.Substring(open + 1, i - open - 1), i + 1);
+            }
+
+            throw Unsupported("The routine parameter list is not closed.");
+        }
+
+        private static string StripReturnClause(RoutineScript routine, string afterParameters)
+        {
+            Match returns = Regex.Match(afterParameters, @"\s*RETURNS\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+            if (!returns.Success)
+                return afterParameters;
+
+            string returnType = routine.ReturnDataType?.Symbol?.Trim();
+
+            if (string.IsNullOrEmpty(returnType))
+                throw Unsupported($"The RETURNS clause '{Shorten(afterParameters.Trim())}' cannot be represented; only scalar return types are converted.");
+
+            if (Regex.IsMatch(returnType, @"\ASETOF\b", RegexOptions.IgnoreCase))
+                throw Unsupported("A set-returning function has no equivalent in the supported subset; rewrite it as a table-returning routine.");
+
+            int index = afterParameters.IndexOf(returnType, returns.Index + returns.Length, StringComparison.Ordinal);
+
+            if (index < 0)
+                throw Unsupported("The declared return type could not be matched against the routine header.");
+
+            return afterParameters.Substring(index + returnType.Length);
+        }
+
+        private static void ValidateRoutineOptions(string text)
+        {
+            string residue = text;
+
+            foreach (Regex clause in DroppedClauses)
+                residue = clause.Replace(residue, " ");
+
+            residue = residue.Trim().Trim(';').Trim();
+
+            if (residue.Length > 0)
+                throw Unsupported($"The routine attribute '{Shorten(residue)}' has no target equivalent and would be silently dropped.");
+        }
+
+        private static string ReadLanguage(string text)
+        {
+            Match match = LanguageClause.Match(text);
+
+            return match.Success ? match.Groups["lang"].Value : null;
+        }
+
+        #endregion
+
+        #region body
+
+        private static void AddSqlLanguageBody(RoutineScript routine, string body, int bodyStart)
+        {
+            List<Statement> statements = ParseSqlStatements(routine, body, bodyStart);
+
+            if (routine.Type != RoutineType.FUNCTION)
+            {
+                routine.Statements.AddRange(statements);
                 return;
             }
 
-            var assignment = PgSimpleAssignment.Match(body);
-            if (routine.Type == RoutineType.PROCEDURE && assignment.Success)
+            if (statements.Count > 0 && statements[^1] is SelectStatement select
+                && select.Columns.Count == 1 && IsScalarSelect(select))
             {
-                string name = assignment.Groups["name"].Value;
-                routine.Statements.Add(new DeclareVariableStatement
+                statements.RemoveAt(statements.Count - 1);
+                routine.Statements.AddRange(statements);
+                routine.Statements.Add(new ReturnStatement { Value = select.Columns[0] });
+                return;
+            }
+
+            throw Unsupported("A SQL-language function body must end with a single-column SELECT over its own expressions; a query that reads tables must be rewritten as RETURN (SELECT ...) or a PL/pgSQL body.");
+        }
+
+        /// <summary>
+        /// 只有不读取表的单列 SELECT 才能直接当作 RETURN 值；
+        /// 带 FROM / WHERE / UNION 的查询需要 RETURN (SELECT ...) 语义，当前不生成。
+        /// </summary>
+        private static bool IsScalarSelect(SelectStatement select)
+        {
+            return select.TableName == null
+                && !(select.FromItems?.Count > 0)
+                && !(select.UnionStatements?.Count > 0)
+                && !(select.WithStatements?.Count > 0)
+                && !(select.Intos?.Count > 0)
+                && !(select.GroupBy?.Count > 0)
+                && select.Where == null
+                && select.Having == null;
+        }
+
+        private static void AddPlPgSqlBody(RoutineScript routine, string body, int bodyStart)
+        {
+            int start = SkipTrivia(body, 0);
+            int declareStart = -1;
+            int beginStart;
+
+            if (IsKeywordAt(body, start, "DECLARE"))
+            {
+                declareStart = start + "DECLARE".Length;
+                beginStart = FindKeyword(body, declareStart, "BEGIN");
+
+                if (beginStart < 0)
+                    throw Unsupported("The PL/pgSQL body is missing its BEGIN block.");
+            }
+            else if (IsKeywordAt(body, start, "BEGIN"))
+            {
+                beginStart = start;
+            }
+            else
+            {
+                throw Unsupported("The PL/pgSQL body must start with DECLARE or BEGIN.");
+            }
+
+            int end = body.Length - 1;
+
+            while (end >= 0 && (char.IsWhiteSpace(body[end]) || body[end] == ';'))
+                end--;
+
+            int endStart = end - ("END".Length - 1);
+
+            if (endStart < beginStart
+                || !body.AsSpan(endStart, "END".Length).Equals("END", StringComparison.OrdinalIgnoreCase)
+                || (endStart > 0 && IsWordChar(body[endStart - 1])))
+                throw Unsupported("The PL/pgSQL body must end with a single END statement.");
+
+            if (declareStart >= 0)
+                AddDeclarations(routine, body, declareStart, beginStart, bodyStart);
+
+            foreach ((string statement, int offset) in SplitStatements(body, beginStart + "BEGIN".Length, endStart))
+                AddPlPgSqlStatement(routine, statement, bodyStart + offset);
+        }
+
+        private static void AddDeclarations(RoutineScript routine, string body, int start, int end, int bodyStart)
+        {
+            foreach ((string text, int offset) in SplitStatements(body, start, end))
+            {
+                (int index, int length) = FindAssignmentOperator(text);
+                string head = index < 0 ? text : text.Substring(0, index);
+                string value = index < 0 ? null : text.Substring(index + length);
+
+                Match match = DeclarationHead.Match(head);
+
+                if (!match.Success)
+                    throw Unsupported($"The declaration '{Shorten(text)}' is outside the converted PL/pgSQL subset.");
+
+                string type = match.Groups["type"].Value.Trim();
+
+                if (DeclarationModifier.IsMatch(type))
+                    throw Unsupported($"The declaration '{Shorten(text)}' uses a modifier (CONSTANT, COLLATE, CURSOR, ALIAS, %TYPE, %ROWTYPE) that has no portable equivalent.");
+
+                var declaration = new DeclareVariableStatement
                 {
-                    Name = new TokenInfo(name) { Type = TokenType.VariableName },
-                    DataType = new TokenInfo(CanonicalPostgresType(assignment.Groups["type"].Value))
-                });
+                    Name = new TokenInfo(match.Groups["name"].Value) { Type = TokenType.VariableName },
+                    DataType = new TokenInfo(CanonicalPostgresType(type)) { Type = TokenType.DataType }
+                };
+
+                string defaultValue = value?.Trim();
+
+                if (!string.IsNullOrEmpty(defaultValue))
+                {
+                    int valueOffset = text.IndexOf(defaultValue, index + length, StringComparison.Ordinal);
+
+                    declaration.DefaultValue = TranslateExpression(routine, defaultValue, bodyStart + offset + valueOffset);
+                }
+
+                routine.Statements.Add(declaration);
+            }
+        }
+
+        private static void AddPlPgSqlStatement(RoutineScript routine, string statement, int offset)
+        {
+            switch (LeadingWord(statement).ToUpperInvariant())
+            {
+                case "RETURN":
+                    AddReturn(routine, statement, offset);
+                    return;
+                case "NULL":
+                    return;
+                case "SELECT":
+                case "WITH":
+                case "INSERT":
+                case "UPDATE":
+                case "DELETE":
+                case "TRUNCATE":
+                    routine.Statements.AddRange(ParseSqlStatements(routine, statement, offset));
+                    return;
+            }
+
+            Match assignment = Assignment.Match(statement);
+
+            if (assignment.Success)
+            {
                 routine.Statements.Add(new SetStatement
                 {
-                    Key = new TokenInfo(name) { Type = TokenType.VariableName },
-                    Value = new TokenInfo(assignment.Groups["value"].Value)
+                    Key = new TokenInfo(assignment.Groups["name"].Value) { Type = TokenType.VariableName },
+                    Value = TranslateExpression(routine, assignment.Groups["value"].Value.Trim(),
+                        offset + assignment.Groups["value"].Index)
                 });
+
                 return;
             }
 
-            throw new NotSupportedException("The PL/pgSQL body is outside the supported portable subset; use a target-specific routine.");
+            throw Unsupported($"The statement '{Shorten(statement)}' (IF, LOOP, EXCEPTION, RAISE, EXECUTE, PERFORM, cursors and dynamic SQL are outside the converted subset).");
+        }
+
+        private static void AddReturn(RoutineScript routine, string statement, int offset)
+        {
+            Match match = Regex.Match(statement, @"\ARETURN\b(?<value>[\s\S]*)\z",
+                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+            string raw = match.Groups["value"].Value;
+            string value = raw.Trim();
+
+            if (Regex.IsMatch(value, @"^(?:QUERY|NEXT)\b", RegexOptions.IgnoreCase))
+                throw Unsupported("RETURN QUERY and RETURN NEXT produce a result set, which the supported subset cannot express.");
+
+            if (value.Length == 0)
+            {
+                if (routine.Type == RoutineType.FUNCTION)
+                    throw Unsupported("A function must return a value.");
+
+                routine.Statements.Add(new ReturnStatement());
+                return;
+            }
+
+            int valueOffset = offset + match.Groups["value"].Index + (raw.Length - raw.TrimStart().Length);
+
+            routine.Statements.Add(new ReturnStatement { Value = TranslateExpression(routine, value, valueOffset) });
+        }
+
+        private static List<Statement> ParseSqlStatements(RoutineScript routine, string sql, int offset)
+        {
+            int start = SkipTrivia(sql, 0);
+            string text = sql.Substring(start);
+            int position = offset + start;
+
+            AnalyseResult result = AnalyseCommon(text);
+
+            if (result.HasError || result.Script == null)
+                throw Unsupported($"The body statement '{Shorten(text.Trim())}' could not be parsed as SQL.");
+
+            if (result.Script.Statements.Count == 0)
+                throw Unsupported($"The body statement '{Shorten(text.Trim())}' produced no convertible statement.");
+
+            foreach (Statement statement in result.Script.Statements)
+                ShiftStatement(statement, position);
+
+            AddFunctions(routine, result.Script.Functions, position);
+
+            return result.Script.Statements;
+        }
+
+        private static AnalyseResult AnalyseCommon(string content)
+        {
+            SqlAnalyserBase analyser = TranslateHelper.GetSqlAnalyser(DatabaseType.Postgres, content)
+                ?? throw Unsupported("No PostgreSQL parser is available.");
+
+            analyser.RuleAnalyser.Option.ParseTokenChildren = true;
+            analyser.RuleAnalyser.Option.ExtractFunctions = true;
+            analyser.RuleAnalyser.Option.ExtractFunctionChildren = false;
+
+            return analyser.AnalyseCommon();
+        }
+
+        private static TokenInfo TranslateExpression(RoutineScript routine, string expression, int offset)
+        {
+            AnalyseResult result = AnalyseCommon(ExpressionPrefix + expression);
+
+            if (result.HasError || result.Script == null)
+                throw Unsupported($"The expression '{Shorten(expression)}' could not be parsed.");
+
+            SelectStatement select = result.Script.Statements.OfType<SelectStatement>().FirstOrDefault();
+            ColumnName column = select?.Columns.FirstOrDefault();
+
+            if (column == null || select.Columns.Count != 1)
+                throw Unsupported($"The expression '{Shorten(expression)}' is not a scalar expression.");
+
+            int shift = offset - ExpressionPrefix.Length;
+
+            if (shift < 0)
+                throw Unsupported($"The expression '{Shorten(expression)}' could not be located in the routine definition.");
+
+            // The analysed text is prefixed with "SELECT ", so every index is that much
+            // larger than the offset of the same text inside the routine definition.
+            ShiftToken(column, shift);
+            AddFunctions(routine, result.Script.Functions, shift);
+
+            return column;
+        }
+
+        #endregion
+
+        #region token indices
+
+        private static void ShiftStatement(Statement statement, int shift)
+        {
+            if (shift == 0)
+                return;
+
+            // Extract() 与 Children 递归会覆盖到同一批 token，必须去重，否则索引会被平移两次。
+            var visited = new HashSet<TokenInfo>(ReferenceEqualityComparer.Instance);
+
+            foreach (TokenInfo token in new ScriptTokenExtracter(statement).Extract())
+                ShiftToken(token, shift, visited);
+        }
+
+        private static void ShiftToken(TokenInfo token, int shift, HashSet<TokenInfo> visited)
+        {
+            if (token == null || !visited.Add(token))
+                return;
+
+            ShiftIndices(token, shift);
+
+            foreach (TokenInfo child in token.Children)
+                ShiftToken(child, shift, visited);
+        }
+
+        private static void ShiftToken(TokenInfo token, int shift)
+        {
+            if (token == null)
+                return;
+
+            ShiftIndices(token, shift);
+
+            foreach (TokenInfo child in token.Children)
+                ShiftToken(child, shift);
+        }
+
+        private static void ShiftIndices(TokenInfo token, int shift)
+        {
+            if (shift == 0)
+                return;
+
+            if (token.StartIndex.HasValue)
+                token.StartIndex += shift;
+
+            if (token.StopIndex.HasValue)
+                token.StopIndex += shift;
+        }
+
+        private static void AddFunctions(RoutineScript routine, IEnumerable<TokenInfo> functions, int shift)
+        {
+            foreach (TokenInfo function in functions)
+            {
+                ShiftToken(function, shift);
+
+                if (!routine.Functions.Any(item => item.StartIndex == function.StartIndex && item.StopIndex == function.StopIndex))
+                    routine.Functions.Add(function);
+            }
+        }
+
+        #endregion
+
+        #region scanning helpers
+
+        private static int SkipTrivia(string text, int index)
+        {
+            while (index < text.Length)
+            {
+                if (char.IsWhiteSpace(text[index]))
+                {
+                    index++;
+                    continue;
+                }
+
+                if (text[index] == '-' && index + 1 < text.Length && text[index + 1] == '-')
+                {
+                    int end = text.IndexOf('\n', index);
+                    index = end < 0 ? text.Length : end + 1;
+                    continue;
+                }
+
+                if (text[index] == '/' && index + 1 < text.Length && text[index + 1] == '*')
+                {
+                    int end = text.IndexOf("*/", index + 2, StringComparison.Ordinal);
+                    index = end < 0 ? text.Length : end + 2;
+                    continue;
+                }
+
+                break;
+            }
+
+            return index;
+        }
+
+        private static int SkipQuoted(string text, int index)
+        {
+            char quote = text[index];
+            int i = index + 1;
+
+            while (i < text.Length)
+            {
+                if (text[i] != quote)
+                {
+                    i++;
+                    continue;
+                }
+
+                if (i + 1 < text.Length && text[i + 1] == quote)
+                {
+                    i += 2;
+                    continue;
+                }
+
+                return i + 1;
+            }
+
+            return text.Length;
+        }
+
+        private static bool IsWordChar(char c) => char.IsLetterOrDigit(c) || c == '_' || c == '$';
+
+        private static bool IsKeywordAt(string text, int index, string keyword)
+        {
+            if (index < 0 || index + keyword.Length > text.Length)
+                return false;
+
+            if (!text.AsSpan(index, keyword.Length).Equals(keyword, StringComparison.OrdinalIgnoreCase))
+                return false;
+
+            if (index > 0 && IsWordChar(text[index - 1]))
+                return false;
+
+            return index + keyword.Length >= text.Length || !IsWordChar(text[index + keyword.Length]);
+        }
+
+        private static int FindKeyword(string text, int start, string keyword)
+        {
+            int depth = 0;
+
+            for (int i = start; i < text.Length;)
+            {
+                char c = text[i];
+
+                if (c == '\'' || c == '"')
+                {
+                    i = SkipQuoted(text, i);
+                    continue;
+                }
+
+                int trivia = SkipTrivia(text, i);
+
+                if (trivia > i)
+                {
+                    i = trivia;
+                    continue;
+                }
+
+                if (c == '(' || c == '[')
+                {
+                    depth++;
+                }
+                else if (c == ')' || c == ']')
+                {
+                    depth--;
+                }
+                else if (depth == 0 && char.IsLetter(c) && IsKeywordAt(text, i, keyword))
+                {
+                    return i;
+                }
+
+                i++;
+            }
+
+            return -1;
+        }
+
+        private static string LeadingWord(string text)
+        {
+            int start = SkipTrivia(text, 0);
+
+            if (start >= text.Length || !char.IsLetter(text[start]))
+                return string.Empty;
+
+            int end = start;
+
+            while (end < text.Length && IsWordChar(text[end]))
+                end++;
+
+            return text.Substring(start, end - start);
+        }
+
+        private static List<(string Text, int Offset)> SplitStatements(string text, int start, int end)
+        {
+            var statements = new List<(string, int)>();
+            int depth = 0;
+            int segment = start;
+
+            for (int i = start; i < end; i++)
+            {
+                char c = text[i];
+
+                if (c == '\'' || c == '"')
+                {
+                    i = SkipQuoted(text, i) - 1;
+                    continue;
+                }
+
+                if ((c == '-' || c == '/') && i + 1 < end)
+                {
+                    int trivia = SkipTrivia(text, i);
+
+                    if (trivia > i)
+                    {
+                        i = trivia - 1;
+                        continue;
+                    }
+                }
+
+                if (c == '(' || c == '[')
+                {
+                    depth++;
+                }
+                else if (c == ')' || c == ']')
+                {
+                    depth--;
+                }
+                else if (c == ';' && depth == 0)
+                {
+                    AddSegment(statements, text, segment, i);
+                    segment = i + 1;
+                }
+            }
+
+            AddSegment(statements, text, segment, end);
+
+            return statements;
+        }
+
+        private static void AddSegment(List<(string, int)> statements, string text, int start, int end)
+        {
+            int from = SkipTrivia(text, start);
+            int to = end;
+
+            while (to > from && char.IsWhiteSpace(text[to - 1]))
+                to--;
+
+            if (to <= from)
+                return;
+
+            statements.Add((text.Substring(from, to - from), from));
+        }
+
+        private static (int Index, int Length) FindAssignmentOperator(string text)
+        {
+            int depth = 0;
+
+            for (int i = 0; i < text.Length; i++)
+            {
+                char c = text[i];
+
+                if (c == '\'' || c == '"')
+                {
+                    i = SkipQuoted(text, i) - 1;
+                    continue;
+                }
+
+                if (c == '(' || c == '[') depth++;
+                else if (c == ')' || c == ']') depth--;
+
+                if (depth != 0)
+                    continue;
+
+                if (c == ':' && i + 1 < text.Length && text[i + 1] == '=')
+                    return (i, 2);
+
+                if (c == '=' && (i == 0 || text[i - 1] is not (':' or '<' or '>' or '!' or '=')))
+                    return (i, 1);
+
+                if (char.IsLetter(c) && IsKeywordAt(text, i, "DEFAULT"))
+                    return (i, "DEFAULT".Length);
+            }
+
+            return (-1, 0);
         }
 
         private static string CanonicalPostgresType(string name) => name.ToLowerInvariant() switch
@@ -135,5 +815,17 @@ namespace DatabaseConverter.Core
             "int8" => "bigint",
             var value => value
         };
+
+        private static string Shorten(string text)
+        {
+            string value = Regex.Replace(text, @"\s+", " ").Trim();
+
+            return value.Length <= 120 ? value : value.Substring(0, 117) + "...";
+        }
+
+        private static NotSupportedException Unsupported(string message) =>
+            new NotSupportedException("This PL/pgSQL routine requires a manual rewrite; " + message);
+
+        #endregion
     }
 }

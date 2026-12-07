@@ -378,12 +378,12 @@ internal static class DataTypeConversionChecks
         Assert(Regex.IsMatch(functionDefinition, @"RETURNS\s+int", RegexOptions.IgnoreCase),
             "PostgreSQL 函数的 integer 返回类型应转换为目标库整数类型：" + functionDefinition);
 
-        // 带参数的 PL/pgSQL 函数超出可安全改写的子集，转换层必须显式拒绝，不能输出残缺脚本。
+        // 带参数的 PL/pgSQL 函数现在属于受支持子集：参数类型要映射，正文里的参数引用要改成目标变量。
         var parameterized = new Function
         {
             Name = "f_check_args",
             Definition = """
-                CREATE OR REPLACE FUNCTION public.f_check_args(p1 timestamp without time zone)
+                CREATE OR REPLACE FUNCTION public.f_check_args(p1 timestamp without time zone, p2 integer)
                 RETURNS integer AS $body$
                 BEGIN
                   RETURN 1;
@@ -392,19 +392,15 @@ internal static class DataTypeConversionChecks
                 """,
         };
 
-        bool rejected = false;
+        new ScriptTranslator<Function>(pgSource, tsqlTarget, new[] { parameterized }) { Option = option, AutoMakeupSchemaName = false }.Translate();
 
-        try
-        {
-            new ScriptTranslator<Function>(pgSource, tsqlTarget, new[] { parameterized }) { Option = option, AutoMakeupSchemaName = false }.Translate();
-        }
-        catch (Exception ex) when (ex.Message.Contains("manual rewrite", StringComparison.OrdinalIgnoreCase))
-        {
-            // 转换层把类型不兼容的例程包装成 ScriptConvertException，诊断信息保留在消息中。
-            rejected = true;
-        }
+        string parameterizedDefinition = parameterized.Definition ?? string.Empty;
 
-        Assert(rejected, "带参数的 PL/pgSQL 函数必须以诊断信息显式拒绝，而不是生成不完整脚本。");
+        Assert(parameterizedDefinition.Contains("datetime2", StringComparison.OrdinalIgnoreCase),
+            "带参数函数的 timestamp without time zone 参数应映射为 datetime2：" + parameterizedDefinition);
+        Assert(parameterizedDefinition.Contains("@p1", StringComparison.OrdinalIgnoreCase)
+               && parameterizedDefinition.Contains("@p2", StringComparison.OrdinalIgnoreCase),
+            "带参数函数的参数名应转换为目标变量写法：" + parameterizedDefinition);
     }
 
     private static void Assert(bool condition, string message)

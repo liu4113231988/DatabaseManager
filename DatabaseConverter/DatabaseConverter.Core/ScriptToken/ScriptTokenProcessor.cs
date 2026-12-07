@@ -220,6 +220,13 @@ namespace DatabaseConverter.Core
                                     continue;
                                 }
                             }
+                            else if (this.IsVariableReferenceStatement(statement))
+                            {
+                                // RETURN、赋值和条件里的裸标识符是变量引用，不是列引用。
+                                // 与参数或局部变量同名时必须按变量改写，否则会被当成列名加上引用符
+                                // （例如 PostgreSQL 的 RETURN a + b 生成 [a] + [b]，目标库直接报错）。
+                                this.ReplaceTokenSymbol(this.dictChangedValues, token);
+                            }
                         }
                         else if (tokenType == TokenType.TableName)
                         {
@@ -318,6 +325,17 @@ namespace DatabaseConverter.Core
         }
 
         private static readonly string[] BareFunctionNames = ["SYSDATE", "SYSTIMESTAMP", "CURRENT_DATE"];
+
+        /// <summary>
+        /// 这些语句里出现的裸标识符只能是变量或表达式，不会是列引用，
+        /// 因此可以直接按参数/局部变量的映射改写。
+        /// </summary>
+        private bool IsVariableReferenceStatement(Statement statement)
+        {
+            return this.dictChangedValues.Count > 0
+                && statement is ReturnStatement or SetStatement or IfStatement or WhileStatement
+                    or PrintStatement or RaiseErrorStatement or DeclareVariableStatement;
+        }
 
         /// <summary>
         /// Oracle 的 SYSDATE / SYSTIMESTAMP / CURRENT_DATE 是不带括号的函数，解析阶段会被当成标识符，
@@ -932,6 +950,12 @@ namespace DatabaseConverter.Core
             }
 
             string upperCase = token.Symbol.Trim().ToUpper();
+
+            // 数字字面量不是标识符：RETURN 1、CASE ... THEN 1 这类表达式加引用符会变成 [1]。
+            if (token.Children.Count == 0 && decimal.TryParse(token.Symbol, out _))
+            {
+                return false;
+            }
 
             if (upperCase == "NULL" 
                 || (upperCase.EndsWith(")") && token.Children.Count ==0 ) 
