@@ -591,4 +591,8 @@
 		<source type="xml[]" />
 		<target type="text" />
 	</mapping>
+	<mapping>
+		<source type="smallserial" />
+		<target type="integer" />
+	</mapping>
 </mappings>

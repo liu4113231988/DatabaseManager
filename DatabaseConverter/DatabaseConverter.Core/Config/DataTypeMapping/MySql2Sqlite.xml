@@ -100,10 +100,6 @@
 		<target type="numeric" />
 	</mapping>	
 	<mapping>
-		<source type="point" />
-		<target type="geometry" />
-	</mapping>
-	<mapping>
 		<source type="polygon" />
 		<target type="text" />
 	</mapping>
@@ -153,6 +149,14 @@
 	</mapping>
 	<mapping>
 		<source type="year" />
+		<target type="integer" />
+	</mapping>
+	<mapping>
+		<source type="bool" />
+		<target type="integer" />
+	</mapping>
+	<mapping>
+		<source type="boolean" />
 		<target type="integer" />
 	</mapping>
 </mappings>

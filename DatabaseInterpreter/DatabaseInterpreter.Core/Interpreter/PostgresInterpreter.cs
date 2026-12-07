@@ -1233,7 +1233,7 @@ JOIN pg_catalog.pg_namespace n2 ON c.relnamespace=n2.oid");
                                     newValue = SqlGeometryHelper.ToPostgresGeometry(value as string);
                                 }
                             }
-                            else if (type == typeof(Guid))
+                            else if (type == typeof(Guid) && !dataType.Equals("uuid", StringComparison.OrdinalIgnoreCase))
                             {
                                 newColumnType = typeof(string);
                                 newValue = value.ToString();

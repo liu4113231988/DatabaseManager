@@ -156,4 +156,12 @@
 		<source type="year" />
 		<target type="int" />
 	</mapping>
+	<mapping>
+		<source type="bool" />
+		<target type="smallint" />
+	</mapping>
+	<mapping>
+		<source type="boolean" />
+		<target type="smallint" />
+	</mapping>
 </mappings>

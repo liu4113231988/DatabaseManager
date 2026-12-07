@@ -178,7 +178,7 @@ namespace SqlAnalyser.Core
 
             StringBuilder sb = new StringBuilder();
 
-            sb.AppendLine($"CREATE OR REPLACE VIEW {script.NameWithSchema} AS");
+            sb.AppendLine($"CREATE OR REPLACE VIEW {script.NameWithSchema}{script.ColumnList} AS");
 
             result.BodyStartIndex = sb.Length;
 

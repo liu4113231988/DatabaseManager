@@ -303,6 +303,7 @@ namespace SqlAnalyser.Core
             else if (select != null)
             {
                 script.Statements.AddRange(this.ParseSelectStatement(select.select_statement_standalone()?.select_statement()));
+                script.IsInlineTableFunction = true;
             }
         }
 
@@ -337,6 +338,11 @@ namespace SqlAnalyser.Core
         {
             #region Name
             this.SetScriptName(script, view.simple_name().id_());
+            if (view.column_name_list() != null)
+                script.ColumnNames.AddRange(view.column_name_list().id_().Select(c => c.GetText()));
+            if (view.view_attribute().Length > 0 || view.CHECK() != null)
+                script.UnsupportedOptions = string.Join(", ", view.view_attribute().Select(a => a.GetText())
+                    .Concat(view.CHECK() == null ? Array.Empty<string>() : new[] { "WITH CHECK OPTION" }));
             #endregion
 
             #region Statement
@@ -1230,7 +1236,7 @@ namespace SqlAnalyser.Core
                 {
                     if (terminalNode.Symbol.Type == TSqlParser.OUT || terminalNode.Symbol.Type == TSqlParser.OUTPUT)
                     {
-                        parameterInfo.ParameterType = ParameterType.OUT;
+                        parameterInfo.ParameterType = ParameterType.IN | ParameterType.OUT;
                     }
                 }
             }
@@ -2538,6 +2544,14 @@ namespace SqlAnalyser.Core
                     }
                     else if (functionCall != null)
                     {
+                        if (functionCall.GetChild(0) is ParserRuleContext builtin &&
+                            builtin.GetChild(0).GetText().Equals("CAST", StringComparison.OrdinalIgnoreCase))
+                        {
+                            var castType = builtin.GetRuleContext<Data_typeContext>(0);
+                            if (castType != null)
+                                columnName.DataType = new TokenInfo(castType) { Type = TokenType.DataType };
+                        }
+
                         foreach (var c in functionCall.children)
                         {
                             if (c is Scalar_function_nameContext sfn)

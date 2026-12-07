@@ -65,7 +65,7 @@
 	</mapping>
 	<mapping>
 		<source type="money" />
-		<target type="money" />
+		<target type="numeric" precision="19" scale="4" />
 	</mapping>
 	<mapping>
 		<source type="nchar" />
@@ -103,7 +103,7 @@
 	</mapping>
 	<mapping>
 		<source type="smallmoney" />
-		<target type="money" precision="10" scale="4" />
+		<target type="numeric" precision="10" scale="4" />
 	</mapping>
 	<mapping>
 		<source type="sql_variant" />
@@ -128,7 +128,7 @@
 	</mapping>
 	<mapping>
 		<source type="uniqueidentifier" />
-		<target type="character" length="36" />
+		<target type="uuid" />
 	</mapping>
 	<mapping>
 		<source type="varbinary" />

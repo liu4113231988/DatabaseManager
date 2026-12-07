@@ -111,7 +111,10 @@ namespace DatabaseInterpreter.Core
 
                     List<TableColumn> columns = schemaInfo.TableColumns.Where(item => item.Schema == table.Schema && item.TableName == tableName).OrderBy(item => item.Order).ToList();
 
-                    bool isSelfReference = TableReferenceHelper.IsSelfReference(tableName, schemaInfo.TableForeignKeys);
+                    var selfReference = schemaInfo.TableForeignKeys.FirstOrDefault(item =>
+                        item.Schema == table.Schema && item.TableName == tableName &&
+                        item.ReferencedTableName == tableName &&
+                        (string.IsNullOrEmpty(item.ReferencedSchema) || item.ReferencedSchema == table.Schema));
 
                     TablePrimaryKey primaryKey = schemaInfo.TablePrimaryKeys.FirstOrDefault(item => item.Schema == table.Schema && item.TableName == tableName);
 
@@ -131,14 +134,9 @@ namespace DatabaseInterpreter.Core
 
                     Dictionary<long, List<Dictionary<string, object>>> dictPagedData;
 
-                    if (isSelfReference)
+                    if (selfReference != null)
                     {
-                        var fk = schemaInfo.TableForeignKeys.FirstOrDefault(item =>
-                            item.Schema == table.Schema
-                            && item.TableName == tableName
-                            && item.ReferencedTableName == tableName);
-
-                        var fkc = fk.Columns.FirstOrDefault();
+                        var fkc = selfReference.Columns.FirstOrDefault();
 
                         string referencedColumnName = this.GetQuotedString(fkc.ReferencedColumnName);
                         string columnName = this.GetQuotedString(fkc.ColumnName);

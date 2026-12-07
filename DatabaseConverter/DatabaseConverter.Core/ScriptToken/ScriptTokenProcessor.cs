@@ -160,6 +160,8 @@ namespace DatabaseConverter.Core
                 }
                 else if (routineScript.ReturnTable != null)
                 {
+                    foreach (var column in routineScript.ReturnTable.Columns)
+                        changeDataType(null, column.DataType);
                     if (routineScript.ReturnTable.Name != null && routineScript.ReturnTable.Name.Type == TokenType.VariableName)
                     {
                         changeParaVarName(routineScript.ReturnTable.Name);
@@ -396,7 +398,7 @@ namespace DatabaseConverter.Core
 
                             if (nameInfo.Schema != null)
                             {
-                                schema = this.GetMappedSchema(schema);
+                                schema = this.GetMappedSchema(nameInfo.Schema);
                             }
 
                             return this.GetQuotedFullColumnName(schema, nameInfo.TableName, nameInfo.ColumnName, isTableNameAlias, isColumnNameAlias);
@@ -413,9 +415,9 @@ namespace DatabaseConverter.Core
 
                             bool isAlias = this.IsAlias(token, tokens, TokenType.TableAlias, nameInfo);
 
-                            if (schema != null)
+                            if (nameInfo.Schema != null && !isAlias)
                             {
-                                schema = this.GetMappedSchema(schema);
+                                schema = this.GetMappedSchema(nameInfo.Schema);
                             }
 
                             return this.GetQuotedFullTableName(schema, nameInfo.TableName, isAlias);

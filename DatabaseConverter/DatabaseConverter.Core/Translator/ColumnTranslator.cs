@@ -13,7 +13,6 @@ namespace DatabaseConverter.Core
     public class ColumnTranslator : DbObjectTokenTranslator
     {
         private IEnumerable<TableColumn> columns;
-        private IEnumerable<DataTypeSpecification> sourceDataTypeSpecs;
         private DataTypeTranslator dataTypeTranslator;
         private FunctionTranslator functionTranslator;
         private SequenceTranslator sequenceTranslator;
@@ -23,7 +22,6 @@ namespace DatabaseConverter.Core
         public ColumnTranslator(DbInterpreter sourceInterpreter, DbInterpreter targetInterpreter, IEnumerable<TableColumn> columns) : base(sourceInterpreter, targetInterpreter)
         {
             this.columns = columns;
-            this.sourceDataTypeSpecs = DataTypeManager.GetDataTypeSpecifications(this.sourceDbType);
             this.functionTranslator = new FunctionTranslator(this.sourceDbInterpreter, this.targetDbInterpreter);
             this.dataTypeTranslator = new DataTypeTranslator(this.sourceDbInterpreter, this.targetDbInterpreter);
             this.sequenceTranslator = new SequenceTranslator(this.sourceDbInterpreter, this.targetDbInterpreter);
@@ -66,17 +64,21 @@ namespace DatabaseConverter.Core
             {
                 TableColumn existedColumn = this.GetExistedColumn(column);
 
-                if (existedColumn != null)
+                if (!DataTypeHelper.IsUserDefinedType(column))
                 {
-                    column.DataType = existedColumn.DataType;
-                }
-                else
-                {
-                    if (!DataTypeHelper.IsUserDefinedType(column))
+                    try
                     {
                         TranslateHelper.TranslateTableColumnDataType(this.dataTypeTranslator, column);
                     }
-                }                
+                    catch (NotSupportedException ex)
+                    {
+                        throw new NotSupportedException($"{column.Schema}.{column.TableName}.{column.Name}: {ex.Message}", ex);
+                    }
+                }
+
+                if (existedColumn != null)
+                    this.RequireCompatibleDestination(column, existedColumn);
+
 
                 if (!dataModeOnly)
                 {
@@ -102,7 +104,16 @@ namespace DatabaseConverter.Core
                 return null;
             }
 
-            return this.ExistedTableColumns.FirstOrDefault(item => SchemaInfoHelper.IsSameTableColumnIgnoreCase(item, column));
+            return this.ExistedTableColumns.FirstOrDefault(item => item.Schema == column.Schema &&
+                item.TableName == column.TableName && item.Name == column.Name);
+        }
+
+        internal void RequireCompatibleDestination(TableColumn expected, TableColumn actual)
+        {
+            string expectedType = this.targetDbInterpreter.ParseDataType(expected);
+            string actualType = this.targetDbInterpreter.ParseDataType(actual);
+            if (!string.Equals(expectedType, actualType, StringComparison.OrdinalIgnoreCase))
+                throw new NotSupportedException($"{expected.Schema}.{expected.TableName}.{expected.Name}: expected {expectedType}, but the existing target column uses {actualType}. Explicitly reconcile the target schema before copying data.");
         }
 
         public void ConvertDefaultValue(TableColumn column)
@@ -210,19 +221,7 @@ namespace DatabaseConverter.Core
             {
                 if (this.sourceDbType == DatabaseType.Postgres)
                 {
-                    if (defaultValue.Contains("::")) //remove Postgres type reference
-                    {
-                        string[] items = defaultValue.Split(new string[] { " " }, StringSplitOptions.RemoveEmptyEntries);
-                        List<string> list = new List<string>();
-
-                        foreach (var item in items)
-                        {
-                            list.Add(item.Split(new string[] { "::" }, StringSplitOptions.RemoveEmptyEntries)[0]);
-                        }
-
-                        defaultValue = string.Join(" ", list);
-                        trimedValue = getTrimedValue();
-                    }
+                    TranslateHelper.RequirePortablePostgresExpression(defaultValue, $"default of {column.Schema}.{column.TableName}.{column.Name}");
 
                     if (defaultValue.Trim() == "true" || defaultValue.Trim() == "false")
                     {
@@ -576,10 +575,7 @@ namespace DatabaseConverter.Core
 
             if (this.sourceDbType == DatabaseType.Postgres)
             {
-                if (column.ComputeExp.Contains("::")) //datatype convert operator
-                {
-                    column.ComputeExp = TranslateHelper.RemovePostgresDataTypeConvertExpression(column.ComputeExp, sourceDataTypeSpecs, this.targetDbInterpreter.QuotationLeftChar, this.targetDbInterpreter.QuotationRightChar);
-                }
+                TranslateHelper.RequirePortablePostgresExpression(column.ComputeExp, $"generated column {column.Schema}.{column.TableName}.{column.Name}");
             }
 
             if (computeExp.Contains("concat")) //use "||" instead of "concat"

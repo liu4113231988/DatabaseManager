@@ -125,10 +125,6 @@
 		<target type="clob" />
 	</mapping>
 	<mapping>
-		<source type="text" />
-		<target type="clob" />
-	</mapping>
-	<mapping>
 		<source type="time" />
 		<target type="interval day to second"/>
 	</mapping>
@@ -159,5 +155,13 @@
 	<mapping>
 		<source type="year" />
 		<target type="number" />
+	</mapping>
+	<mapping>
+		<source type="bool" />
+		<target type="smallint" />
+	</mapping>
+	<mapping>
+		<source type="boolean" />
+		<target type="smallint" />
 	</mapping>
 </mappings>

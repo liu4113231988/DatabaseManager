@@ -22,8 +22,8 @@ BEGIN
     RETURN @c;
 END");
 
-        // @@TRANCOUNT 不在 VariableMapping 映射表中，曾原样进入 PostgreSQL 脚本。
-        AssertNoAt("sp_trancount", "Procedure", @"
+        // 无等价语义时不能用 0 伪造结果。
+        AssertRejected("@@TRANCOUNT", @"
 CREATE PROCEDURE [dbo].[sp_tran]
 AS
 BEGIN
@@ -33,7 +33,7 @@ BEGIN
     END
 END");
 
-        AssertNoAt("sp_cursor", "Procedure", @"
+        AssertRejected("cursor", @"
 CREATE PROCEDURE [dbo].[sp_cursor]
 AS
 BEGIN
@@ -117,6 +117,19 @@ END");
             "没有 BEGIN/END 的 ELSE 分支也必须生成。");
         Assert(definition.Contains("__dbm_assignment_row.value_0", StringComparison.OrdinalIgnoreCase),
             "查询结果应在循环体内赋值，而非直接用作循环变量。");
+    }
+
+    private static void AssertRejected(string reason, string sql)
+    {
+        try
+        {
+            Translate("Procedure", sql);
+        }
+        catch (Exception ex) when (ex.Message.Contains(reason, StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+        throw new InvalidOperationException($"Expected an explicit diagnostic: {reason}");
     }
 
     private static void AssertNoAt(string name, string kind, string sql)

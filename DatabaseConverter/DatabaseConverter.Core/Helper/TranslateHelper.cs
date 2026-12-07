@@ -37,25 +37,17 @@ namespace DatabaseConverter.Core
             return str;
         }
 
-        public static string RemovePostgresDataTypeConvertExpression(string value, IEnumerable<DataTypeSpecification> dataTypeSpecifications, char? quotationLeftChar, char? quotationRightChar)
+        internal static void RequirePortablePostgresExpression(string expression, string objectDescription)
         {
-            if (value.Contains("::")) //datatype convert operator
-            {
-                var specs = dataTypeSpecifications.Where(item =>
-                value.ToLower().Contains($"::{item.Name}") ||
-                value.ToLower().Contains($"{quotationLeftChar}{item.Name}{quotationRightChar}")
-                ).OrderByDescending(item => item.Name.Length);
+            if (expression == null || !expression.Contains("::"))
+                return;
 
-                if (specs != null)
-                {
-                    foreach (var spec in specs)
-                    {
-                        value = value.Replace($"::{quotationLeftChar}{spec.Name}{quotationRightChar}", "").Replace($"::{spec.Name}", "");
-                    }
-                }
-            }
-
-            return value;
+            // Parse the original expression in a SELECT so strings/comments
+            // containing "::" are never mistaken for casts.
+            string select = "SELECT " + expression;
+            string normalized = new PostgreSqlRuleAnalyser(select).NormalizePostfixCasts();
+            if (!string.Equals(select, normalized, StringComparison.Ordinal))
+                throw new NotSupportedException($"The PostgreSQL cast in {objectDescription} needs an explicit target expression.");
         }
 
         public static IEnumerable<char> GetTrimChars(params DbInterpreter[] dbInterpreters)
@@ -137,7 +129,7 @@ namespace DatabaseConverter.Core
 
                     if (int.TryParse(argItems[0], out value))
                     {
-                        if (value > 0)
+                        if (value >= 0)
                         {
                             DataTypeSpecification dataTypeSpecification = dbInterpreter.GetDataTypeSpecification(dataTypeName);
 

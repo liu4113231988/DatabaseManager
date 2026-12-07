@@ -102,7 +102,7 @@ namespace SqlAnalyser.Core
 
                     if (parameterType.HasFlag(ParameterType.IN) && parameterType.HasFlag(ParameterType.OUT))
                     {
-                        strParameterType = "IN OUT";
+                        strParameterType = "INOUT";
                     }
                     else if (parameterType != ParameterType.NONE)
                     {
@@ -146,7 +146,7 @@ namespace SqlAnalyser.Core
                 {
                     if (script.Statements.Count > 0 && script.Statements.First() is SelectStatement select)
                     {
-                        sb.AppendLine($"RETURNS TABLE({string.Join(",", select.Columns.Select(item => $"{item.FieldName} character varying"))})");
+                        throw new NotSupportedException("The result column types were not resolved for this PostgreSQL table function.");
                     }
                 }
             }
@@ -223,7 +223,7 @@ namespace SqlAnalyser.Core
 
             StringBuilder sb = new StringBuilder();
 
-            sb.AppendLine($"CREATE OR REPLACE VIEW {script.NameWithSchema} AS");
+            sb.AppendLine($"CREATE OR REPLACE VIEW {script.NameWithSchema}{script.ColumnList} AS");
 
             result.BodyStartIndex = sb.Length;
 

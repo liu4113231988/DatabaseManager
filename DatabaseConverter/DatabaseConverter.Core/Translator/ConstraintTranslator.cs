@@ -10,7 +10,6 @@ namespace DatabaseConverter.Core
     public class ConstraintTranslator : DbObjectTokenTranslator
     {
         private List<TableConstraint> constraints;
-        private IEnumerable<DataTypeSpecification> sourceDataTypeSpecifications;       
 
         internal List<TableColumn> TableCoumns { get; set; }
         public ConstraintTranslator(DbInterpreter sourceDbInterpreter, DbInterpreter targetDbInterpreter, List<TableConstraint> constraints) : base(sourceDbInterpreter, targetDbInterpreter)
@@ -34,8 +33,6 @@ namespace DatabaseConverter.Core
 
             this.LoadMappings();           
 
-            List<TableConstraint> invalidConstraints = new List<TableConstraint>();
-
             foreach (TableConstraint constraint in this.constraints)
             {
                 constraint.Definition = this.ParseDefinition(constraint.Definition);
@@ -46,8 +43,7 @@ namespace DatabaseConverter.Core
                     {
                         if (constraint.Definition.Contains("SYSDATE"))
                         {
-                            invalidConstraints.Add(constraint);
-                            continue;
+                            throw new NotSupportedException($"CHECK {constraint.Schema}.{constraint.TableName}.{constraint.Name} uses SYSDATE, which cannot be used in a portable target check constraint.");
                         }
                     }
 
@@ -134,14 +130,11 @@ namespace DatabaseConverter.Core
                 }
                 else if (this.sourceDbInterpreter.DatabaseType == DatabaseType.Postgres)
                 {
-                    constraint.Definition = constraint.Definition.Replace("NOT VALID", "");
+                    if (Regex.IsMatch(constraint.Definition, @"\s+NOT\s+VALID\s*;?\s*$", RegexOptions.IgnoreCase))
+                        throw new NotSupportedException($"CHECK {constraint.Schema}.{constraint.TableName}.{constraint.Name} is NOT VALID; choose a target validation policy before conversion.");
 
-                    if (constraint.Definition.Contains("::")) //datatype convert operator
-                    {
-                        this.LoadSourceDataTypeSpecifications();                      
-
-                        constraint.Definition = TranslateHelper.RemovePostgresDataTypeConvertExpression(constraint.Definition, this.sourceDataTypeSpecifications, this.targetDbInterpreter.QuotationLeftChar, this.targetDbInterpreter.QuotationRightChar);
-                    }
+                    string checkExpression = Regex.Replace(constraint.Definition, @"^\s*CHECK\s*", "", RegexOptions.IgnoreCase);
+                    TranslateHelper.RequirePortablePostgresExpression(checkExpression, $"CHECK {constraint.Schema}.{constraint.TableName}.{constraint.Name}");
 
                     if (constraint.Definition.Contains("similar_to_escape"))
                     {
@@ -181,17 +174,8 @@ namespace DatabaseConverter.Core
                 }               
             }
 
-            this.constraints.RemoveAll(item => invalidConstraints.Contains(item));
-
             this.FeedbackInfo("End translate constraints.");
         }
 
-        private void LoadSourceDataTypeSpecifications()
-        {
-            if (this.sourceDataTypeSpecifications == null)
-            {
-                this.sourceDataTypeSpecifications = DataTypeManager.GetDataTypeSpecifications(this.sourceDbInterpreter.DatabaseType);
-            }
-        }
     }
 }
