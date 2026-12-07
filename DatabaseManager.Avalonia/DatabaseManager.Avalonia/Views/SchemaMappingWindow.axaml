@@ -14,21 +14,25 @@
                       StatusMessage="{Binding StatusMessage}">
         <ctrl:DialogFrame.Body>
             <DockPanel>
-                <TextBlock DockPanel.Dock="Top" Text="配置源 Schema → 目标 Schema 映射（用于跨库结构转换）"
+                <TextBlock DockPanel.Dock="Top" Text="双击单元格编辑。源 Schema 留空时匹配其余未映射的 Schema。"
                            FontWeight="SemiBold" Margin="0,0,0,10" />
 
                 <!-- 映射列表 -->
                 <Border BorderBrush="{DynamicResource AppDividerBrush}" BorderThickness="1">
-                    <DataGrid ItemsSource="{Binding SchemaMappings}"
+                    <DataGrid x:Name="MappingGrid" ItemsSource="{Binding SchemaMappings}"
                               AutoGenerateColumns="False"
                               GridLinesVisibility="All"
                               IsReadOnly="False"
+                              IsEnabled="{Binding !IsBusy}"
+                              SelectionMode="Single"
                               HeadersVisibility="Column"
                               CanUserResizeColumns="True"
                               ScrollViewer.VerticalScrollBarVisibility="Auto">
                         <DataGrid.Columns>
-                            <DataGridTextColumn Header="源 Schema" Binding="{Binding SourceSchema}" Width="1*" />
-                            <DataGridTextColumn Header="目标 Schema" Binding="{Binding TargetSchema}" Width="1*" />
+                            <DataGridTextColumn Header="源 Schema" x:DataType="vm:SchemaMappingItem"
+                                                Binding="{CompiledBinding SourceSchema, Mode=TwoWay}" Width="1*" />
+                            <DataGridTextColumn Header="目标 Schema" x:DataType="vm:SchemaMappingItem"
+                                                Binding="{CompiledBinding TargetSchema, Mode=TwoWay}" Width="1*" />
                         </DataGrid.Columns>
                     </DataGrid>
                 </Border>
@@ -37,8 +41,8 @@
 
         <ctrl:DialogFrame.Footer>
             <StackPanel Orientation="Horizontal" Spacing="8">
-                <Button Content="＋ 新增映射" Command="{Binding AddSchemaMappingCommand}" />
-                <Button Content="－ 删除选中" Click="BtnRemoveMapping_Click" />
+                <Button Content="＋ 新增映射" Click="BtnAddMapping_Click" IsEnabled="{Binding !IsBusy}" />
+                <Button Content="－ 删除选中" Click="BtnRemoveMapping_Click" IsEnabled="{Binding !IsBusy}" />
                 <Button Content="刷新（自动映射）" Command="{Binding LoadSchemaMappingsCommand}" />
                 <Button Content="关闭" Click="BtnClose_Click" />
             </StackPanel>

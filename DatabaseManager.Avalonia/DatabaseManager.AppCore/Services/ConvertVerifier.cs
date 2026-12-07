@@ -108,8 +108,9 @@ internal sealed class ConvertVerifier
 
         if (targetTable is null)
         {
-            entry.IsSkipped = true;
-            entry.Message = "目标库未找到同名表，跳过校验。";
+            string targetSchemaName = SchemaInfoHelper.GetMappedSchema(sourceTable.Schema, _schemaMappings) ?? sourceTable.Schema;
+            var target = new Table { Schema = targetSchemaName, Name = sourceTable.Name };
+            entry.Message = $"目标库未找到表 {DisplayName(target)}。";
             return;
         }
 
@@ -419,41 +420,15 @@ internal sealed class ConvertVerifier
 
     private Table? FindTargetTable(SchemaInfo targetSchema, Table sourceTable)
     {
-        string? mappedSchema = null;
-
-        var mapping = _schemaMappings.FirstOrDefault(item =>
-            string.Equals(item.SourceSchema, sourceTable.Schema ?? string.Empty, StringComparison.OrdinalIgnoreCase));
-
-        if (mapping is null && string.IsNullOrEmpty(sourceTable.Schema))
-        {
-            mapping = _schemaMappings.FirstOrDefault(item =>
-                string.IsNullOrWhiteSpace(item.SourceSchema)
-                && !string.IsNullOrWhiteSpace(item.TargetSchema));
-        }
-
-        if (!string.IsNullOrWhiteSpace(mapping?.TargetSchema))
-        {
-            mappedSchema = mapping.TargetSchema;
-        }
-
-        if (mappedSchema is not null)
-        {
-            var exact = targetSchema.Tables.FirstOrDefault(table =>
-                string.Equals(table.Name, sourceTable.Name, StringComparison.OrdinalIgnoreCase)
-                && Same(table.Schema, mappedSchema));
-
-            if (exact is not null)
-            {
-                return exact;
-            }
-        }
-
-        var candidates = targetSchema.Tables
-            .Where(table => string.Equals(table.Name, sourceTable.Name, StringComparison.OrdinalIgnoreCase))
-            .ToList();
-
-        return candidates.FirstOrDefault(table => Same(table.Schema, sourceTable.Schema))
-               ?? candidates.FirstOrDefault();
+        string schema = SchemaInfoHelper.GetMappedSchema(sourceTable.Schema, _schemaMappings)
+            ?? sourceTable.Schema;
+        StringComparison comparison = _target.DatabaseType is DatabaseType.Postgres or DatabaseType.KingbaseES
+            ? StringComparison.Ordinal
+            : StringComparison.OrdinalIgnoreCase;
+        return targetSchema.Tables.FirstOrDefault(table =>
+            string.Equals(table.Name, sourceTable.Name, comparison) &&
+            (_target.DatabaseType == DatabaseType.Sqlite ||
+             string.Equals(table.Schema ?? string.Empty, schema ?? string.Empty, comparison)));
     }
 
     private static ValueKind GetValueKind(TableColumn column)
@@ -728,7 +703,10 @@ internal sealed class ConvertVerifier
     private static string FormatFeedback(ConvertTableVerification entry)
     {
         string status = entry.IsVerified ? "一致" : entry.IsSkipped ? "跳过" : "不一致";
-        return $"校验 {entry.SourceTable}：源 {entry.SourceRows} 行 / 目标 {entry.TargetRows} 行，{status}。{entry.Message}";
+        if (string.IsNullOrEmpty(entry.TargetTable))
+            return $"校验 {entry.SourceTable}：{entry.Message}";
+
+        return $"校验 {entry.SourceTable} → {entry.TargetTable}：源 {entry.SourceRows} 行 / 目标 {entry.TargetRows} 行，{status}。{entry.Message}";
     }
 
     private static bool Same(string? left, string? right)

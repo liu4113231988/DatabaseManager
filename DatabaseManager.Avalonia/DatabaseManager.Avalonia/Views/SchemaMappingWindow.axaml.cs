@@ -23,13 +23,26 @@ public partial class SchemaMappingWindow : Window
         _vm = vm;
     }
 
+    private void BtnAddMapping_Click(object? sender, RoutedEventArgs e)
+    {
+        if (_vm is null) return;
+
+        if (!MappingGrid.CommitEdit()) return;
+
+        _vm.AddSchemaMappingCommand.Execute(null);
+        var mapping = _vm.SchemaMappings[^1];
+        MappingGrid.SelectedItem = mapping;
+        MappingGrid.ScrollIntoView(mapping, MappingGrid.Columns[0]);
+        MappingGrid.CurrentColumn = MappingGrid.Columns[0];
+        MappingGrid.Focus();
+        MappingGrid.BeginEdit();
+    }
+
     private void BtnRemoveMapping_Click(object? sender, RoutedEventArgs e)
     {
         if (_vm is null) return;
 
-        // 通过 DataGrid 选中项删除（从可视化树查找绑定了 SchemaMappings 的网格）。
-        if (FindMappingGrid() is { SelectedItem: not null } grid &&
-            grid.SelectedItem is DatabaseManager.AppCore.ViewModels.SchemaMappingItem item)
+        if (MappingGrid.SelectedItem is SchemaMappingItem item)
         {
             _vm.RemoveSchemaMappingCommand.Execute(item);
         }
@@ -39,19 +52,11 @@ public partial class SchemaMappingWindow : Window
         }
     }
 
-    private DataGrid? FindMappingGrid()
+    protected override void OnClosing(WindowClosingEventArgs e)
     {
-        if (_vm is null) return null;
-        foreach (var child in VisualChildren)
-        {
-            if (child is DataGrid dg && ReferenceEquals(dg.ItemsSource, _vm.SchemaMappings))
-                return dg;
-        }
-        return null;
+        e.Cancel = !MappingGrid.CommitEdit();
+        base.OnClosing(e);
     }
 
-    private void BtnClose_Click(object? sender, RoutedEventArgs e)
-    {
-        Close();
-    }
+    private void BtnClose_Click(object? sender, RoutedEventArgs e) => Close();
 }

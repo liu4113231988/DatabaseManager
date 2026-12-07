@@ -3,6 +3,7 @@
         xmlns:ctrl="using:DatabaseManager.Avalonia.Controls"
         xmlns:vm="using:DatabaseManager.AppCore.ViewModels"
         xmlns:models="using:DatabaseManager.AppCore.Models"
+        xmlns:ae="using:AvaloniaEdit"
         x:Class="DatabaseManager.Avalonia.Views.ConvertWindow"
         x:DataType="vm:ConvertViewModel"
         Title="数据库转换"
@@ -107,7 +108,7 @@
                                 <TextBlock DockPanel.Dock="Top" Text="列定义（可编辑数据类型/长度/精度/小数位/默认值）"
                                            FontWeight="Bold" Margin="2,0,0,4" />
                                 <Border Classes="surface" Padding="4">
-                                    <DataGrid ItemsSource="{Binding SelectedPreviewTable.Columns}"
+                                    <DataGrid x:Name="PreviewGrid" ItemsSource="{Binding SelectedPreviewTable.Columns}"
                                               AutoGenerateColumns="False"
                                               GridLinesVisibility="All"
                                               IsReadOnly="False"
@@ -115,12 +116,12 @@
                                               ScrollViewer.HorizontalScrollBarVisibility="Auto"
                                               ScrollViewer.VerticalScrollBarVisibility="Auto">
                                         <DataGrid.Columns>
-                                            <DataGridTextColumn Header="列名" Binding="{Binding Name}" Width="1.2*" IsReadOnly="True" />
-                                            <DataGridTextColumn Header="数据类型" Binding="{Binding DataType}" Width="1.2*" />
-                                            <DataGridTextColumn Header="长度" Binding="{Binding MaxLength}" Width="0.7*" />
-                                            <DataGridTextColumn Header="精度" Binding="{Binding Precision}" Width="0.7*" />
-                                            <DataGridTextColumn Header="小数位" Binding="{Binding Scale}" Width="0.7*" />
-                                            <DataGridTextColumn Header="默认值" Binding="{Binding DefaultValue}" Width="1*" />
+                                            <DataGridTextColumn Header="列名" x:DataType="models:SchemaPreviewColumn" Binding="{CompiledBinding Name}" Width="1.2*" IsReadOnly="True" />
+                                            <DataGridTextColumn Header="数据类型" x:DataType="models:SchemaPreviewColumn" Binding="{CompiledBinding DataType, Mode=TwoWay}" Width="1.2*" />
+                                            <DataGridTextColumn Header="长度" x:DataType="models:SchemaPreviewColumn" Binding="{CompiledBinding MaxLength, Mode=TwoWay}" Width="0.7*" />
+                                            <DataGridTextColumn Header="精度" x:DataType="models:SchemaPreviewColumn" Binding="{CompiledBinding Precision, Mode=TwoWay}" Width="0.7*" />
+                                            <DataGridTextColumn Header="小数位" x:DataType="models:SchemaPreviewColumn" Binding="{CompiledBinding Scale, Mode=TwoWay}" Width="0.7*" />
+                                            <DataGridTextColumn Header="默认值" x:DataType="models:SchemaPreviewColumn" Binding="{CompiledBinding DefaultValue, Mode=TwoWay}" Width="1*" />
                                         </DataGrid.Columns>
                                     </DataGrid>
                                 </Border>
@@ -132,17 +133,17 @@
 
                     <!-- 日志页 -->
                     <TabItem Header="转换日志">
-                        <Border Classes="surface" Padding="4">
-                            <ListBox x:Name="LogList" ItemsSource="{Binding Logs}"
-                                     ScrollViewer.HorizontalScrollBarVisibility="Disabled"
-                                     ScrollViewer.VerticalScrollBarVisibility="Auto">
-                                <ListBox.ItemTemplate>
-                                    <DataTemplate>
-                                        <TextBlock Text="{Binding}" TextWrapping="Wrap" FontFamily="Consolas,Menlo,monospace" FontSize="12" />
-                                    </DataTemplate>
-                                </ListBox.ItemTemplate>
-                            </ListBox>
-                        </Border>
+                        <DockPanel LastChildFill="True">
+                            <Button DockPanel.Dock="Top" HorizontalAlignment="Right" Margin="0,0,0,6"
+                                    Content="复制全部日志" Click="BtnCopyLogs_Click" />
+                            <Border Classes="surface" Padding="4">
+                                <ae:TextEditor x:Name="LogEditor" IsReadOnly="True" WordWrap="True"
+                                               Background="{DynamicResource AppSurfaceBrush}"
+                                               FontFamily="Consolas,Menlo,monospace" FontSize="12"
+                                               HorizontalScrollBarVisibility="Disabled"
+                                               VerticalScrollBarVisibility="Auto" />
+                            </Border>
+                        </DockPanel>
                     </TabItem>
                 </TabControl>
             </DockPanel>
@@ -150,10 +151,10 @@
 
         <ctrl:DialogFrame.Footer>
             <StackPanel Orientation="Horizontal" Spacing="8">
-                <Button Content="Schema 映射" Click="BtnSchemaMapping_Click" />
+                <Button Content="Schema 映射" Click="BtnSchemaMapping_Click" IsEnabled="{Binding !IsBusy}" />
                 <Button Content="生成预览" Command="{Binding PreviewCommand}"
                              IsEnabled="{Binding !IsBusy}" />
-                <Button Content="执行转换" Classes="Primary" Command="{Binding ExecuteCommand}"
+                <Button Content="执行转换" Classes="Primary" Click="BtnExecute_Click"
                              IsEnabled="{Binding !IsBusy}" />
                 <Button Content="取消" Command="{Binding CancelExecuteCommand}"
                              IsEnabled="{Binding IsBusy}"

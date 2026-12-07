@@ -312,13 +312,16 @@ namespace DatabaseConverter.Core
                             {
                                 ArgumentRange? targetScaleRange = DataTypeManager.GetArgumentRange(targetDataTypeSpec, "scale");
 
-                                long scale = dataTypeInfo.Scale == null ? 0 : dataTypeInfo.Scale.Value;
+                                long scale = !string.IsNullOrEmpty(targetMapping.Scale)
+                                    ? long.Parse(targetMapping.Scale)
+                                    : dataTypeInfo.Scale.GetValueOrDefault();
 
                                 if (targetScaleRange.HasValue && scale > targetScaleRange.Value.Max)
                                 {
                                     scale = targetScaleRange.Value.Max;
                                 }
 
+                                dataTypeInfo.Scale = scale;
                                 dataType = dataType.Replace("$scale$", scale.ToString());
                             }
                             else

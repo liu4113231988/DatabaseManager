@@ -1,6 +1,7 @@
 using System.Collections.ObjectModel;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using DatabaseInterpreter.Core;
 using DatabaseInterpreter.Model;
 using DatabaseManager.AppCore.Common;
 using DatabaseManager.AppCore.Models;
@@ -20,6 +21,9 @@ public partial class ConvertViewModel : ToolViewModelBase
     private readonly IConvertService _convertService;
     private readonly ITaskCenterService _taskCenter;
     private TaskRun? _currentRun;
+    private bool _schemaMappingsLoaded;
+    private SchemaInfo? _previewSchema;
+    private List<SchemaMappingInfo> _previewMappings = new();
 
     /// <summary>全部已保存连接（源/目标下拉共用）。</summary>
     public ObservableCollection<ConnectionItem> Connections { get; } = new();
@@ -108,6 +112,28 @@ public partial class ConvertViewModel : ToolViewModelBase
     private ConnectionItem? FindConnection(string? id)
         => Connections.FirstOrDefault(c => c.Id == id);
 
+    partial void OnSourceConnectionChanged(ConnectionItem? oldValue, ConnectionItem? newValue)
+    {
+        if (oldValue?.Id != newValue?.Id || oldValue?.Description != newValue?.Description)
+            ResetSchemaMappings();
+    }
+
+    partial void OnTargetConnectionChanged(ConnectionItem? oldValue, ConnectionItem? newValue)
+    {
+        if (oldValue?.Id != newValue?.Id || oldValue?.Description != newValue?.Description)
+            ResetSchemaMappings();
+    }
+
+    private void ResetSchemaMappings()
+    {
+        _schemaMappingsLoaded = false;
+        SchemaMappings.Clear();
+        InvalidatePreview();
+    }
+
+    public Task EnsureSchemaMappingsLoadedAsync()
+        => _schemaMappingsLoaded ? Task.CompletedTask : LoadSchemaMappingsCommand.ExecuteAsync(null);
+
     /// <summary>加载 Schema 映射（自动映射 + 可编辑）。</summary>
     [RelayCommand]
     private async Task LoadSchemaMappingsAsync()
@@ -138,21 +164,10 @@ public partial class ConvertViewModel : ToolViewModelBase
                 {
                     SourceSchema = mapping.SourceSchema,
                     TargetSchema = mapping.TargetSchema,
-                    SourceSchemas = result.SourceSchemas,
-                    TargetSchemas = result.TargetSchemas,
                 });
             }
 
-            // 无自动映射时，填充一个空白行供用户编辑。
-            if (SchemaMappings.Count == 0)
-            {
-                SchemaMappings.Add(new SchemaMappingItem
-                {
-                    SourceSchemas = result.SourceSchemas,
-                    TargetSchemas = result.TargetSchemas,
-                });
-            }
-
+            _schemaMappingsLoaded = true;
             StatusMessage = $"已加载 Schema 映射：{SchemaMappings.Count} 条（源库 {result.SourceSchemas.Count} 个 Schema / 目标库 {result.TargetSchemas.Count} 个 Schema）。";
         }
         catch (Exception ex)
@@ -169,33 +184,43 @@ public partial class ConvertViewModel : ToolViewModelBase
     [RelayCommand]
     private void AddSchemaMapping()
     {
-        var sourceSchemas = SchemaMappings.FirstOrDefault()?.SourceSchemas ?? new List<string>();
-        var targetSchemas = SchemaMappings.FirstOrDefault()?.TargetSchemas ?? new List<string>();
-
-        SchemaMappings.Add(new SchemaMappingItem
-        {
-            SourceSchemas = sourceSchemas,
-            TargetSchemas = targetSchemas,
-        });
+        _schemaMappingsLoaded = true;
+        SchemaMappings.Add(new SchemaMappingItem());
+        StatusMessage = $"当前有 {SchemaMappings.Count} 条 Schema 映射。";
     }
 
     /// <summary>移除指定 Schema 映射。</summary>
     [RelayCommand]
     private void RemoveSchemaMapping(SchemaMappingItem? item)
     {
-        if (item is not null)
+        if (item is not null && SchemaMappings.Remove(item))
         {
-            SchemaMappings.Remove(item);
+            StatusMessage = $"当前有 {SchemaMappings.Count} 条 Schema 映射。";
         }
     }
 
     /// <summary>防止重复预览的守卫（已成功执行过预览，即使 0 表也不再重复触发）。</summary>
     private bool _previewCompleted;
 
-    /// <summary>NeedPreview 开关切换时重置预览完成守卫，允许重新预览。</summary>
-    partial void OnNeedPreviewChanged(bool value)
+    partial void OnCreateSchemaIfNotExistsChanged(bool value) => InvalidatePreview();
+
+    public void InvalidatePreviewIfMappingsChanged()
+    {
+        var current = GetSchemaMappings();
+        if (!current.Select(m => (m.SourceSchema, m.TargetSchema))
+                .SequenceEqual(_previewMappings.Select(m => (m.SourceSchema, m.TargetSchema))))
+        {
+            InvalidatePreview();
+        }
+    }
+
+    private void InvalidatePreview()
     {
         _previewCompleted = false;
+        _previewSchema = null;
+        HasPreview = false;
+        PreviewTables.Clear();
+        SelectedPreviewTable = null;
     }
 
     /// <summary>生成转换预览（目标 Schema 结构，不执行转换）。</summary>
@@ -208,9 +233,13 @@ public partial class ConvertViewModel : ToolViewModelBase
             return;
         }
 
+        if (!ValidateSchemaMappings())
+            return;
+
+        IsBusy = true;
         IsPreviewing = true;
         StatusMessage = string.Empty;
-        _previewCompleted = false;
+        InvalidatePreview();
 
         // 预览在后台线程执行：Progress 在创建时捕获 UI 上下文，逐条封送回 UI 线程实时追加日志。
         IProgress<string> logProgress = new Progress<string>(AppendLog);
@@ -221,6 +250,7 @@ public partial class ConvertViewModel : ToolViewModelBase
             var options = BuildOptions();
             options.NeedPreview = true;
 
+            _previewMappings = GetSchemaMappings();
             AppendLog("正在生成 Schema 预览...");
             var result = await _convertService.PreviewAsync(
                 SourceConnection,
@@ -233,12 +263,12 @@ public partial class ConvertViewModel : ToolViewModelBase
                 // 错误详情只写入转换日志（保持多行可读），状态栏只给简短提示，避免单独占据一块面板。
                 StatusMessage = "生成预览失败，详见转换日志。";
                 AppendLog(result.Message);
-                HasPreview = false;
-                PreviewTables.Clear();
                 return;
             }
 
-            PopulatePreviewTables(result.TranslatedSchemaInfo);
+            _previewSchema = result.TranslatedSchemaInfo;
+            PopulatePreviewTables(_previewSchema);
+            SelectedPreviewTable = PreviewTables.FirstOrDefault();
             // 即使 0 表也标记为预览成功（避免 NeedPreview 分支重复触发形成死循环）。
             _previewCompleted = true;
             HasPreview = true;
@@ -251,54 +281,33 @@ public partial class ConvertViewModel : ToolViewModelBase
         {
             StatusMessage = "生成预览失败，详见转换日志。";
             AppendLog(ex.ToString());
-            HasPreview = false;
-            PreviewTables.Clear();
         }
         finally
         {
             IsPreviewing = false;
+            IsBusy = false;
         }
     }
 
     /// <summary>从当前预览编辑状态重建目标 Schema（将预览列编辑写回翻译结构）。</summary>
     private SchemaInfo? BuildEditedTargetSchema()
     {
-        if (!HasPreview || PreviewTables.Count == 0)
+        if (_previewSchema is null)
             return null;
 
-        var schemaInfo = new SchemaInfo();
-
-        foreach (var previewTable in PreviewTables)
+        var schemaInfo = SchemaInfoHelper.Clone(_previewSchema);
+        var edits = PreviewTables.SelectMany(table => table.Columns)
+            .ToDictionary(edit => (edit.SourceColumn.Schema, edit.SourceColumn.TableName, edit.Name));
+        foreach (var column in schemaInfo.TableColumns)
         {
-            schemaInfo.Tables.Add(new Table
-            {
-                Schema = string.IsNullOrEmpty(previewTable.Schema) ? null : previewTable.Schema,
-                Name = previewTable.Name,
-            });
+            if (!edits.TryGetValue((column.Schema, column.TableName, column.Name), out var edit))
+                continue;
 
-            foreach (var col in previewTable.Columns)
-            {
-                // 克隆后回写，避免污染预览源对象
-                var src = col.SourceColumn;
-                var tableColumn = new DatabaseInterpreter.Model.TableColumn
-                {
-                    Name = src.Name,
-                    Schema = src.Schema,
-                    TableName = src.TableName,
-                    DataType = col.DataType,
-                    DataTypeSchema = src.DataTypeSchema,
-                    MaxLength = col.MaxLength,
-                    Precision = col.Precision,
-                    Scale = col.Scale,
-                    DefaultValue = string.IsNullOrEmpty(col.DefaultValue) ? null : col.DefaultValue,
-                    IsNullable = src.IsNullable,
-                    IsIdentity = src.IsIdentity,
-                    ComputeExp = src.ComputeExp,
-                    Order = src.Order,
-                    Comment = src.Comment,
-                };
-                schemaInfo.TableColumns.Add(tableColumn);
-            }
+            column.DataType = edit.DataType;
+            column.MaxLength = edit.MaxLength;
+            column.Precision = edit.Precision;
+            column.Scale = edit.Scale;
+            column.DefaultValue = string.IsNullOrEmpty(edit.DefaultValue) ? null : edit.DefaultValue;
         }
 
         return schemaInfo;
@@ -321,8 +330,7 @@ public partial class ConvertViewModel : ToolViewModelBase
             };
 
             var columns = schemaInfo.TableColumns
-                .Where(c => string.Equals(c.TableName, table.Name, StringComparison.OrdinalIgnoreCase)
-                            && (string.IsNullOrEmpty(table.Schema) || string.Equals(c.Schema, table.Schema, StringComparison.OrdinalIgnoreCase)))
+                .Where(c => c.TableName == table.Name && c.Schema == table.Schema)
                 .OrderBy(c => c.Order)
                 .ToList();
 
@@ -336,40 +344,12 @@ public partial class ConvertViewModel : ToolViewModelBase
                     Precision = column.Precision,
                     Scale = column.Scale,
                     DefaultValue = column.DefaultValue ?? string.Empty,
-                    // 深拷贝源列，避免后续编辑通过引用污染翻译器的原始 SchemaInfo。
-                    SourceColumn = CloneTableColumn(column),
+                    SourceColumn = column,
                 });
             }
 
             PreviewTables.Add(previewTable);
         }
-    }
-
-    /// <summary>深拷贝 TableColumn（仅拷贝会参与后续写回的关键字段）。</summary>
-    private static TableColumn CloneTableColumn(TableColumn src)
-    {
-        return new TableColumn
-        {
-            Name = src.Name,
-            Schema = src.Schema,
-            TableName = src.TableName,
-            DataType = src.DataType,
-            DataTypeSchema = src.DataTypeSchema,
-            MaxLength = src.MaxLength,
-            Precision = src.Precision,
-            Scale = src.Scale,
-            DefaultValue = src.DefaultValue,
-            IsNullable = src.IsNullable,
-            IsIdentity = src.IsIdentity,
-            ComputeExp = src.ComputeExp,
-            IsUserDefined = src.IsUserDefined,
-            IsPersisted = src.IsPersisted,
-            IsGeneratedAlways = src.IsGeneratedAlways,
-            ScriptComment = src.ScriptComment,
-            Values = src.Values,
-            Order = src.Order,
-            Comment = src.Comment,
-        };
     }
 
     /// <summary>请求取消正在执行的转换（经任务中心令牌）。</summary>
@@ -404,15 +384,14 @@ public partial class ConvertViewModel : ToolViewModelBase
             return;
         }
 
-        // 勾选预览时，先生成预览供用户确认（使用 _previewCompleted 守卫，避免 0 表时重复触发）。
-        if (NeedPreview && !_previewCompleted)
+        if (!ValidateSchemaMappings())
+            return;
+
+        InvalidatePreviewIfMappingsChanged();
+        if (NeedPreview && SelectedMode.Value != ConvertMode.Data && !_previewCompleted)
         {
             await PreviewAsync();
-            if (!_previewCompleted)
-            {
-                StatusMessage = "预览生成失败，请检查连接与选项。";
-                return;
-            }
+            return;
         }
 
         IsBusy = true;
@@ -436,7 +415,7 @@ public partial class ConvertViewModel : ToolViewModelBase
                 options.NeedPreview = false;
 
                 // 若已生成预览并编辑，则基于编辑后的目标 Schema 执行转换。
-                var editedSchema = BuildEditedTargetSchema();
+                var editedSchema = mode == ConvertMode.Data ? null : BuildEditedTargetSchema();
 
                 // 转换过程反馈在后台线程触发：Progress 封送回 UI 线程实时刷入 Logs，
                 // 同时经 run.Report 封送进任务中心的任务日志。
@@ -468,26 +447,23 @@ public partial class ConvertViewModel : ToolViewModelBase
                 if (result.IsCanceled)
                 {
                     StatusMessage = "转换已取消。";
-                    run.ResultSummary = "转换已取消。";
+                    AppendLog(StatusMessage);
+                    throw new OperationCanceledException(ct);
                 }
-                else if (result.ResultType == ConvertResultType.Error)
+
+                if (result.ResultType == ConvertResultType.Error)
                 {
-                    // 错误详情（可能含多行 SQL/堆栈）作为日志追加，状态栏与任务摘要保持简短。
-                    StatusMessage = "转换失败，详见转换日志。";
-                    AppendLog(result.Message);
-                    run.ResultSummary = "转换失败，详见转换日志。";
+                    throw new InvalidOperationException(result.Message);
                 }
-                else
-                {
-                    StatusMessage = result.Message;
-                    AppendLog(result.Message);
-                    run.ResultSummary = result.Message;
-                }
+
+                StatusMessage = result.Message;
+                AppendLog(result.Message);
+                run.ResultSummary = result.Message;
             }
-            catch (Exception ex)
+            catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 StatusMessage = "转换失败，详见转换日志。";
-                AppendLog(ex.ToString());
+                AppendLog(ex.Message);
                 throw;
             }
             finally
@@ -510,22 +486,42 @@ public partial class ConvertViewModel : ToolViewModelBase
             CreateSchemaIfNotExists = CreateSchemaIfNotExists,
             VerifyMode = VerifyAfterConvert ? ConvertVerifyMode.Checksum : ConvertVerifyMode.None,
             NeedPreview = NeedPreview,
-            SchemaMappings = SchemaMappings
-                .Where(m => !string.IsNullOrWhiteSpace(m.SourceSchema) || !string.IsNullOrWhiteSpace(m.TargetSchema))
-                .Select(m => new SchemaMappingInfo
-                {
-                    SourceSchema = m.SourceSchema,
-                    TargetSchema = m.TargetSchema,
-                })
-                .ToList(),
+            SchemaMappings = GetSchemaMappings(),
         };
+    }
+
+    private List<SchemaMappingInfo> GetSchemaMappings()
+        => SchemaMappings
+            .Where(m => !string.IsNullOrWhiteSpace(m.TargetSchema))
+            .Select(m => new SchemaMappingInfo
+            {
+                SourceSchema = m.SourceSchema?.Trim() ?? string.Empty,
+                TargetSchema = m.TargetSchema.Trim(),
+            })
+            .ToList();
+
+    private bool ValidateSchemaMappings()
+    {
+        if (SchemaMappings.Any(m => !string.IsNullOrWhiteSpace(m.SourceSchema) && string.IsNullOrWhiteSpace(m.TargetSchema)))
+        {
+            StatusMessage = "请为每个已填写的源 Schema 指定目标 Schema。";
+            return false;
+        }
+
+        if (GetSchemaMappings().GroupBy(m => m.SourceSchema).Any(group => group.Count() > 1))
+        {
+            StatusMessage = "同一个源 Schema 只能配置一条映射。";
+            return false;
+        }
+
+        return true;
     }
 }
 
 /// <summary>转换模式下拉选项。</summary>
 public sealed record ConvertModeOption(string Value, string DisplayName);
 
-/// <summary>Schema 映射项（UI 友好，含可选 Schema 列表）。</summary>
+/// <summary>可编辑的 Schema 映射项。</summary>
 public class SchemaMappingItem : ObservableObject
 {
     private string _sourceSchema = string.Empty;
@@ -544,10 +540,4 @@ public class SchemaMappingItem : ObservableObject
         get => _targetSchema;
         set => SetProperty(ref _targetSchema, value);
     }
-
-    /// <summary>可选的源 Schema 列表。</summary>
-    public List<string> SourceSchemas { get; set; } = new();
-
-    /// <summary>可选的目标 Schema 列表。</summary>
-    public List<string> TargetSchemas { get; set; } = new();
 }

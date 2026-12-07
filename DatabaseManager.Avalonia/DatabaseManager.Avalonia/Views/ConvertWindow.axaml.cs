@@ -1,6 +1,7 @@
 using System.Collections.Specialized;
 using Avalonia.Controls;
 using Avalonia.Controls.Templates;
+using Avalonia.Input.Platform;
 using Avalonia.Interactivity;
 using Avalonia.Threading;
 using DatabaseManager.AppCore.Models;
@@ -17,6 +18,7 @@ public partial class ConvertWindow : Window
 {
     private readonly ConvertViewModel? _vm;
     private bool _closeConfirmed;
+    private bool _logScrollPending;
 
     public ConvertWindow()
     {
@@ -39,7 +41,9 @@ public partial class ConvertWindow : Window
 
         if (_vm is not null)
         {
+            LogEditor.Text = string.Join(Environment.NewLine, _vm.Logs);
             _vm.Logs.CollectionChanged += Logs_CollectionChanged;
+            _vm.PropertyChanged += ViewModel_PropertyChanged;
         }
 
         await RefreshAsync();
@@ -57,14 +61,36 @@ public partial class ConvertWindow : Window
         if (_vm is not null)
         {
             _vm.Logs.CollectionChanged -= Logs_CollectionChanged;
+            _vm.PropertyChanged -= ViewModel_PropertyChanged;
         }
     }
 
     private void Logs_CollectionChanged(object? sender, NotifyCollectionChangedEventArgs e)
     {
-        if (e.Action == NotifyCollectionChangedAction.Add)
+        if (_vm is null) return;
+
+        if (e.Action == NotifyCollectionChangedAction.Add && e.NewItems is { } items)
         {
+            var document = LogEditor.Document;
+            var separator = document.TextLength == 0 ? string.Empty : Environment.NewLine;
+            document.Insert(document.TextLength, separator + string.Join(Environment.NewLine, items.Cast<string>()));
             ScrollLogsToEnd();
+        }
+        else
+        {
+            LogEditor.Text = string.Join(Environment.NewLine, _vm.Logs);
+        }
+    }
+
+    private void ViewModel_PropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName == nameof(ConvertViewModel.IsConverting) && _vm is { IsConverting: true })
+        {
+            MainTabs.SelectedIndex = 1;
+        }
+        else if (e.PropertyName == nameof(ConvertViewModel.HasPreview) && _vm is { HasPreview: true })
+        {
+            MainTabs.SelectedIndex = 0;
         }
     }
 
@@ -72,23 +98,25 @@ public partial class ConvertWindow : Window
     {
         // XAML 初始化阶段也可能触发选择变更，此时控件字段尚未赋值，不能访问 MainTabs。
         // 切换到“转换日志”页时，直接定位到最新日志。
-        if (sender is TabControl { SelectedIndex: 1 })
+        if (ReferenceEquals(sender, e.Source) && sender is TabControl { SelectedIndex: 1 })
         {
             ScrollLogsToEnd();
         }
     }
 
-    /// <summary>把日志列表滚动到底部；延后到布局完成后执行，确保新增项已生成容器。</summary>
     private void ScrollLogsToEnd()
     {
-        if (_vm is null || _vm.Logs.Count == 0)
+        if (_logScrollPending || _vm is null || _vm.Logs.Count == 0 || MainTabs?.SelectedIndex != 1)
             return;
 
+        _logScrollPending = true;
         Dispatcher.UIThread.Post(() =>
         {
-            if (_vm.Logs.Count > 0)
+            _logScrollPending = false;
+            if (IsVisible && MainTabs.SelectedIndex == 1 &&
+                !LogEditor.IsKeyboardFocusWithin && LogEditor.SelectionLength == 0)
             {
-                LogList.ScrollIntoView(_vm.Logs[^1]);
+                LogEditor.ScrollToEnd();
             }
         }, DispatcherPriority.Background);
     }
@@ -186,11 +214,27 @@ public partial class ConvertWindow : Window
             return;
         }
 
-        // 先加载 Schema 列表与自动映射。
-        await _vm.LoadSchemaMappingsCommand.ExecuteAsync(null);
+        await _vm.EnsureSchemaMappingsLoadedAsync();
 
         var dialog = new SchemaMappingWindow(_vm);
         await dialog.ShowDialog<object?>(this);
+        _vm.InvalidatePreviewIfMappingsChanged();
+    }
+
+    private async void BtnExecute_Click(object? sender, RoutedEventArgs e)
+    {
+        if (_vm is not null && PreviewGrid.CommitEdit() && _vm.ExecuteCommand.CanExecute(null))
+        {
+            await _vm.ExecuteCommand.ExecuteAsync(null);
+        }
+    }
+
+    private async void BtnCopyLogs_Click(object? sender, RoutedEventArgs e)
+    {
+        if (Clipboard is { } clipboard && LogEditor.Document.TextLength > 0)
+        {
+            await clipboard.SetTextAsync(LogEditor.Text);
+        }
     }
 
     private async void BtnRefresh_Click(object? sender, RoutedEventArgs e)

@@ -542,81 +542,30 @@ namespace DatabaseInterpreter.Core
 
         public static void MapDatabaseObjectSchema(SchemaInfo schemaInfo, List<SchemaMappingInfo> mappings)
         {
-            foreach (var mapping in mappings)
+            string Map(string schema) => GetMappedSchema(schema, mappings) ?? schema;
+            void MapObject(DatabaseObject item) => item.Schema = Map(item.Schema);
+
+            schemaInfo.Tables.ForEach(MapObject);
+            schemaInfo.Views.ForEach(MapObject);
+            schemaInfo.TableColumns.ForEach(MapObject);
+            schemaInfo.TablePrimaryKeys.ForEach(MapObject);
+            schemaInfo.TableForeignKeys.ForEach(item =>
             {
-                bool isAllSourceSchema = string.IsNullOrEmpty(mapping.SourceSchema);
-                string targetSchema = mapping.TargetSchema;
-
-                var tables = schemaInfo.Tables.Where(item => item.Schema == mapping.SourceSchema || isAllSourceSchema).ToList();
-                tables.ForEach(item => item.Schema = targetSchema);
-
-                var views = schemaInfo.Views.Where(item => item.Schema == mapping.SourceSchema || isAllSourceSchema).ToList();
-                views.ForEach(item => item.Schema = targetSchema);
-
-                var columns = schemaInfo.TableColumns.Where(item => item.Schema == mapping.SourceSchema || isAllSourceSchema).ToList();
-                columns.ForEach(item => item.Schema = targetSchema);
-
-                var primaryKeys = schemaInfo.TablePrimaryKeys.Where(item => item.Schema == mapping.SourceSchema || isAllSourceSchema).ToList();
-                primaryKeys.ForEach(item => item.Schema = targetSchema);
-
-                var foreignKeys = schemaInfo.TableForeignKeys.Where(item => item.Schema == mapping.SourceSchema || isAllSourceSchema).ToList();
-                foreignKeys.ForEach(item =>
-                {
-                    if (item.Schema == item.ReferencedSchema)
-                    {
-                        item.ReferencedSchema = targetSchema;
-                    }
-                    else
-                    {
-                        item.ReferencedSchema = mappings.FirstOrDefault(t => t.SourceSchema == item.ReferencedSchema)?.TargetSchema;
-
-                        if (item.ReferencedSchema == null)
-                        {
-                            item.ReferencedSchema = targetSchema;
-                        }
-                    }
-                    item.Schema = targetSchema;
-                });
-
-                var indexes = schemaInfo.TableIndexes.Where(item => item.Schema == mapping.SourceSchema || isAllSourceSchema).ToList();
-                indexes.ForEach(item => item.Schema = targetSchema);
-
-                var constraints = schemaInfo.TableConstraints.Where(item => item.Schema == mapping.SourceSchema || isAllSourceSchema).ToList();
-                constraints.ForEach(item => item.Schema = targetSchema);
-
-                var triggers = schemaInfo.TableTriggers.Where(item => item.Schema == mapping.SourceSchema || isAllSourceSchema).ToList();
-                triggers.ForEach(item => item.Schema = targetSchema);
-
-                var userDefinedTypes = schemaInfo.UserDefinedTypes.Where(item => item.Schema == mapping.SourceSchema || isAllSourceSchema).ToList();
-                userDefinedTypes.ForEach(item => item.Schema = targetSchema);
-
-                var functions = schemaInfo.Functions.Where(item => item.Schema == mapping.SourceSchema || isAllSourceSchema).ToList();
-                functions.ForEach(item => item.Schema = targetSchema);
-
-                var procedures = schemaInfo.Procedures.Where(item => item.Schema == mapping.SourceSchema || isAllSourceSchema).ToList();
-                procedures.ForEach(item => item.Schema = targetSchema);
-
-                var sequences = schemaInfo.Sequences.Where(item => item.Schema == mapping.SourceSchema || isAllSourceSchema).ToList();
-                sequences.ForEach(item => item.Schema = targetSchema);
-            }
+                item.ReferencedSchema = Map(item.ReferencedSchema ?? item.Schema);
+                MapObject(item);
+            });
+            schemaInfo.TableIndexes.ForEach(MapObject);
+            schemaInfo.TableConstraints.ForEach(MapObject);
+            schemaInfo.TableTriggers.ForEach(MapObject);
+            schemaInfo.UserDefinedTypes.ForEach(MapObject);
+            schemaInfo.Functions.ForEach(MapObject);
+            schemaInfo.Procedures.ForEach(MapObject);
+            schemaInfo.Sequences.ForEach(MapObject);
         }
 
-        public static string GetMappedSchema(string schema, List<SchemaMappingInfo> schemaMappings)
-        {
-            if (schema == null)
-            {
-                return null;
-            }
-
-            string mappedSchema = schemaMappings.FirstOrDefault(item => item.SourceSchema.ToUpper() == schema.ToUpper())?.TargetSchema;
-
-            if (mappedSchema == null)
-            {
-                mappedSchema = schemaMappings.FirstOrDefault(item => string.IsNullOrEmpty(item.SourceSchema))?.TargetSchema;
-            }
-
-            return mappedSchema;
-        }
+        public static string GetMappedSchema(string schema, IReadOnlyList<SchemaMappingInfo> schemaMappings)
+            => schemaMappings.FirstOrDefault(item => item.SourceSchema == schema)?.TargetSchema
+                ?? schemaMappings.FirstOrDefault(item => string.IsNullOrEmpty(item.SourceSchema))?.TargetSchema;
 
         public static SchemaInfo GetSchemaInfoByDbObject(DatabaseObject dbObject)
         {

@@ -21,11 +21,11 @@
 	</mapping>
 	<mapping>
 		<source type="datetime" />
-		<target type="timestamp without time zone" />
+		<target type="timestamp without time zone" scale="3" />
 	</mapping>
 	<mapping>
 		<source type="datetime2" />
-		<target type="timestamp with time zone" />
+		<target type="timestamp without time zone" />
 	</mapping>
 	<mapping>
 		<source type="datetimeoffset" />

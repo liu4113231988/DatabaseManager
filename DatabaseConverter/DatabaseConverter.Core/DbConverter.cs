@@ -73,6 +73,8 @@ namespace DatabaseConverter.Core
         {
             this.isBusy = false;
             this.hasError = false;
+            this.transaction = null;
+            cancellationToken.ThrowIfCancellationRequested();
 
             DbConvertResult result = new DbConvertResult();
 
@@ -242,60 +244,45 @@ namespace DatabaseConverter.Core
 
             DbScriptGenerator targetDbScriptGenerator = DbScriptGeneratorHelper.GetDbScriptGenerator(targetDbInterpreter);
 
-            #region Create schema if not exists
+            #region Resolve Schema mappings
 
-            if (!dataModeOnly && this.Option.CreateSchemaIfNotExists && (targetDbType == DatabaseType.SqlServer || targetDbType == DatabaseType.Postgres || targetDbType == DatabaseType.KingbaseES))
+            bool createSchemas = !dataModeOnly && this.Option.CreateSchemaIfNotExists &&
+                (targetDbType == DatabaseType.SqlServer || targetDbType == DatabaseType.Postgres || targetDbType == DatabaseType.KingbaseES);
+            var mappings = this.Option.SchemaMappings;
+            if (createSchemas && sourceDbType != DatabaseType.Sqlite)
             {
-                using (DbConnection dbConnection = targetDbInterpreter.CreateConnection())
+                var sourceSchemas = (await sourceDbInterpreter.GetDatabaseSchemasAsync()).Select(item => item.Name);
+                foreach (var sourceSchema in sourceSchemas)
                 {
-                    if (dbConnection.State != ConnectionState.Open)
+                    if (SchemaInfoHelper.GetMappedSchema(sourceSchema, mappings) == null)
                     {
-                        await dbConnection.OpenAsync();
+                        mappings.Add(new SchemaMappingInfo
+                        {
+                            SourceSchema = sourceSchema,
+                            TargetSchema = sourceSchema == sourceDbInterpreter.DefaultSchema ? targetDbInterpreter.DefaultSchema : sourceSchema
+                        });
                     }
-
-                    #region Schema handle
-                    if (sourceDbType != DatabaseType.Sqlite)
-                    {
-                        var sourceSchemas = (await sourceDbInterpreter.GetDatabaseSchemasAsync()).Select(item => item.Name);
-                        var targetSchemas = (await targetDbInterpreter.GetDatabaseSchemasAsync(dbConnection)).Select(item => item.Name);
-
-                        var notExistsSchemas = sourceSchemas.Where(item => item != sourceDbInterpreter.DefaultSchema).Select(item => item)
-                             .Union(this.Option.SchemaMappings.Select(item => item.TargetSchema))
-                             .Except(targetSchemas.Select(item => item)).Distinct();
-
-                        foreach (var schemaName in notExistsSchemas)
-                        {
-                            string createSchemaScript = targetDbScriptGenerator.CreateSchema(new DatabaseSchema() { Name = schemaName }).Content;
-
-                            await targetDbInterpreter.ExecuteNonQueryAsync(dbConnection, GetCommandInfo(createSchemaScript, cancellationToken));
-                        }
-
-                        if (this.Option.SchemaMappings.Count == 1 && this.Option.SchemaMappings.First().SourceSchema == "")
-                        {
-                            this.Option.SchemaMappings.Clear();
-                        }
-
-                        foreach (var ss in sourceSchemas)
-                        {
-                            string mappedSchema = SchemaInfoHelper.GetMappedSchema(ss, this.Option.SchemaMappings);
-
-                            if (string.IsNullOrEmpty(mappedSchema))
-                            {
-                                string targetSchema = ss == sourceDbInterpreter.DefaultSchema ? targetDbInterpreter.DefaultSchema : ss;
-
-                                this.Option.SchemaMappings.Add(new SchemaMappingInfo() { SourceSchema = ss, TargetSchema = targetSchema });
-                            }
-                        }
-                    }
-                    #endregion
                 }
             }
 
+            if (mappings.Count == 0)
+            {
+                mappings.Add(new SchemaMappingInfo { SourceSchema = "", TargetSchema = targetDbInterpreter.DefaultSchema });
+            }
+            else if (sourceDbInterpreter.DefaultSchema != null && targetDbInterpreter.DefaultSchema != null &&
+                     SchemaInfoHelper.GetMappedSchema(sourceDbInterpreter.DefaultSchema, mappings) == null)
+            {
+                mappings.Add(new SchemaMappingInfo
+                {
+                    SourceSchema = sourceDbInterpreter.DefaultSchema,
+                    TargetSchema = targetDbInterpreter.DefaultSchema
+                });
+            }
             #endregion
 
             if (!hasTargetSchemaInfo)
             {
-                this.ConvertSchema(sourceDbInterpreter, targetDbInterpreter, targetSchemaInfo);
+                SchemaInfoHelper.MapDatabaseObjectSchema(targetSchemaInfo, mappings);
 
                 #region Translate
 
@@ -400,21 +387,25 @@ namespace DatabaseConverter.Core
                     return result;
                 }
 
-                bool canCommit = false;
-
                 if (executeScriptOnTargetServer)
                 {
                     if (dbConnection.State != ConnectionState.Open)
                     {
-                        await dbConnection.OpenAsync();
-                    }
-
-                    if (this.Option.UseTransaction)
-                    {
-                        this.transaction = await dbConnection.BeginTransactionAsync();
-                        canCommit = true;
+                        await dbConnection.OpenAsync(cancellationToken);
                     }
                 }
+
+                var schemasToCreate = createSchemas && executeScriptOnTargetServer
+                    ? mappings.Select(item => item.TargetSchema)
+                        .Where(name => !string.IsNullOrEmpty(name))
+                        .Except((await targetDbInterpreter.GetDatabaseSchemasAsync(dbConnection)).Select(item => item.Name))
+                        .ToList()
+                    : new List<string>();
+
+                using var targetTransaction = executeScriptOnTargetServer && this.Option.UseTransaction
+                    ? await dbConnection.BeginTransactionAsync(cancellationToken)
+                    : null;
+                this.transaction = targetTransaction;
 
                 #region Schema sync             
 
@@ -422,7 +413,7 @@ namespace DatabaseConverter.Core
                 {
                     List<Script> scripts = scriptBuilder.Scripts;
 
-                    if (scripts.Count == 0)
+                    if (scripts.Count == 0 && schemaModeOnly && !createSchemas)
                     {
                         this.Feedback(targetDbInterpreter, $"The script to create schema is empty.", FeedbackInfoType.Info);
 
@@ -438,11 +429,22 @@ namespace DatabaseConverter.Core
 
                     try
                     {
-                        if (!this.Option.SplitScriptsToExecute)
+                        foreach (var schemaName in schemasToCreate)
                         {
+                            string createSchemaScript = targetDbScriptGenerator.CreateSchema(new DatabaseSchema { Name = schemaName }).Content;
+                            var schemaResult = await targetDbInterpreter.ExecuteNonQueryAsync(dbConnection, GetCommandInfo(createSchemaScript, cancellationToken, null, targetTransaction));
+                            if (schemaResult.HasError)
+                                throw new InvalidOperationException(schemaResult.Message);
+                        }
+
+                        if (!this.Option.SplitScriptsToExecute && scripts.Count > 0)
+                        {
+                            script = scriptBuilder.ToString();
                             targetDbInterpreter.Feedback(FeedbackInfoType.Info, script);
 
-                            await targetDbInterpreter.ExecuteNonQueryAsync(dbConnection, GetCommandInfo(script, cancellationToken, null, this.transaction));
+                            var executeResult = await targetDbInterpreter.ExecuteNonQueryAsync(dbConnection, GetCommandInfo(script, cancellationToken, null, this.transaction));
+                            if (executeResult.HasError)
+                                throw new InvalidOperationException(executeResult.Message);
                         }
                         else
                         {
@@ -485,36 +487,28 @@ namespace DatabaseConverter.Core
                                         sql = sql.TrimEnd(targetDbInterpreter.ScriptsDelimiter.ToArray());
                                     }
 
-                                    if (!this.hasError || (isRoutineScriptOrView && this.Option.ContinueWhenErrorOccurs))
+                                    if (!this.hasError)
                                     {
                                         targetDbInterpreter.Feedback(FeedbackInfoType.Info, $"({i}/{count}), executing:{Environment.NewLine} {sql}");
 
                                         CommandInfo commandInfo = GetCommandInfo(sql, cancellationToken, null, transaction);
 
-                                        commandInfo.ContinueWhenErrorOccurs = isRoutineScriptOrView && this.Option.ContinueWhenErrorOccurs;
+                                        commandInfo.ContinueWhenErrorOccurs = isRoutineScriptOrView &&
+                                            this.Option.ContinueWhenErrorOccurs && targetTransaction == null;
 
                                         ExecuteResult executeResult = await targetDbInterpreter.ExecuteNonQueryAsync(dbConnection, commandInfo);
 
                                         if (executeResult.HasError)
                                         {
+                                            if (commandInfo.ContinueWhenErrorOccurs && !executeResult.TransactionRollbacked)
+                                            {
+                                                continuedWhenErrorOccured = true;
+                                                continue;
+                                            }
+
                                             this.hasError = true;
-
-                                            if (!this.Option.ContinueWhenErrorOccurs)
-                                            {
-                                                break;
-                                            }
-                                            else
-                                            {
-                                                if (isRoutineScriptOrView)
-                                                {
-                                                    continuedWhenErrorOccured = true;
-                                                }
-                                            }
-                                        }
-
-                                        if (executeResult.TransactionRollbacked)
-                                        {
-                                            canCommit = false;
+                                            result.Message = executeResult.Message;
+                                            break;
                                         }
                                     }
                                 }
@@ -565,9 +559,20 @@ namespace DatabaseConverter.Core
 
                 #endregion
 
-                if (!this.hasError && this.transaction != null && this.transaction.Connection != null && !cancellationToken.IsCancellationRequested && canCommit)
+                cancellationToken.ThrowIfCancellationRequested();
+                if (targetTransaction != null)
                 {
-                    await this.transaction.CommitAsync();
+                    if (this.hasError)
+                    {
+                        this.Rollback();
+                        result.Message = string.IsNullOrWhiteSpace(result.Message)
+                            ? "Conversion failed. The target transaction was not committed."
+                            : $"{result.Message}{Environment.NewLine}The target transaction was not committed.";
+                    }
+                    else
+                    {
+                        await targetTransaction.CommitAsync(cancellationToken);
+                    }
                 }
 
                 this.isBusy = false;
@@ -580,20 +585,17 @@ namespace DatabaseConverter.Core
 
             if (this.hasError)
             {
-                if (continuedWhenErrorOccured)
-                {
-                    result.InfoType = DbConvertResultInfoType.Warnning;
-                    result.Message = $"Convert has finished,{Environment.NewLine}but some errors occured.";
-                }
-                else
-                {
-                    result.InfoType = DbConvertResultInfoType.Error;
+                result.InfoType = DbConvertResultInfoType.Error;
 
-                    if (string.IsNullOrEmpty(result.Message))
-                    {
-                        result.Message = "Convert failed.";
-                    }
+                if (string.IsNullOrEmpty(result.Message))
+                {
+                    result.Message = "Convert failed.";
                 }
+            }
+            else if (continuedWhenErrorOccured)
+            {
+                result.InfoType = DbConvertResultInfoType.Warnning;
+                result.Message = "Conversion ran with errors. Review the log for objects that were not migrated.";
             }
             else
             {
@@ -669,12 +671,7 @@ namespace DatabaseConverter.Core
 
                             try
                             {
-                                string targetTableSchema = this.Option.SchemaMappings.Where(item => item.SourceSchema == table.Schema).FirstOrDefault()?.TargetSchema;
-
-                                if (string.IsNullOrEmpty(targetTableSchema))
-                                {
-                                    targetTableSchema = targetDbInterpreter.DefaultSchema;
-                                }
+                                string targetTableSchema = SchemaInfoHelper.GetMappedSchema(table.Schema, this.Option.SchemaMappings) ?? table.Schema;
 
                                 (Table Table, List<TableColumn> Columns) targetTableAndColumns = this.GetTargetTableColumns(targetSchemaInfo, targetTableSchema, table, columns);
 
@@ -705,7 +702,8 @@ namespace DatabaseConverter.Core
 
                                     string strPercent = (percent == (int)percent) ? (percent + "%") : (percent / 100).ToString("P2");
 
-                                    targetDbInterpreter.FeedbackProgress($"{(string.Format(this.TableDataSyncProgressMessagePrefixFormat, table.Name))}Transferred {transferredCount}/{tableDataReadInfo.TotalCount}, {strPercent}.", table.Name);
+                                    string targetTableName = targetDbInterpreter.GetQuotedDbObjectNameWithSchema(targetTableAndColumns.Table);
+                                    targetDbInterpreter.FeedbackProgress($"{(string.Format(this.TableDataSyncProgressMessagePrefixFormat, table.Name))}Transferred {transferredCount}/{tableDataReadInfo.TotalCount} to {targetTableName}, {strPercent}.", table.Name);
                                 }
                                 else
                                 {
@@ -775,7 +773,7 @@ namespace DatabaseConverter.Core
             if (useBulkCopy && targetDbInterpreter.SupportBulkCopy &&
                 (targetDbType != DatabaseType.Sqlite || sourceDbInterpreter.DatabaseType == DatabaseType.Sqlite))
             {
-                BulkCopyInfo bulkCopyInfo = GetBulkCopyInfo(sourceDbInterpreter, targetDbInterpreter, sourceTable, targetTableColumns, cancellationToken, schemaMappings, tableNameMappings, transaction);
+                BulkCopyInfo bulkCopyInfo = GetBulkCopyInfo(sourceDbInterpreter, targetDbInterpreter, sourceTable, targetTable, targetTableColumns, cancellationToken, schemaMappings, tableNameMappings, transaction);
 
                 if (targetDbType == DatabaseType.Oracle)
                 {
@@ -797,15 +795,27 @@ namespace DatabaseConverter.Core
                                             Table targetTable, List<TableColumn> targetTableColumns, List<Dictionary<string, object>> data, 
                                             CancellationToken cancellationToken, DbTransaction transaction = null)
         {
+            if (data.Count == 0)
+                return;
+
             (Dictionary<string, object> Parameters, string Script) scriptResult = GenerateScripts(dbScriptGenerator, targetTable, targetTableColumns, data);
 
             string script = scriptResult.Script;
+            if (string.IsNullOrWhiteSpace(script))
+                throw new InvalidOperationException($"No INSERT statement was generated for {targetTable.Name}.");
+
+            async Task ExecuteInsert(string sql)
+            {
+                var executeResult = await targetDbInterpreter.ExecuteNonQueryAsync(dbConnection, GetCommandInfo(sql, cancellationToken, scriptResult.Parameters, transaction));
+                if (executeResult.HasError)
+                    throw new InvalidOperationException(executeResult.Message);
+            }
 
             string delimiter = ");" + Environment.NewLine;
 
             if (!script.Contains(delimiter))
             {
-                await targetDbInterpreter.ExecuteNonQueryAsync(dbConnection, GetCommandInfo(script, cancellationToken, scriptResult.Parameters, transaction));
+                await ExecuteInsert(script);
             }
             else
             {
@@ -836,7 +846,7 @@ namespace DatabaseConverter.Core
 
                     var cmd = count < insertItems.Count ? (item + delimiter).Trim().Trim(';') : item;
 
-                    await targetDbInterpreter.ExecuteNonQueryAsync(dbConnection, GetCommandInfo(cmd, cancellationToken, scriptResult.Parameters, transaction));
+                    await ExecuteInsert(cmd);
                 }
             }
         }
@@ -915,58 +925,24 @@ namespace DatabaseConverter.Core
             return commandInfo;
         }
 
-        private static BulkCopyInfo GetBulkCopyInfo(DbInterpreter sourceDbInterpreter, DbInterpreter targetDbInterpreter, Table table, List<TableColumn> tableColumns, CancellationToken cancellationToken, List<SchemaMappingInfo> schemaMappings = null, Dictionary<string, string> tableNameMappings = null, DbTransaction transaction = null)
+        private static BulkCopyInfo GetBulkCopyInfo(DbInterpreter sourceDbInterpreter, DbInterpreter targetDbInterpreter, Table sourceTable, Table targetTable, List<TableColumn> tableColumns, CancellationToken cancellationToken, List<SchemaMappingInfo> schemaMappings = null, Dictionary<string, string> tableNameMappings = null, DbTransaction transaction = null)
         {
-            string tableName = table.Name;
-
-            if (tableNameMappings != null)
-            {
-                tableName = GetMappedTableName(table.Name, tableNameMappings);
-            }
-
-            BulkCopyInfo bulkCopyInfo = new BulkCopyInfo()
+            string mappedSchema = schemaMappings == null ? null : SchemaInfoHelper.GetMappedSchema(sourceTable.Schema, schemaMappings);
+            return new BulkCopyInfo
             {
                 SourceDatabaseType = sourceDbInterpreter.DatabaseType,
-                DestinationTableName = tableName,
+                DestinationTableName = tableNameMappings == null
+                    ? targetTable.Name
+                    : GetMappedTableName(sourceTable.Name, tableNameMappings),
+                DestinationTableSchema = mappedSchema ?? targetTable.Schema ?? targetDbInterpreter.DefaultSchema,
+                Columns = tableColumns,
                 Transaction = transaction,
                 CancellationToken = cancellationToken
             };
-
-            string mappedSchema = null;
-
-            if (schemaMappings != null)
-            {
-                mappedSchema = SchemaInfoHelper.GetMappedSchema(table.Schema, schemaMappings);
-            }
-
-            if (mappedSchema == null)
-            {
-                mappedSchema = targetDbInterpreter.DefaultSchema;
-            }
-
-            if (mappedSchema != null)
-            {
-                bulkCopyInfo.DestinationTableSchema = mappedSchema;
-
-                bulkCopyInfo.Columns = tableColumns.Where(item => item.TableName == tableName && item.Schema == mappedSchema);
-            }
-            else
-            {
-                bulkCopyInfo.Columns = tableColumns.Where(item => item.TableName == tableName);
-            }
-
-            return bulkCopyInfo;
         }
 
         private static string GetMappedTableName(string tableName, Dictionary<string, string> tableNameMappings = null)
-        {
-            if (tableNameMappings != null)
-            {
-                return SchemaInfoHelper.GetMappedTableName(tableName, tableNameMappings);
-            }
-
-            return null;
-        }
+            => SchemaInfoHelper.GetMappedTableName(tableName, tableNameMappings);
 
         public static async Task<(List<string> SourceSchemas, List<string> TargetSchemas)> GetSourceAndTargetSchemas(DatabaseType sourceDbType, DatabaseType targetDbType, ConnectionInfo sourceDbConnectionInfo, ConnectionInfo targetDbConnectionInfo)
         {
@@ -1053,28 +1029,6 @@ namespace DatabaseConverter.Core
             }
 
             return (targetTable, targetTableColumns);
-        }
-
-        private void ConvertSchema(DbInterpreter sourceDbInterpreter, DbInterpreter targetDbInterpreter, SchemaInfo targetSchemaInfo)
-        {
-            List<SchemaMappingInfo> schemaMappings = this.Option.SchemaMappings;
-
-            if (schemaMappings.Count == 0)
-            {
-                schemaMappings.Add(new SchemaMappingInfo() { SourceSchema = "", TargetSchema = targetDbInterpreter.DefaultSchema });
-            }
-            else
-            {
-                if (sourceDbInterpreter.DefaultSchema != null && targetDbInterpreter.DefaultSchema != null)
-                {
-                    if (!schemaMappings.Any(item => item.SourceSchema == sourceDbInterpreter.DefaultSchema))
-                    {
-                        schemaMappings.Add(new SchemaMappingInfo() { SourceSchema = sourceDbInterpreter.DefaultSchema, TargetSchema = targetDbInterpreter.DefaultSchema });
-                    }
-                }
-            }
-
-            SchemaInfoHelper.MapDatabaseObjectSchema(targetSchemaInfo, schemaMappings);
         }
 
         public void Feedback(object owner, string content, FeedbackInfoType infoType = FeedbackInfoType.Info, bool enableLog = true)

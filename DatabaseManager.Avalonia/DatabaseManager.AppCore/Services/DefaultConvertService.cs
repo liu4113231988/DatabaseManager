@@ -94,6 +94,13 @@ public class DefaultConvertService : IConvertService
 
             Feedback(result, onFeedback, $"已读取源库对象：{schemaInfo.Tables.Count} 张表、{schemaInfo.Views.Count} 个视图、{schemaInfo.TableColumns.Count} 个列。");
 
+            if (scriptMode == GenerateScriptMode.Data && schemaInfo.Tables.Count == 0)
+            {
+                result.ResultType = ConvertResultType.Warning;
+                result.Message = "源库没有可转换的数据表。";
+                return result;
+            }
+
             var sourceInfo = new DbConveterInfo { DbInterpreter = sourceInterpreter };
             var targetInfo = new DbConveterInfo { DbInterpreter = targetInterpreter };
 
@@ -110,12 +117,13 @@ public class DefaultConvertService : IConvertService
             option.SplitScriptsToExecute = true;
             option.CollectTranslateResultAfterTranslated = false;
             option.NeedPreview = false;
-            option.SchemaMappings = options.SchemaMappings;
+            option.SchemaMappings = options.SchemaMappings.ToList();
 
             converter.Subscribe(new FeedbackObserver(result, onFeedback));
 
             Feedback(result, onFeedback, "开始转换...");
             var convertResult = await converter.Convert(cancellationToken, schemaInfo, null, targetSchemaInfo);
+            cancellationToken.ThrowIfCancellationRequested();
 
             result.ResultType = convertResult.InfoType switch
             {
@@ -132,7 +140,8 @@ public class DefaultConvertService : IConvertService
                 && convertResult.InfoType != DbConvertResultInfoType.Error
                 && !cancellationToken.IsCancellationRequested)
             {
-                await ApplyVerificationAsync(result, sourceInterpreter, targetInterpreter, schemaInfo, options, onFeedback, cancellationToken);
+                await ApplyVerificationAsync(result, sourceInterpreter, targetInterpreter, schemaInfo,
+                    option.SchemaMappings, options.VerifyMode, onFeedback, cancellationToken);
             }
 
             return result;
@@ -211,7 +220,7 @@ public class DefaultConvertService : IConvertService
             option.SplitScriptsToExecute = true;
             option.CollectTranslateResultAfterTranslated = false;
             option.NeedPreview = true;   // 关键：仅翻译，不执行。
-            option.SchemaMappings = options.SchemaMappings;
+            option.SchemaMappings = options.SchemaMappings.ToList();
 
             var observer = new PreviewFeedbackObserver(result, onFeedback);
             converter.Subscribe(observer);
@@ -281,17 +290,24 @@ public class DefaultConvertService : IConvertService
                 return result;
             }
 
-            // 复用 DbConverter 的静态方法加载两侧 Schema 并自动映射。
-            var sourceInfo = ConnectionHelper.ToConnectionInfo(source);
-            var targetInfo = ConnectionHelper.ToConnectionInfo(target);
-
-            (List<string> SourceSchemas, List<string> TargetSchemas) schemas =
-                await DbConverter.GetSourceAndTargetSchemas(
-                    sourceDbType, targetDbType, sourceInfo, targetInfo);
-
-            result.SourceSchemas = schemas.SourceSchemas;
-            result.TargetSchemas = schemas.TargetSchemas;
-            result.Mappings = DbConverter.GetAutoMappedSchemas(result.SourceSchemas, result.TargetSchemas);
+            var sourceInterpreter = CreateInterpreter(source, sourceDbType);
+            var targetInterpreter = CreateInterpreter(target, targetDbType);
+            result.SourceSchemas = (await sourceInterpreter.GetDatabaseSchemasAsync()).Select(item => item.Name).ToList();
+            result.TargetSchemas = (await targetInterpreter.GetDatabaseSchemasAsync()).Select(item => item.Name).ToList();
+            cancellationToken.ThrowIfCancellationRequested();
+            result.Mappings = sourceDbType == DatabaseType.Sqlite
+                ? new List<SchemaMappingInfo>()
+                : DbConverter.GetAutoMappedSchemas(result.SourceSchemas, result.TargetSchemas);
+            if (result.SourceSchemas.Contains(sourceInterpreter.DefaultSchema)
+                && result.TargetSchemas.Contains(targetInterpreter.DefaultSchema)
+                && !result.Mappings.Any(item => item.SourceSchema == sourceInterpreter.DefaultSchema))
+            {
+                result.Mappings.Add(new SchemaMappingInfo
+                {
+                    SourceSchema = sourceDbType == DatabaseType.Sqlite ? string.Empty : sourceInterpreter.DefaultSchema,
+                    TargetSchema = targetInterpreter.DefaultSchema,
+                });
+            }
             result.IsSuccess = true;
 
             return result;
@@ -311,7 +327,8 @@ public class DefaultConvertService : IConvertService
         DbInterpreter sourceInterpreter,
         DbInterpreter targetInterpreter,
         SchemaInfo sourceSchemaInfo,
-        ConvertOptions options,
+        IReadOnlyList<SchemaMappingInfo> schemaMappings,
+        ConvertVerifyMode verifyMode,
         Action<string>? onFeedback,
         CancellationToken cancellationToken)
     {
@@ -323,8 +340,8 @@ public class DefaultConvertService : IConvertService
                 sourceInterpreter,
                 targetInterpreter,
                 sourceSchemaInfo,
-                options.SchemaMappings,
-                options.VerifyMode,
+                schemaMappings,
+                verifyMode,
                 message => Feedback(result, onFeedback, message),
                 cancellationToken);
 
@@ -338,13 +355,24 @@ public class DefaultConvertService : IConvertService
 
             Feedback(result, onFeedback, summary);
 
-            result.Message = string.IsNullOrWhiteSpace(result.Message)
-                ? summary
-                : $"{result.Message} {summary}";
-
-            if (failed > 0)
+            if (tableResults.Count > 0 && tableResults.All(item => item.TargetTable.Length == 0))
+            {
+                result.ResultType = ConvertResultType.Error;
+                result.Message = $"目标库未找到本次转换的表。{summary}";
+            }
+            else if (tableResults.Any(item => item.SourceRows > 0) && tableResults.All(item => item.TargetRows == 0))
+            {
+                result.ResultType = ConvertResultType.Error;
+                result.Message = $"源表包含数据，目标表仍为空。{summary}";
+            }
+            else if (failed > 0)
             {
                 result.ResultType = ConvertResultType.Warning;
+                result.Message = $"转换后发现数据差异。{summary}";
+            }
+            else
+            {
+                result.Message = $"{result.Message} {summary}";
             }
         }
         catch (OperationCanceledException)
@@ -358,9 +386,7 @@ public class DefaultConvertService : IConvertService
             string message = $"数据校验失败：{ex.Message}";
             Feedback(result, onFeedback, message);
             Feedback(result, onFeedback, ex.ToString());
-            result.Message = string.IsNullOrWhiteSpace(result.Message)
-                ? message
-                : $"{result.Message} {message}";
+            result.Message = message;
         }
     }
 

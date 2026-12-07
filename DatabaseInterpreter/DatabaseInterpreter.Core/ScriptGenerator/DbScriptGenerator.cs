@@ -10,6 +10,7 @@ using System.Collections;
 using System.Collections.Generic;
 using System.Data;
 using System.Data.Common;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text;
@@ -678,7 +679,15 @@ namespace DatabaseInterpreter.Core
                         if (string.IsNullOrEmpty(strValue))
                         {
                             needQuotated = true;
-                            strValue = value.ToString();
+                            strValue = this.databaseType is DatabaseType.Postgres or DatabaseType.KingbaseES
+                                ? value switch
+                                {
+                                    DateTime dateTime => dateTime.ToString("yyyy-MM-dd HH:mm:ss.fffffff", CultureInfo.InvariantCulture),
+                                    DateTimeOffset offset => offset.ToString("yyyy-MM-dd HH:mm:ss.fffffffzzz", CultureInfo.InvariantCulture),
+                                    MySqlDateTime mysql => mysql.GetDateTime().ToString("yyyy-MM-dd HH:mm:ss.fffffff", CultureInfo.InvariantCulture),
+                                    _ => value.ToString(),
+                                }
+                                : value.ToString();
                         }
                         break;
 
