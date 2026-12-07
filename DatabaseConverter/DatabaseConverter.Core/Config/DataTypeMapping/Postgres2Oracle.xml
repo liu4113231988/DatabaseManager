@@ -592,4 +592,8 @@
 		<source type="xml[]" />
 		<target type="varchar2" length="1000"/>
 	</mapping>
+	<mapping>
+		<source type="smallserial" />
+		<target type="smallint" />
+	</mapping>
 </mappings>

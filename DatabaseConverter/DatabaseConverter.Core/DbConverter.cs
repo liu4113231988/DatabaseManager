@@ -100,6 +100,15 @@ namespace DatabaseConverter.Core
             var sourceDbType = sourceDbInterpreter.DatabaseType;
             var targetDbType = targetDbInterpreter.DatabaseType;
 
+            if (sourceDbType != targetDbType &&
+                (sourceDbType is DatabaseType.KingbaseES or DatabaseType.DuckDB or DatabaseType.DM ||
+                 targetDbType is DatabaseType.KingbaseES or DatabaseType.DuckDB or DatabaseType.DM))
+            {
+                result.InfoType = DbConvertResultInfoType.Error;
+                result.Message = $"Cross-engine conversion is not verified for {sourceDbType} → {targetDbType}.";
+                return result;
+            }
+
             var sourceInterpreterOption = sourceDbInterpreter.Option;
             var targetInterpreterOption = targetDbInterpreter.Option;
 
@@ -283,10 +292,53 @@ namespace DatabaseConverter.Core
             if (!hasTargetSchemaInfo)
             {
                 SchemaInfoHelper.MapDatabaseObjectSchema(targetSchemaInfo, mappings);
+                var collision = targetSchemaInfo.Tables.GroupBy(t => (t.Schema, t.Name)).FirstOrDefault(g => g.Count() > 1);
+                if (collision != null)
+                {
+                    result.InfoType = DbConvertResultInfoType.Error;
+                    result.Message = $"Multiple source tables map to {collision.Key.Schema}.{collision.Key.Name}; choose distinct target schemas or names.";
+                    this.isBusy = false;
+                    this.hasError = true;
+                    return result;
+                }
 
                 #region Translate
 
-                if (!dataModeOnly)
+                if (dataModeOnly)
+                {
+                    // Data-only copy never derives write types from source DDL.
+                    // Validate mapped destination metadata before the first INSERT.
+                    var columnTranslator = new ColumnTranslator(sourceDbInterpreter, targetDbInterpreter, targetSchemaInfo.TableColumns)
+                    {
+                        Option = this.Option,
+                        ExistedTableColumns = existedTableColumns
+                    };
+                    try
+                    {
+                        columnTranslator.Translate();
+                        foreach (var column in targetSchemaInfo.TableColumns)
+                        {
+                            var actual = existedTableColumns?.FirstOrDefault(c => c.Schema == column.Schema &&
+                                c.TableName == column.TableName && c.Name == column.Name);
+                            if (actual == null)
+                                throw new NotSupportedException($"Target column {column.Schema}.{column.TableName}.{column.Name} was not found.");
+                            if (sourceDbType == targetDbType)
+                                columnTranslator.RequireCompatibleDestination(column, actual);
+                            var targetType = DataTypeHelper.GetDataTypeInfoByTableColumn(actual);
+                            DataTypeHelper.SetDataTypeInfoToTableColumn(targetType, column);
+                            column.IsIdentity = actual.IsIdentity;
+                        }
+                    }
+                    catch (NotSupportedException ex)
+                    {
+                        result.InfoType = DbConvertResultInfoType.Error;
+                        result.Message = ex.Message;
+                        this.isBusy = false;
+                        this.hasError = true;
+                        return result;
+                    }
+                }
+                else
                 {
                     TranslateEngine translateEngine = new TranslateEngine(sourceSchemaInfo, targetSchemaInfo, sourceDbInterpreter, targetDbInterpreter, this.Option);
 
@@ -304,8 +356,18 @@ namespace DatabaseConverter.Core
                     result.TranslateResults = translateEngine.TranslateResults;
                     result.TranslatedSchemaInfo = targetSchemaInfo;
 
+                    if (translateEngine.ScriptFailureCount > 0)
+                    {
+                        result.InfoType = DbConvertResultInfoType.Error;
+                        result.Message = $"{translateEngine.ScriptFailureCount} database object(s) could not be translated. No target changes were attempted; see the object diagnostics.";
+                        this.hasError = true;
+                        this.isBusy = false;
+                        return result;
+                    }
+
                     if (this.Option.NeedPreview)
                     {
+                        this.isBusy = false;
                         return result;
                     }
                 }

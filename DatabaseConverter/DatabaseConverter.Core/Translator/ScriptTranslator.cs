@@ -9,7 +9,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text;
-using System.Text.RegularExpressions;
+using TSQL.Tokens;
 
 namespace DatabaseConverter.Core
 {
@@ -20,6 +20,7 @@ namespace DatabaseConverter.Core
         private ScriptBuildFactory scriptBuildFactory;
         public bool AutoMakeupSchemaName { get; set; } = true;
         public bool IsCommonScript { get; set; }
+        public int FailureCount { get; private set; }
 
 
         public ScriptTranslator(DbInterpreter sourceDbInterpreter, DbInterpreter targetDbInterpreter, IEnumerable<T> scripts) : base(sourceDbInterpreter, targetDbInterpreter)
@@ -54,11 +55,6 @@ namespace DatabaseConverter.Core
                     break;
                 }
 
-                if(string.IsNullOrEmpty(dbObj.Definition))
-                {
-                    continue;
-                }
-
                 count++;
 
                 Type type = typeof(T);
@@ -74,10 +70,10 @@ namespace DatabaseConverter.Core
                     this.TranslateResults.Add(result);
                 }
 
-                if (!result.HasError)
-                {
+                if (result.HasError)
+                    this.FailureCount++;
+                else
                     successCount++;
-                }
             }
 
             if (total > 1)
@@ -86,199 +82,91 @@ namespace DatabaseConverter.Core
             }            
         }
 
-        private TranslateResult TranslateScript(ScriptDbObject dbObj,  bool isPartial = false)
+        private TranslateResult TranslateScript(ScriptDbObject dbObj)
         {
-            TranslateResult translateResult = new TranslateResult() { DbObjectType = DbObjectHelper.GetDatabaseObjectType(dbObj), DbObjectSchema = dbObj.Schema, DbObjectName = dbObj.Name };
-
+            var result = new TranslateResult
+            {
+                DbObjectType = DbObjectHelper.GetDatabaseObjectType(dbObj), DbObjectSchema = dbObj.Schema, DbObjectName = dbObj.Name
+            };
+            string original = dbObj.Definition;
             try
             {
-                Type type = typeof(T);
-
-                bool tokenProcessed = false;
-
-                dbObj.Definition = dbObj.Definition.Trim();
-
+                if (string.IsNullOrWhiteSpace(original))
+                    throw new NotSupportedException("The source definition is unavailable (for example, missing metadata permissions).");
+                string definition = original.Trim();
                 if (this.Option.RemoveCarriagRreturnChar)
-                {
-                    dbObj.Definition = dbObj.Definition.Replace("\r\n", "\n");
-                }
+                    definition = definition.Replace("\r\n", "\n");
 
-                if (sourceDbType == DatabaseType.MySql)
-                {
-                    string dbName = this.sourceDbInterpreter.ConnectionInfo.Database;
+                // The MySQL grammar accepts unqualified CREATE VIEW names.
+                // Strip the current database qualifier only from that identifier,
+                // not from any literals or table references in the query.
+                if (this.sourceDbType == DatabaseType.MySql && typeof(T) == typeof(View))
+                    definition = this.RemoveMySqlViewHeaderQualifier(definition);
+                if (this.sourceDbType == DatabaseType.Postgres && definition.Contains("::"))
+                    definition = new PostgreSqlRuleAnalyser(definition).NormalizePostfixCasts();
 
-                    if (dbName != null)
+                dbObj.Definition = definition;
+                var analysed = this.GetSqlAnalyser(this.sourceDbType, definition).Analyse<T>();
+                if (analysed.HasError)
+                    throw new FormatException(this.ParseSqlSyntaxError(analysed.Error, definition).ToString());
+                if (analysed.Script == null)
+                    throw new NotSupportedException("The source definition could not be parsed as the selected database object.");
+
+                var script = analysed.Script;
+                if (script is ViewScript view)
+                {
+                    if (!string.IsNullOrEmpty(view.UnsupportedOptions))
+                        throw new NotSupportedException($"View options require a target-specific rewrite: {view.UnsupportedOptions}.");
+                    if (view.Statements.Count == 0)
+                        throw new NotSupportedException("The view query could not be translated.");
+                    for (int i = 0; i < view.ColumnNames.Count; i++)
                     {
-                        dbObj.Definition = dbObj.Definition.Replace($"`{dbName}`.", "").Replace($"{dbName}.", "");
-                    }
-                }
-                else if (sourceDbType == DatabaseType.Postgres)
-                {
-                    if (dbObj.Definition.Contains("::"))
-                    {
-                        var dataTypeSpecs = DataTypeManager.GetDataTypeSpecifications(this.sourceDbType);
-
-                        dbObj.Definition = TranslateHelper.RemovePostgresDataTypeConvertExpression(dbObj.Definition, dataTypeSpecs, this.targetDbInterpreter.QuotationLeftChar, this.targetDbInterpreter.QuotationRightChar);
-                    }
-                }
-
-                string originalDefinition = dbObj.Definition;
-                AnalyseResult anlyseResult = null;
-
-                SqlAnalyserBase sqlAnalyser = this.GetSqlAnalyser(this.sourceDbInterpreter.DatabaseType, originalDefinition);               
-
-                if (!isPartial)
-                {
-                    anlyseResult = sqlAnalyser.Analyse<T>();
-                }
-                else
-                {
-                    anlyseResult = sqlAnalyser.AnalyseCommon();
-                }
-
-                CommonScript script = anlyseResult.Script;
-
-                if (script == null)
-                {
-                    translateResult.Error = anlyseResult.Error;
-                    translateResult.Data = dbObj.Definition;
-
-                    return translateResult;
-                }
-
-                bool replaced = false;
-
-                if (anlyseResult.HasError)
-                {
-                    #region Special handle for view
-                    if (typeof(T) == typeof(View))
-                    {
-                        //Currently, ANTLR can't parse some complex tsql accurately, so it uses general strategy.
-                        if (this.sourceDbInterpreter.DatabaseType == DatabaseType.SqlServer)
+                        string name = view.ColumnNames[i];
+                        var right = this.targetDbInterpreter.QuotationRightChar;
+                        if (name.Length >= 2 && (name[0], name[name.Length - 1]) is ('"', '"') or ('[', ']') or ('`', '`'))
                         {
-                            ViewTranslator viewTranslator = new ViewTranslator(this.sourceDbInterpreter, this.targetDbInterpreter, new List<View>() { dbObj as View }) { ContinueWhenErrorOccurs = this.ContinueWhenErrorOccurs };
-                            viewTranslator.Translate();
-
-                            replaced = true;
+                            string delimiter = name[name.Length - 1].ToString();
+                            name = name.Substring(1, name.Length - 2).Replace(delimiter + delimiter, delimiter);
                         }
-
-                        //Currently, ANTLR can't parse some view correctly, use procedure to parse it temporarily.
-                        if (this.sourceDbInterpreter.DatabaseType == DatabaseType.Oracle)
+                        if (right.HasValue)
                         {
-                            string oldDefinition = dbObj.Definition;
-
-                            int asIndex = oldDefinition.IndexOf(" AS ", StringComparison.OrdinalIgnoreCase);
-
-                            StringBuilder sbNewDefinition = new StringBuilder();
-
-                            sbNewDefinition.AppendLine($"CREATE OR REPLACE PROCEDURE {dbObj.Name} AS");
-                            sbNewDefinition.AppendLine("BEGIN");
-                            sbNewDefinition.AppendLine($"{oldDefinition.Substring(asIndex + 5).TrimEnd(';') + ";"}");
-                            sbNewDefinition.AppendLine($"END {dbObj.Name};");
-
-                            dbObj.Definition = sbNewDefinition.ToString();
-
-                            sqlAnalyser = this.GetSqlAnalyser(this.sourceDbType, dbObj.Definition);
-
-                            AnalyseResult procResult = sqlAnalyser.Analyse<Procedure>();
-
-                            if (!procResult.HasError)
-                            {
-                                this.ProcessTokens(dbObj, procResult.Script);
-
-                                tokenProcessed = true;
-
-                                dbObj.Definition = Regex.Replace(dbObj.Definition, " PROCEDURE ", " VIEW ", RegexOptions.IgnoreCase);
-                                dbObj.Definition = Regex.Replace(dbObj.Definition, @"(BEGIN[\r][\n])|(END[\r][\n])", "", RegexOptions.IgnoreCase);
-
-                                replaced = true;
-                            }
+                            string delimiter = right.Value.ToString();
+                            name = name.Replace(delimiter, delimiter + delimiter);
                         }
+                        view.ColumnNames[i] = this.targetDbInterpreter.GetQuotedString(name);
                     }
-                    #endregion
                 }
+                if (script is RoutineScript routine)
+                    RoutineCompatibility.Prepare(routine, this.sourceDbType, this.targetDbType, definition);
 
-                if (!anlyseResult.HasError && !tokenProcessed)
+                if (string.IsNullOrEmpty(dbObj.Name) && !string.IsNullOrEmpty(script.Name?.Symbol))
                 {
-                    if (string.IsNullOrEmpty(dbObj.Name) && !string.IsNullOrEmpty(anlyseResult.Script?.Name?.Symbol))
-                    {
-                        if (this.AutoMakeupSchemaName)
-                        {
-                            dbObj.Schema = anlyseResult.Script.Schema;
-                        }
-
-                        TranslateHelper.RestoreTokenValue(originalDefinition, anlyseResult.Script.Name);
-
-                        dbObj.Name = anlyseResult.Script.Name.Symbol;
-                    }
-
-                    this.ProcessTokens(dbObj, script);
+                    if (this.AutoMakeupSchemaName)
+                        dbObj.Schema = script.Schema;
+                    TranslateHelper.RestoreTokenValue(definition, script.Name);
+                    dbObj.Name = script.Name.Symbol;
                 }
 
+                this.ProcessTokens(dbObj, script);
+                if (this.sourceDbType == DatabaseType.SqlServer && this.targetDbType == DatabaseType.Postgres)
+                    dbObj.Definition = this.RemoveResidualSqlServerVariables(dbObj.Definition);
                 dbObj.Definition = this.ReplaceVariables(dbObj.Definition, this.variableMappings);
-
                 if (script is TriggerScript)
-                {
-                    var triggerVariableMappings = TriggerVariableMappingManager.GetVariableMappings();
-
-                    dbObj.Definition = this.ReplaceVariables(dbObj.Definition, triggerVariableMappings);
-                }
-
+                    dbObj.Definition = this.ReplaceVariables(dbObj.Definition, TriggerVariableMappingManager.GetVariableMappings());
                 dbObj.Definition = this.RemoveResidualSqlServerVariables(dbObj.Definition);
-
-                if (script is RoutineScript)
-                {
-                    if (this.sourceDbType == DatabaseType.Postgres)
-                    {
-                        if (!isPartial)
-                        {
-                            string declaresAndBody = PostgresTranslateHelper.ExtractRountineScriptDeclaresAndBody(originalDefinition);
-
-                            ScriptDbObject scriptDbObject = new ScriptDbObject() { Definition = declaresAndBody };
-
-                            TranslateResult res = this.TranslateScript(scriptDbObject, true);
-
-                            if (!res.HasError)
-                            {
-                                dbObj.Definition = PostgresTranslateHelper.MergeDefinition(dbObj.Definition, scriptDbObject.Definition);
-                            }
-                            else
-                            {
-                                anlyseResult = new AnalyseResult() { Error = res.Error as SqlSyntaxError };
-                            }
-                        }
-                    }
-                }
-
                 dbObj.Definition = TranslateHelper.TranslateComments(this.sourceDbInterpreter, this.targetDbInterpreter, dbObj.Definition);
+                if (string.IsNullOrWhiteSpace(dbObj.Definition))
+                    throw new NotSupportedException("The converter did not produce a target definition.");
 
-                if (isPartial)
-                {
-                    return translateResult;
-                }
-
-                translateResult.Error = replaced ? null : anlyseResult.Error;
-                translateResult.Data = dbObj.Definition;
-
-                this.FeedbackInfo($"End translate {type.Name}: \"{dbObj.Name}\", translate result: {(anlyseResult.HasError ? "Error" : "OK")}.");
-
-                if (!replaced && anlyseResult.HasError)
-                {
-                    string errMsg = this.ParseSqlSyntaxError(anlyseResult.Error, originalDefinition).ToString();
-
-                    this.FeedbackError(errMsg, this.ContinueWhenErrorOccurs);
-
-                    if (!this.ContinueWhenErrorOccurs)
-                    {
-                        this.hasError = true;
-                    }
-                }
-
-                return translateResult;
+                result.Data = dbObj.Definition;
+                this.FeedbackInfo($"End translate {typeof(T).Name}: {dbObj.Name}, translate result: OK.");
+                return result;
             }
             catch (Exception ex)
             {
-                var sce = new ScriptConvertException<T>(ex)
+                dbObj.Definition = original; // Diagnostic only. Failed definitions never reach execution.
+                result.Error = ex;
+                var error = new ScriptConvertException<T>(ex)
                 {
                     SourceServer = this.sourceDbInterpreter.ConnectionInfo.Server,
                     SourceDatabase = this.sourceDbInterpreter.ConnectionInfo.Database,
@@ -287,40 +175,35 @@ namespace DatabaseConverter.Core
                     TargetDatabase = this.targetDbInterpreter.ConnectionInfo.Database,
                     TargetObject = dbObj.Name
                 };
-
                 if (!this.ContinueWhenErrorOccurs)
                 {
                     this.hasError = true;
-                    throw sce;
-                }
-                else
-                {
-                    this.FeedbackError(ExceptionHelper.GetExceptionDetails(ex), this.ContinueWhenErrorOccurs);
+                    throw error;
                 }
 
-                return translateResult;
+                this.FeedbackError($"Unable to translate {typeof(T).Name} {dbObj.Schema}.{dbObj.Name}: {ex.Message}", true);
+                return result;
             }
+        }
+
+        private string RemoveMySqlViewHeaderQualifier(string definition)
+        {
+            var tokens = this.GetTokens(definition).Where(t => t.Type is not
+                (TSQLTokenType.Whitespace or TSQLTokenType.SingleLineComment or TSQLTokenType.MultilineComment)).ToList();
+            if (tokens.Count == 0 || !tokens[0].Text.Equals("CREATE", StringComparison.OrdinalIgnoreCase))
+                return definition;
+            int view = tokens.FindIndex(t => t.Type == TSQLTokenType.Keyword && t.Text.Equals("VIEW", StringComparison.OrdinalIgnoreCase));
+            if (view < 0 || view + 3 >= tokens.Count)
+                return definition;
+            string database = tokens[view + 1].Text.Trim('`').Replace("``", "`");
+            if (tokens[view + 2].Text != "." || !database.Equals(this.sourceDbInterpreter.ConnectionInfo.Database, StringComparison.OrdinalIgnoreCase))
+                return definition;
+            return definition.Remove(tokens[view + 1].BeginPosition,
+                tokens[view + 2].EndPosition - tokens[view + 1].BeginPosition + 1);
         }
 
         private void ProcessTokens(ScriptDbObject dbObj, CommonScript script)
         {
-            if (typeof(T) == typeof(Function))
-            {
-                SqlAnalyserBase sqlAnalyser = this.GetSqlAnalyser(this.sourceDbType, dbObj.Definition);
-
-                AnalyseResult result = sqlAnalyser.AnalyseFunction();
-
-                if (!result.HasError)
-                {
-                    RoutineScript routine = result.Script as RoutineScript;
-
-                    if (this.targetDbInterpreter.DatabaseType == DatabaseType.MySql && routine.ReturnTable != null)
-                    {
-                        routine.Type = RoutineType.PROCEDURE;
-                    }
-                }
-            }
-
             using (ScriptTokenProcessor tokenProcessor = new ScriptTokenProcessor(script, dbObj, this.sourceDbInterpreter, this.targetDbInterpreter))
             {
                 tokenProcessor.UserDefinedTypes = this.UserDefinedTypes;
@@ -373,7 +256,6 @@ namespace DatabaseConverter.Core
             }
 
             StringBuilder sb = new StringBuilder(definition.Length);
-            HashSet<string> replacedNames = new HashSet<string>();
             bool inSingleQuote = false;
             bool inDoubleQuote = false;
             bool inBracket = false;
@@ -442,13 +324,9 @@ namespace DatabaseConverter.Core
                     {
                         string name = definition.Substring(nameStart, nameEnd - nameStart);
 
-                        // 全局变量在映射表中没有对应项时用 0 兜底；局部变量统一加 V_ 前缀（与已转换变量保持一致）。
-                        sb.Append(isGlobal ? "0" : $"V_{name}");
-
-                        if (isGlobal && replacedNames.Add(name))
-                        {
-                            this.FeedbackInfo($"T-SQL 全局变量 \"@@{name}\" 在目标库无对应实现，已替换为 0。");
-                        }
+                        if (isGlobal)
+                            throw new NotSupportedException($"T-SQL global variable @@{name} has no validated equivalent in {this.targetDbType}.");
+                        sb.Append($"V_{name}");
 
                         i = nameEnd - 1;
                         continue;
@@ -465,7 +343,8 @@ namespace DatabaseConverter.Core
         {
             foreach (SqlSyntaxErrorItem item in error.Items)
             {
-                item.Text = definition.Substring(item.StartIndex, item.StopIndex - item.StartIndex + 1);
+                if (item.StartIndex >= 0 && item.StopIndex >= item.StartIndex && item.StopIndex < definition.Length)
+                    item.Text = definition.Substring(item.StartIndex, item.StopIndex - item.StartIndex + 1);
             }
 
             return error;
@@ -473,7 +352,7 @@ namespace DatabaseConverter.Core
 
         public SqlAnalyserBase GetSqlAnalyser(DatabaseType dbType, string content)
         {
-            SqlAnalyserBase sqlAnalyser = TranslateHelper.GetSqlAnalyser(dbType, content);
+            SqlAnalyserBase sqlAnalyser = TranslateHelper.GetSqlAnalyser(dbType, content) ?? throw new NotSupportedException($"No SQL parser for {dbType}.");
 
             sqlAnalyser.RuleAnalyser.Option.ParseTokenChildren = true;
             sqlAnalyser.RuleAnalyser.Option.ExtractFunctions = true;
@@ -485,7 +364,7 @@ namespace DatabaseConverter.Core
 
         public ScriptBuildFactory GetScriptBuildFactory()
         {
-            ScriptBuildFactory factory = TranslateHelper.GetScriptBuildFactory(this.targetDbType);
+            ScriptBuildFactory factory = TranslateHelper.GetScriptBuildFactory(this.targetDbType) ?? throw new NotSupportedException($"No SQL generator for {this.targetDbType}.");
 
             factory.ScriptBuilderOption.OutputRemindInformation = this.Option.OutputRemindInformation;
 

@@ -23,6 +23,15 @@ namespace DatabaseConverter.Core
 
         public void Translate(DataTypeInfo dataTypeInfo)
         {
+            // 同族兼容模式保持类型，不把空映射视为未知类型。
+            if (this.sourceDbType == this.targetDbType ||
+                (this.sourceDbType is DatabaseType.Postgres or DatabaseType.KingbaseES &&
+                 this.targetDbType is DatabaseType.Postgres or DatabaseType.KingbaseES &&
+                 string.IsNullOrEmpty(this.Option?.DataTypeMappingFilePath)))
+            {
+                return;
+            }
+
             this.LoadMappings();
 
             string originalDataType = dataTypeInfo.DataType;
@@ -34,11 +43,26 @@ namespace DatabaseConverter.Core
 
             DataTypeSpecification sourceDataTypeSpec = this.GetDataTypeSpecification(this.sourceDataTypeSpecs, sourceDataType);
 
-            if (!string.IsNullOrEmpty(dti.Args))
+            // SQL Server 默认 datetime2/time/datetimeoffset 精度为 7，小数位不能静默缩到 6。
+            if (this.sourceDbType == DatabaseType.SqlServer && this.targetDbType == DatabaseType.Postgres &&
+                sourceDataType.Equals("datetimeoffset", StringComparison.OrdinalIgnoreCase))
+            {
+                throw new NotSupportedException("datetimeoffset → timestamptz would lose the original stored UTC offset. Migrate the offset separately.");
+            }
+
+            if (!string.IsNullOrEmpty(dti.Args) && sourceDataTypeSpec != null)
             {
                 if (sourceDataTypeSpec.Args == "scale")
                 {
-                    dataTypeInfo.Scale = int.Parse(dti.Args);
+                    dataTypeInfo.Scale = int.Parse(dti.Args, System.Globalization.CultureInfo.InvariantCulture);
+                }
+                else if (sourceDataTypeSpec.Args == "precision,scale")
+                {
+                    var args = dti.Args.Split(',');
+                    if (long.TryParse(args[0], out long precision))
+                        dataTypeInfo.Precision ??= precision;
+                    if (args.Length > 1 && long.TryParse(args[1], out long scale))
+                        dataTypeInfo.Scale ??= scale;
                 }
                 else if (sourceDataTypeSpec.Args == "length")
                 {
@@ -47,6 +71,39 @@ namespace DatabaseConverter.Core
                         dataTypeInfo.MaxLength = int.Parse(dti.Args);
                     }
                 }
+            }
+
+            if (this.sourceDbType == DatabaseType.SqlServer && this.targetDbType == DatabaseType.Postgres &&
+                (sourceDataType.Equals("datetime2", StringComparison.OrdinalIgnoreCase) ||
+                 sourceDataType.Equals("time", StringComparison.OrdinalIgnoreCase)) &&
+                (dataTypeInfo.Scale ?? 7) > 6)
+            {
+                throw new NotSupportedException($"{sourceDataType}(7) → PostgreSQL supports at most 6 fractional digits. Choose an explicit precision of 6 or lower at the source.");
+            }
+
+            if (this.sourceDbType == DatabaseType.MySql && this.targetDbType == DatabaseType.Sqlite &&
+                DataTypeHelper.IsGeometryType(sourceDataType))
+            {
+                throw new NotSupportedException($"{sourceDataType} → SQLite requires an explicit spatial extension or a portable geometry serialization with its SRID.");
+            }
+
+            if (this.targetDbType == DatabaseType.Sqlite &&
+                (sourceDataType.ToLowerInvariant() is "numeric" or "decimal" or "number" or "money" or "smallmoney" or "dec"))
+            {
+                throw new NotSupportedException($"{sourceDataType} → SQLite NUMERIC affinity cannot guarantee exact decimal values. Export as explicit decimal text or use a target with exact decimals.");
+            }
+
+            if (this.sourceDbType == DatabaseType.Postgres && this.targetDbType != DatabaseType.Postgres &&
+                sourceDataType.ToLowerInvariant() is ("numeric" or "decimal") &&
+                (!dataTypeInfo.Precision.HasValue || dataTypeInfo.Precision <= 0 || dataTypeInfo.Scale < 0 ||
+                 dataTypeInfo.Scale > dataTypeInfo.Precision))
+            {
+                throw new NotSupportedException($"{originalDataType} has no guaranteed exact target precision in {this.targetDbType}.");
+            }
+
+            if (this.sourceDbType == DatabaseType.Postgres && sourceDataType.EndsWith("[]", StringComparison.Ordinal))
+            {
+                throw new NotSupportedException($"{sourceDataType} has no native equivalent in {this.targetDbType}; export the array with an explicit serialization format.");
             }
 
             DataTypeMapping dataTypeMapping = this.dataTypeMappings.FirstOrDefault(item => item.Source.Type?.ToLower() == dataTypeInfo.DataType?.ToLower()
@@ -244,19 +301,19 @@ namespace DatabaseConverter.Core
 
                         if (!useConfigPrecisionScale)
                         {
-                            if (sourceDataTypeSpec.Args == targetDataTypeSpec.Args)
+                            if (sourceDataTypeSpec?.Args == targetDataTypeSpec.Args)
                             {
                                 ArgumentRange? precisionRange = DataTypeManager.GetArgumentRange(targetDataTypeSpec, "precision");
                                 ArgumentRange? scaleRange = DataTypeManager.GetArgumentRange(targetDataTypeSpec, "scale");
 
                                 if (precisionRange.HasValue && dataTypeInfo.Precision > precisionRange.Value.Max)
                                 {
-                                    dataTypeInfo.Precision = precisionRange.Value.Max;
+                                    throw new NotSupportedException($"{originalDataType} precision {dataTypeInfo.Precision} exceeds {this.targetDbType} {targetDataType} maximum {precisionRange.Value.Max}.");
                                 }
 
                                 if (scaleRange.HasValue && dataTypeInfo.Scale > scaleRange.Value.Max)
                                 {
-                                    dataTypeInfo.Scale = scaleRange.Value.Max;
+                                    throw new NotSupportedException($"{originalDataType} scale {dataTypeInfo.Scale} exceeds {this.targetDbType} {targetDataType} maximum {scaleRange.Value.Max}.");
                                 }
 
                                 if (dataTypeInfo.Precision.HasValue)
@@ -318,7 +375,7 @@ namespace DatabaseConverter.Core
 
                                 if (targetScaleRange.HasValue && scale > targetScaleRange.Value.Max)
                                 {
-                                    scale = targetScaleRange.Value.Max;
+                                    throw new NotSupportedException($"{originalDataType} scale {scale} exceeds {this.targetDbType} {targetDataType} maximum {targetScaleRange.Value.Max}.");
                                 }
 
                                 dataTypeInfo.Scale = scale;
@@ -347,7 +404,7 @@ namespace DatabaseConverter.Core
             }
             else
             {
-                dataTypeInfo.DataType = targetDbInterpreter.DefaultDataType;
+                throw new NotSupportedException($"No mapping for {this.sourceDbType} type {originalDataType} → {this.targetDbType}.");
             }
         }
 

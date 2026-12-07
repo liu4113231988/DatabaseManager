@@ -81,6 +81,23 @@ namespace DatabaseConverter.Core
                     continue;
                 }
 
+                if (this.sourceDbType == DatabaseType.SqlServer && this.targetDbType == DatabaseType.Postgres
+                    && name.Equals("CONVERT", StringComparison.OrdinalIgnoreCase))
+                {
+                    var args = formula.GetArgs();
+                    if (args.Count == 3 && args[2].Trim() == "102"
+                        && Regex.IsMatch(args[0].Trim(), @"^(?:date|datetime|datetime2|smalldatetime)(?:\s*\(\d+\))?$",
+                            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
+                    {
+                        string mappedType = this.GetNewDataType(this.dataTypeMappings, args[0], true);
+                        // Style 102 is yyyy.MM.dd. Normalize only the date prefix, preserving
+                        // any time and fractional seconds and avoiding DateStyle-dependent casts.
+                        string expression = $"CAST(regexp_replace(CAST({args[1]} AS text), '^([0-9]{{4}})[.]([0-9]{{2}})[.]([0-9]{{2}})', E'\\\\1-\\\\2-\\\\3') AS {mappedType})";
+                        value = ReplaceValue(value, formula.Expression, expression);
+                        continue;
+                    }
+                }
+
                 bool useBrackets = false;
 
                 MappingFunctionInfo targetFunctionInfo = this.GetMappingFunctionInfo(name, formula.Body, out useBrackets);

@@ -9,6 +9,7 @@ namespace SqlAnalyser.Model
         public override TokenType Type => TokenType.ColumnName;
 
         public TokenInfo DataType { get; set; }
+        public bool IsSqlServerVariableAssignment { get; set; }
 
         public TokenInfo TableName
         {

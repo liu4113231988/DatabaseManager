@@ -110,4 +110,17 @@
 		<source type="varchar2" />
 		<target type="varchar" />
 	</mapping>
+	<mapping>
+		<source type="decimal" />
+		<target type="decimal" />
+		<special name="scale" value="0" type="int"></special>
+	</mapping>
+	<mapping>
+		<source type="double precision" />
+		<target type="float" />
+	</mapping>
+	<mapping>
+		<source type="real" />
+		<target type="float" />
+	</mapping>
 </mappings>

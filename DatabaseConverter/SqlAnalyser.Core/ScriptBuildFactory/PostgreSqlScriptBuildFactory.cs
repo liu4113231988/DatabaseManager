@@ -49,8 +49,15 @@ namespace SqlAnalyser.Core
                     this.StatementBuilder.Option.NotBuildDeclareStatement = false;
                     this.StatementBuilder.Option.CollectDeclareStatement = false;
 
-                    sbDeclare.AppendLine(this.BuildStatement(declareStatement, routineType).Trim());
+                    string declaration = this.BuildStatement(declareStatement, routineType).Trim();
+                    if (declaration.StartsWith("DECLARE ", StringComparison.OrdinalIgnoreCase))
+                        sbDeclare.AppendLine(declaration.Substring("DECLARE ".Length));
+                    else if (declaration.Length > 0)
+                        sbDeclare.AppendLine(declaration);
                 }
+
+                if (sbDeclare.Length > 0)
+                    sbDeclare.Insert(0, "DECLARE" + Environment.NewLine);
 
                 sb.Insert(declareStartIndex.HasValue ? declareStartIndex.Value : 0, sbDeclare.ToString());
 
@@ -95,7 +102,7 @@ namespace SqlAnalyser.Core
 
                     if (parameterType.HasFlag(ParameterType.IN) && parameterType.HasFlag(ParameterType.OUT))
                     {
-                        strParameterType = "IN OUT";
+                        strParameterType = "INOUT";
                     }
                     else if (parameterType != ParameterType.NONE)
                     {
@@ -139,7 +146,7 @@ namespace SqlAnalyser.Core
                 {
                     if (script.Statements.Count > 0 && script.Statements.First() is SelectStatement select)
                     {
-                        sb.AppendLine($"RETURNS TABLE({string.Join(",", select.Columns.Select(item => $"{item.FieldName} character varying"))})");
+                        throw new NotSupportedException("The result column types were not resolved for this PostgreSQL table function.");
                     }
                 }
             }
@@ -192,7 +199,7 @@ namespace SqlAnalyser.Core
 
             result.BodyStopIndex = sb.Length - 1;
 
-            sb.AppendLine($"END");
+            sb.AppendLine("END;");
             sb.AppendLine("$$;");
 
             this.PostHandle(sb, script.Type, result, declareStartIndex);
@@ -216,7 +223,7 @@ namespace SqlAnalyser.Core
 
             StringBuilder sb = new StringBuilder();
 
-            sb.AppendLine($"CREATE OR REPLACE VIEW {script.NameWithSchema} AS");
+            sb.AppendLine($"CREATE OR REPLACE VIEW {script.NameWithSchema}{script.ColumnList} AS");
 
             result.BodyStartIndex = sb.Length;
 

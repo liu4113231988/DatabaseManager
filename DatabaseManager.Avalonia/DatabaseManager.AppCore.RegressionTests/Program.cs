@@ -162,6 +162,12 @@ static class Program
 
     private static int Main()
     {
+        if (Environment.GetEnvironmentVariable("DBM_TEST_TRANSLATION_ONLY") == "1")
+        {
+            TranslationChecks.Run();
+            return 0;
+        }
+
         if (Environment.GetEnvironmentVariable("DBM_TEST_SQL_COMPLETION_PERF") == "1")
         {
             SqlCompletionPerformanceChecks.Run();
@@ -187,6 +193,7 @@ static class Program
         GeometryConversionChecks.Run();
         VerifyTableReferenceSorting();
         TranslationChecks.Run();
+        CrossDatabaseConversionChecks.Run();
         ExcelMigrationChecks.Run();
         WordExportChecks.Run();
         QueryConnectionContextChecks.RunAsync().GetAwaiter().GetResult();
@@ -285,14 +292,10 @@ static class Program
         });
         AssertContains("::CHARACTER VARYING", kingbaseCondition.ToString());
 
-        // 跨库转换能力门控：KingbaseES / DuckDB / DM 已放开，不再拦截。
-        // 注意：这三类尚未用真实实例端到端验证结构翻译、类型映射与数据回放，需后续补测。
-        AssertEqual(null, DefaultConvertService.GetConversionBlockReason(DatabaseType.KingbaseES));
-        AssertEqual(null, DefaultConvertService.GetConversionBlockReason(DatabaseType.DuckDB));
-        AssertEqual(null, DefaultConvertService.GetConversionBlockReason(DatabaseType.DM));
+        foreach (var flavor in new[] { DatabaseType.KingbaseES, DatabaseType.DuckDB, DatabaseType.DM })
+            AssertTrue(DefaultConvertService.GetConversionBlockReason(flavor) is not null,
+                $"{flavor} 未验证的跨库转换不能静默执行。");
         AssertEqual(null, DefaultConvertService.GetConversionBlockReason(DatabaseType.Postgres));
-        AssertTrue(!DefaultConvertService.UnverifiedConversionTypes.Contains(DatabaseType.KingbaseES),
-            "KingbaseES 已放开跨库转换，不应再列入未验证集合。 ");
 
         Console.WriteLine("All regression checks passed.");
         return 0;

@@ -14,12 +14,10 @@ namespace DatabaseManager.AppCore.Services;
 public class DefaultConvertService : IConvertService
 {
     /// <summary>
-    /// 跨库转换能力门控集合。KingbaseES / DuckDB / 达梦（DM8）的跨库转换已放开，但尚未用
-    /// 真实实例逐一验证结构翻译、类型映射与数据回放；集合保留为空，便于后续对确认有风险的
-    /// 类型重新启用门控，而不是静默执行。
+    /// 跨库转换能力门控集合。连接和管理支持不代表已支持跨引擎迁移；未验证的方言不可静默执行。
     /// </summary>
     public static readonly IReadOnlySet<DatabaseType> UnverifiedConversionTypes =
-        new HashSet<DatabaseType>();
+        new HashSet<DatabaseType> { DatabaseType.KingbaseES, DatabaseType.DuckDB, DatabaseType.DM };
 
     public static string? GetConversionBlockReason(DatabaseType dbType)
         => UnverifiedConversionTypes.Contains(dbType)
@@ -239,8 +237,8 @@ public class DefaultConvertService : IConvertService
 
             result.TranslatedSchemaInfo = convertResult.TranslatedSchemaInfo;
             result.IsSuccess = true;
-            result.ResultType = ConvertResultType.Information;
-            result.Message = $"预览生成完成，共 {result.TranslatedSchemaInfo?.Tables?.Count ?? 0} 张表。";
+            result.ResultType = convertResult.InfoType == DbConvertResultInfoType.Warnning ? ConvertResultType.Warning : ConvertResultType.Information;
+            result.Message = convertResult.Message ?? $"预览生成完成，共 {result.TranslatedSchemaInfo?.Tables?.Count ?? 0} 张表。";
             Feedback(result, onFeedback, result.Message);
 
             return result;
@@ -282,7 +280,7 @@ public class DefaultConvertService : IConvertService
                 return result;
             }
 
-            var blockReason = GetConversionBlockReason(sourceDbType) ?? GetConversionBlockReason(targetDbType);
+            var blockReason = sourceDbType == targetDbType ? null : GetConversionBlockReason(sourceDbType) ?? GetConversionBlockReason(targetDbType);
             if (blockReason != null)
             {
                 result.IsSuccess = false;
@@ -426,7 +424,7 @@ public class DefaultConvertService : IConvertService
         }
 
         // 能力门控：未验证的数据库类型不得静默执行转换。
-        var blockReason = GetConversionBlockReason(sourceDbType) ?? GetConversionBlockReason(targetDbType);
+        var blockReason = sourceDbType == targetDbType ? null : GetConversionBlockReason(sourceDbType) ?? GetConversionBlockReason(targetDbType);
         if (blockReason != null)
         {
             result.ResultType = ConvertResultType.Error;
@@ -475,7 +473,7 @@ public class DefaultConvertService : IConvertService
         }
 
         // 能力门控：未验证的数据库类型不得静默执行转换。
-        var blockReason = GetConversionBlockReason(sourceDbType) ?? GetConversionBlockReason(targetDbType);
+        var blockReason = sourceDbType == targetDbType ? null : GetConversionBlockReason(sourceDbType) ?? GetConversionBlockReason(targetDbType);
         if (blockReason != null)
         {
             result.IsSuccess = false;

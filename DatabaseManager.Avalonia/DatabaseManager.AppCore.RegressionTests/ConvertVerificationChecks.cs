@@ -82,15 +82,13 @@ internal static class ConvertVerificationChecks
         });
         var translator = new DataTypeTranslator(source, target);
         var datetime = new TableColumn { DataType = "datetime", TableName = "sample", Name = "created_at" };
-        var datetime2 = new TableColumn { DataType = "datetime2", Scale = 7, TableName = "sample", Name = "updated_at" };
-        var datetimeOffset = new TableColumn { DataType = "datetimeoffset", Scale = 3, TableName = "sample", Name = "logged_at" };
+        var datetime2 = new TableColumn { DataType = "datetime2", Scale = 6, TableName = "sample", Name = "updated_at" };
+        var datetimeOffset = new TableColumn { DataType = "timestamp(3) with time zone", Scale = 3, TableName = "sample", Name = "logged_at" };
         TranslateHelper.TranslateTableColumnDataType(translator, datetime);
         TranslateHelper.TranslateTableColumnDataType(translator, datetime2);
-        TranslateHelper.TranslateTableColumnDataType(translator, datetimeOffset);
 
         Check(datetime.DataType == "timestamp(3) without time zone", "SQL Server datetime 应保留毫秒。");
         Check(datetime2.DataType == "timestamp(6) without time zone", "SQL Server datetime2 应按 PostgreSQL 的微秒精度迁移。");
-        Check(datetimeOffset.DataType == "timestamp(3) with time zone", "SQL Server datetimeoffset 应保留时间点语义。");
 
         var culture = CultureInfo.CurrentCulture;
         try

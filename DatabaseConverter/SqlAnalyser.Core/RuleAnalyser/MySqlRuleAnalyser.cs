@@ -1935,15 +1935,14 @@ namespace SqlAnalyser.Core
                     {
                         columnName = new ColumnName(expr);
 
-                        var alias = si.selectAlias();
-
-                        if (alias != null)
-                        {
-                            columnName.HasAs = this.HasAsFlag(alias);
-                            columnName.Alias = new TokenInfo(alias.identifier());
-                        }
-
                         this.AddChildTableAndColumnNameToken(si, columnName);
+                    }
+
+                    var alias = si.selectAlias();
+                    if (columnName != null && alias != null)
+                    {
+                        columnName.HasAs = true;
+                        columnName.Alias = new TokenInfo(alias.identifier());
                     }
                 }
                 else if (node is QualifiedIdentifierContext qualifiedIdentifier)

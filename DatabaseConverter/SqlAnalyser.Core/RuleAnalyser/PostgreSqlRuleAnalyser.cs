@@ -42,6 +42,45 @@ namespace SqlAnalyser.Core
             return error;
         }
 
+        // Turn PostgreSQL's postfix casts into standard SQL CAST nodes without
+        // touching literals, quoted identifiers, comments, or nested expressions.
+        public string NormalizePostfixCasts()
+        {
+            var root = this.GetRootContext(out var error);
+            if (error != null || root == null)
+                throw new FormatException("Unable to parse PostgreSQL SQL containing a possible postfix cast.");
+
+            string input = this.Content;
+            string Render(ParserRuleContext context)
+            {
+                if (context is A_expr_typecastContext cast && cast.TYPECAST().Length > 0)
+                {
+                    string value = Render(cast.c_expr());
+                    foreach (var type in cast.typename())
+                        value = $"CAST({value} AS {Render(type)})";
+                    return value;
+                }
+
+                var result = new StringBuilder();
+                int next = context.Start.StartIndex;
+                foreach (var child in context.children?.OfType<ParserRuleContext>() ?? Enumerable.Empty<ParserRuleContext>())
+                {
+                    if (child.Start == null || child.Stop == null || child.Start.StartIndex < next || child.Stop.StopIndex < child.Start.StartIndex)
+                        continue;
+                    result.Append(input, next, child.Start.StartIndex - next);
+                    result.Append(Render(child));
+                    next = child.Stop.StopIndex + 1;
+                }
+                int end = Math.Min(context.Stop?.StopIndex + 1 ?? input.Length, input.Length);
+                if (next < end)
+                    result.Append(input, next, end - next);
+                return result.ToString();
+            }
+
+            return input.Substring(0, root.Start.StartIndex) + Render(root) +
+                input.Substring(Math.Min(root.Stop.StopIndex + 1, input.Length));
+        }
+
         public override AnalyseResult AnalyseCommon()
         {
             SqlSyntaxError error = null;
@@ -276,6 +315,12 @@ namespace SqlAnalyser.Core
 
                     #region Statement
 
+                    var columns = view.opt_column_list()?.columnlist()?.columnElem();
+                    if (columns != null)
+                        script.ColumnNames.AddRange(columns.Select(c => c.GetText()));
+                    if (view.RECURSIVE() != null || !string.IsNullOrEmpty(view.opt_reloptions()?.GetText()) ||
+                        !string.IsNullOrEmpty(view.opt_check_option()?.GetText()))
+                        script.UnsupportedOptions = "RECURSIVE / WITH options / CHECK OPTION";
                     script.Statements.Add(this.ParseSelectStatement(view.selectstmt()));
 
                     #endregion
@@ -1338,7 +1383,7 @@ namespace SqlAnalyser.Core
                     if (columnName != null && alias != null)
                     {
                         columnName.HasAs = label.children.Any(t => t is TerminalNodeImpl && t.GetText().ToUpper() == "AS");
-                        columnName.Alias = new TokenInfo(alias.identifier());
+                        columnName.Alias = new TokenInfo(alias);
                     }
 
                     this.AddChildColumnNameToken(exp, columnName);

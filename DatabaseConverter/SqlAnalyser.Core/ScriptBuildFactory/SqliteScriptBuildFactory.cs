@@ -49,7 +49,7 @@ namespace SqlAnalyser.Core
 
             StringBuilder sb = new StringBuilder();
 
-            sb.AppendLine($"CREATE VIEW {script.Name} AS");
+            sb.AppendLine($"CREATE VIEW {script.Name}{script.ColumnList} AS");
 
             result.BodyStartIndex = sb.Length;
 

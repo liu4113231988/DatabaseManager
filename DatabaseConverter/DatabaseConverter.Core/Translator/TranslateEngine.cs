@@ -26,6 +26,7 @@ namespace DatabaseConverter.Core
         public List<TranslateResult> TranslateResults { get; private set; } = new List<TranslateResult>();
 
         public bool ContinueWhenErrorOccurs { get; set; }
+        public int ScriptFailureCount { get; private set; }
 
         public TranslateEngine(SchemaInfo sourceSchemaInfo, SchemaInfo targetSchemaInfo, DbInterpreter sourceInterpreter, DbInterpreter targetInterpreter, DbConverterOption option = null)
         {
@@ -72,6 +73,7 @@ namespace DatabaseConverter.Core
                 viewTranslator.Translate();
 
                 this.TranslateResults.AddRange(viewTranslator.TranslateResults);
+                this.ScriptFailureCount += viewTranslator.FailureCount;
             }
 
             if (this.NeedTranslate(databaseObjectType, DatabaseObjectType.Function))
@@ -80,6 +82,7 @@ namespace DatabaseConverter.Core
                 functionTranslator.Translate();
 
                 this.TranslateResults.AddRange(functionTranslator.TranslateResults);
+                this.ScriptFailureCount += functionTranslator.FailureCount;
             }
 
             if (this.NeedTranslate(databaseObjectType, DatabaseObjectType.Procedure))
@@ -88,6 +91,7 @@ namespace DatabaseConverter.Core
                 procedureTranslator.Translate();
 
                 this.TranslateResults.AddRange(procedureTranslator.TranslateResults);
+                this.ScriptFailureCount += procedureTranslator.FailureCount;
             }
 
             if (this.NeedTranslate(databaseObjectType, DatabaseObjectType.Trigger))
@@ -96,6 +100,7 @@ namespace DatabaseConverter.Core
                 triggerTranslator.Translate();
 
                 this.TranslateResults.AddRange(triggerTranslator.TranslateResults);
+                this.ScriptFailureCount += triggerTranslator.FailureCount;
             }
         }
 
