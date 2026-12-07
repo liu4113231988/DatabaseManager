@@ -305,7 +305,8 @@ namespace SqlAnalyser.Core
 
                 if(loop.Type != LoopType.FOR)
                 {
-                    this.AppendLine($"WHILE {loop.Condition}");
+                    // 裸 LOOP 没有条件：T-SQL 用 WHILE 1=1，靠 BREAK 退出。
+                    this.AppendLine(loop.Condition == null ? "WHILE 1=1" : $"WHILE {loop.Condition}");
                 }
                 else if(loop.LoopCursorInfo != null)
                 {

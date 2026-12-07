@@ -183,18 +183,94 @@ internal static class PostgresRoutineChecks
                 $"{target} 应输出 {expected}：" + sql);
         }
 
-        // FOR / 裸 LOOP 需要游标或标签语义，明确拒绝。
-        AssertRejected<Procedure>(DatabaseType.Postgres, DatabaseType.SqlServer, """
-            CREATE OR REPLACE PROCEDURE public.p_for(p_max integer) AS $body$
+        // FOR ... IN 1..n 展开成 WHILE；FOR ... IN SELECT 需要游标，必须拒绝。
+        const string counting = """
+            CREATE OR REPLACE PROCEDURE public.p_count(p_max integer) AS $body$
             DECLARE
-              v_i integer;
+              v_sum integer := 0;
             BEGIN
               FOR v_i IN 1..p_max LOOP
+                v_sum := v_sum + v_i;
+              END LOOP;
+            END;
+            $body$ LANGUAGE plpgsql;
+            """;
+
+        string forSqlServer = Translate<Procedure>(DatabaseType.Postgres, DatabaseType.SqlServer, counting);
+        Assert(Regex.IsMatch(forSqlServer, @"DECLARE\s+@v_i\s+INT", RegexOptions.IgnoreCase),
+            "T-SQL 的整数 FOR 迭代变量必须显式声明：" + forSqlServer);
+        Assert(Regex.IsMatch(forSqlServer, @"WHILE\s+@v_i\s*<=\s*@p_max", RegexOptions.IgnoreCase),
+            "整数 FOR 应展开成 WHILE 上界比较：" + forSqlServer);
+        Assert(forSqlServer.Contains("SET @v_i= @v_i+1", StringComparison.OrdinalIgnoreCase),
+            "整数 FOR 需要自增步进：" + forSqlServer);
+        Assert(!forSqlServer.Contains("@@", StringComparison.Ordinal),
+            "迭代变量不能既加 @ 又被处理器加一次：" + forSqlServer);
+        Assert(forSqlServer.Contains("@v_sum = @v_sum + @v_i", StringComparison.OrdinalIgnoreCase),
+            "循环体里的迭代变量引用必须改成目标变量：" + forSqlServer);
+
+        string forOracle = Translate<Procedure>(DatabaseType.Postgres, DatabaseType.Oracle, counting);
+        Assert(Regex.IsMatch(forOracle, @"FOR\s+v_i\s+IN\s+1\.\.p_max\s+LOOP", RegexOptions.IgnoreCase),
+            "Oracle 保留原生整数 FOR 写法：" + forOracle);
+        Assert(!forOracle.Contains("\"v_i\"", StringComparison.Ordinal),
+            "迭代变量不能被当成列名加引用符：" + forOracle);
+
+        string forMySql = Translate<Procedure>(DatabaseType.Postgres, DatabaseType.MySql, counting);
+        Assert(forMySql.Contains("v_sum + v_i", StringComparison.OrdinalIgnoreCase),
+            "MySQL 循环体里的迭代变量不能被加反引号：" + forMySql);
+
+        string reversed = Translate<Procedure>(DatabaseType.Postgres, DatabaseType.SqlServer, """
+            CREATE OR REPLACE PROCEDURE public.p_rev(p_max integer) AS $body$
+            DECLARE
+              v_sum integer := 0;
+            BEGIN
+              FOR v_i IN REVERSE 1..p_max LOOP
+                v_sum := v_sum + v_i;
+              END LOOP;
+            END;
+            $body$ LANGUAGE plpgsql;
+            """);
+        Assert(Regex.IsMatch(reversed, @"SET\s+@v_i\s*=\s*@p_max", RegexOptions.IgnoreCase)
+               && Regex.IsMatch(reversed, @"WHILE\s+@v_i\s*>=\s*1", RegexOptions.IgnoreCase),
+            "REVERSE 区间要从上界往下走：" + reversed);
+
+        AssertRejected<Procedure>(DatabaseType.Postgres, DatabaseType.SqlServer, """
+            CREATE OR REPLACE PROCEDURE public.p_cursor_for(p_max integer) AS $body$
+            BEGIN
+              FOR v_row IN SELECT id FROM acc LOOP
                 INSERT INTO log(msg) VALUES ('x');
               END LOOP;
             END;
             $body$ LANGUAGE plpgsql;
-            """, "outside the converted subset");
+            """, "only integer ranges");
+
+        // 裸 LOOP + EXIT WHEN：T-SQL 用 WHILE 1=1 + BREAK，Oracle 用 EXIT WHEN，MySQL 用带标签的 LEAVE。
+        const string exiting = """
+            CREATE OR REPLACE PROCEDURE public.p_exit(p_max integer) AS $body$
+            DECLARE
+              v_i integer := 0;
+            BEGIN
+              LOOP
+                v_i := v_i + 1;
+                EXIT WHEN v_i >= p_max;
+              END LOOP;
+            END;
+            $body$ LANGUAGE plpgsql;
+            """;
+
+        string exitSqlServer = Translate<Procedure>(DatabaseType.Postgres, DatabaseType.SqlServer, exiting);
+        Assert(exitSqlServer.Contains("WHILE 1=1", StringComparison.OrdinalIgnoreCase),
+            "裸 LOOP 在 T-SQL 里没有条件，应输出 WHILE 1=1：" + exitSqlServer);
+        Assert(Regex.IsMatch(exitSqlServer, @"IF\s+@v_i\s*>=\s*@p_max\s+BEGIN\s+BREAK", RegexOptions.IgnoreCase),
+            "EXIT WHEN 应生成条件 BREAK：" + exitSqlServer);
+
+        string exitMySql = Translate<Procedure>(DatabaseType.Postgres, DatabaseType.MySql, exiting);
+        Assert(Regex.IsMatch(exitMySql, @"\bw\d+\s*:\s*LOOP", RegexOptions.IgnoreCase)
+               && Regex.IsMatch(exitMySql, @"LEAVE\s+w\d+", RegexOptions.IgnoreCase),
+            "MySQL 的裸 LOOP 需要标签才能 LEAVE：" + exitMySql);
+
+        string exitOracle = Translate<Procedure>(DatabaseType.Postgres, DatabaseType.Oracle, exiting);
+        Assert(Regex.IsMatch(exitOracle, @"EXIT\s+WHEN\s+v_i\s*>=\s*p_max", RegexOptions.IgnoreCase),
+            "Oracle 直接输出 EXIT WHEN：" + exitOracle);
 
         // 条件里的函数调用也要走函数名翻译与参数改写，不能被当成列名加引用符。
         string conditional = Translate<Procedure>(DatabaseType.Postgres, DatabaseType.SqlServer, """
@@ -286,11 +362,14 @@ internal static class PostgresRoutineChecks
             """, "Quoted parameter");
 
         AssertRejected<Procedure>(DatabaseType.Postgres, DatabaseType.SqlServer, """
-            CREATE OR REPLACE PROCEDURE p_loop(p_id integer) AS $$
+            CREATE OR REPLACE PROCEDURE p_case(p_id integer) AS $$
             BEGIN
-              LOOP
-                EXIT WHEN p_id > 3;
-              END LOOP;
+              CASE p_id
+                WHEN 1 THEN
+                  INSERT INTO log(msg) VALUES ('one');
+                ELSE
+                  NULL;
+              END CASE;
             END;
             $$ LANGUAGE plpgsql;
             """, "outside the converted subset");

@@ -338,7 +338,11 @@ namespace SqlAnalyser.Core
                 }
                 else
                 {
-                    this.AppendLine("LOOP");
+                    // 裸 LOOP 里的 EXIT WHEN 会生成 LEAVE，必须给循环一个标签，否则 LEAVE 无目标。
+                    bool hasExitStatement = AnalyserHelper.HasExitStatement(loop);
+                    string label = hasExitStatement ? this.GetNextLoopLabel("w") : "";
+
+                    this.AppendLine($"{label}LOOP");
                 }
 
                 this.AppendLine("BEGIN");

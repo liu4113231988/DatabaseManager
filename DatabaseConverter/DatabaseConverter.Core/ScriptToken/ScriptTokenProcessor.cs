@@ -22,6 +22,7 @@ namespace DatabaseConverter.Core
         private List<IEnumerable<VariableMapping>> triggerVariableMappings;
         private List<string> charTokenSymbols = new List<string>();
         private List<TokenInfo> tokensWithConcatChars = new List<TokenInfo>();
+        private readonly HashSet<TokenInfo> loopIteratorTokens = new HashSet<TokenInfo>(ReferenceEqualityComparer.Instance);
         private IEnumerable<string> sourceFunctions;
         private IEnumerable<string> targetFunctions;
         public CommonScript Script { get; set; }
@@ -168,6 +169,22 @@ namespace DatabaseConverter.Core
                         changeParaVarName(routineScript.ReturnTable.Name);
                     }
                 }
+
+                // 循环迭代变量在目标库里是变量而不是列名。不登记的话，正文里引用它会被当成列
+                // 加引用符（Oracle 的 "v_i" 会变成另一个标识符，MySQL 的 `v_i` 直接报错）。
+                // 迭代变量 token 本身保持裸名字：T-SQL 生成器会自己加 @，改写后会变成 @@v_i。
+                foreach (TokenInfo iterator in GetLoopIteratorTokens(routineScript.Statements))
+                {
+                    this.loopIteratorTokens.Add(iterator);
+
+                    string name = iterator.Symbol;
+
+                    if (!string.IsNullOrEmpty(name) && !this.dictChangedValues.ContainsKey(name))
+                    {
+                        this.dictChangedValues.Add(name,
+                            this.targetDbType == DatabaseType.SqlServer ? "@" + name : name);
+                    }
+                }
             }
 
             this.ProcessFunctions();
@@ -184,6 +201,12 @@ namespace DatabaseConverter.Core
                 {
                     if (string.IsNullOrEmpty(token.Symbol))
                     {
+                        continue;
+                    }
+
+                    if (this.loopIteratorTokens.Contains(token))
+                    {
+                        // 迭代变量的裸名字由生成器补齐目标写法（T-SQL 的 @），这里既不改名也不加引用符。
                         continue;
                     }
 
@@ -309,6 +332,61 @@ namespace DatabaseConverter.Core
             #endregion
         }
 
+        /// <summary>递归收集 FOR 循环的迭代变量 token（含嵌套在 IF / 循环里的）。</summary>
+        private static IEnumerable<TokenInfo> GetLoopIteratorTokens(IEnumerable<Statement> statements)
+        {
+            foreach (Statement statement in statements)
+            {
+                switch (statement)
+                {
+                    case LoopStatement loop:
+                        if (loop.LoopCursorInfo?.IteratorName != null)
+                        {
+                            yield return loop.LoopCursorInfo.IteratorName;
+                        }
+
+                        foreach (TokenInfo nested in GetLoopIteratorTokens(loop.Statements))
+                        {
+                            yield return nested;
+                        }
+
+                        break;
+
+                    case WhileStatement @while:
+                        foreach (TokenInfo nested in GetLoopIteratorTokens(@while.Statements))
+                        {
+                            yield return nested;
+                        }
+
+                        break;
+
+                    case IfStatement @if:
+                        foreach (IfStatementItem item in @if.Items)
+                        {
+                            foreach (TokenInfo nested in GetLoopIteratorTokens(item.Statements))
+                            {
+                                yield return nested;
+                            }
+                        }
+
+                        break;
+
+                    case TryCatchStatement handler:
+                        foreach (TokenInfo nested in GetLoopIteratorTokens(handler.TryStatements))
+                        {
+                            yield return nested;
+                        }
+
+                        foreach (TokenInfo nested in GetLoopIteratorTokens(handler.CatchStatements))
+                        {
+                            yield return nested;
+                        }
+
+                        break;
+                }
+            }
+        }
+
         private void HandleConcatChars(TokenInfo token)
         {
             if (this.Option.ConvertConcatChar ||
@@ -334,7 +412,7 @@ namespace DatabaseConverter.Core
         {
             return this.dictChangedValues.Count > 0
                 && statement is ReturnStatement or SetStatement or IfStatement or WhileStatement
-                    or PrintStatement or RaiseErrorStatement or DeclareVariableStatement;
+                    or LoopExitStatement or PrintStatement or RaiseErrorStatement or DeclareVariableStatement;
         }
 
         /// <summary>

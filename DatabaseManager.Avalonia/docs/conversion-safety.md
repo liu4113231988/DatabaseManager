@@ -38,7 +38,9 @@
 | `IF ... THEN ... [ELSIF ...] [ELSE ...] END IF` | 支持。按块结构翻译，条件里的参数改写为目标变量；`ELSIF` 在 T-SQL 目标输出为 `ELSE IF`，Oracle / MySQL / PostgreSQL 输出 `ELSIF`。分支内可继续嵌套 `IF` 或 `BEGIN ... END` 块。 |
 | 函数在 `IF` 分支里 `RETURN` | 仅当 `IF` 带 `ELSE` 且每个分支都以 `RETURN` 结束时，才认为整条 `IF` 覆盖了返回路径；否则拒绝，避免生成可能没有返回值的函数。 |
 | `WHILE <条件> LOOP ... END LOOP` | 支持。条件按目标变量改写；T-SQL 输出 `WHILE ... BEGIN ... END`，MySQL 输出 `WHILE ... DO ... END WHILE`，Oracle / PostgreSQL 输出 `WHILE ... LOOP ... END LOOP`。 |
-| 裸 `LOOP` / `FOR ... IN ... LOOP` / `CASE` 语句 / `EXCEPTION` / `RAISE` / `RETURN QUERY` / `PERFORM` / 游标 / 动态 SQL | 拒绝并给出具体语句位置，需人工改写（`FOR` 需要游标或标签语义，`EXIT WHEN` 会改变循环控制流）。 |
+| `FOR <变量> IN [REVERSE] a..b LOOP` | 支持整数区间。Oracle 保留原生 `FOR ... IN REVERSE a..b LOOP`；T-SQL / MySQL / PostgreSQL 展开成 `WHILE` 加显式迭代变量声明与自增步进（迭代变量不能与已有参数或变量同名，否则拒绝）。 |
+| 裸 `LOOP ... END LOOP` + `EXIT` / `EXIT WHEN <条件>` | 支持。T-SQL 生成 `WHILE 1=1` + `BREAK`，MySQL 给循环加标签并生成 `LEAVE <标签>`，Oracle / PostgreSQL 生成 `EXIT WHEN`。带标签的 `EXIT <label>`（跳到外层循环）拒绝。 |
+| `FOR <变量> IN SELECT ... LOOP` / `CASE` 语句 / `EXCEPTION` / `RAISE` / `RETURN QUERY` / `PERFORM` / 游标 / 动态 SQL | 拒绝并给出具体语句位置，需人工改写（游标 FOR 需要结果行类型，`CASE` 语句与异常块需要真正的 PL/pgSQL 语句级解析）。 |
 | `IMMUTABLE` / `STABLE` / `STRICT` / `SECURITY DEFINER` / `PARALLEL` / `COST` / `ROWS` 等属性 | 拒绝：目标库没有对应声明，静默丢弃会改变函数的可用范围。 |
 
 ## 触发器

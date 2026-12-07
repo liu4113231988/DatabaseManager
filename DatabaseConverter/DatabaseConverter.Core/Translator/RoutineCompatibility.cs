@@ -424,9 +424,19 @@ namespace DatabaseConverter.Core
                     continue;
                 }
 
-                if (word.Equals("LOOP", StringComparison.OrdinalIgnoreCase)
-                    || word.Equals("FOR", StringComparison.OrdinalIgnoreCase)
-                    || word.Equals("CASE", StringComparison.OrdinalIgnoreCase)
+                if (word.Equals("FOR", StringComparison.OrdinalIgnoreCase))
+                {
+                    statements.Add(ParsePlPgSqlFor(routine, body, bodyStart, ref index, end));
+                    continue;
+                }
+
+                if (word.Equals("LOOP", StringComparison.OrdinalIgnoreCase))
+                {
+                    statements.Add(ParsePlPgSqlLoop(routine, body, bodyStart, ref index, end));
+                    continue;
+                }
+
+                if (word.Equals("CASE", StringComparison.OrdinalIgnoreCase)
                     || word.Equals("EXCEPTION", StringComparison.OrdinalIgnoreCase))
                 {
                     throw Unsupported($"The '{word.ToUpperInvariant()}' block is outside the converted subset.");
@@ -570,6 +580,139 @@ namespace DatabaseConverter.Core
             return statement;
         }
 
+        /// <summary>
+        /// 只转换 `FOR i IN [REVERSE] a..b LOOP`：整数区间在四个目标里都有等价写法（展开成 WHILE）。
+        /// `FOR rec IN SELECT ...` 需要游标与结果行类型，仍然拒绝。
+        /// </summary>
+        private static LoopStatement ParsePlPgSqlFor(RoutineScript routine, string body, int bodyStart,
+            ref int index, int end)
+        {
+            index += "FOR".Length;
+
+            index = SkipTrivia(body, index);
+
+            string iterator = LeadingWordAt(body, index);
+
+            if (iterator.Length == 0)
+                throw Unsupported("The FOR statement has no iterator variable.");
+
+            index = SkipTrivia(body, index + iterator.Length);
+
+            if (!IsKeywordAt(body, index, "IN"))
+                throw Unsupported("The FOR statement must use the FOR <variable> IN <range> LOOP form.");
+
+            // 迭代变量在目标库会被展开成显式声明（T-SQL / MySQL），与已有变量同名会重复声明。
+            if (routine.Parameters.Any(parameter =>
+                    string.Equals(parameter.Name.Symbol, iterator, StringComparison.OrdinalIgnoreCase))
+                || routine.Statements.Any(statement => statement is DeclareVariableStatement declared
+                    && string.Equals(declared.Name.Symbol, iterator, StringComparison.OrdinalIgnoreCase)))
+            {
+                throw Unsupported($"The FOR iterator '{iterator}' shadows an existing parameter or variable; rename it so the target can declare it explicitly.");
+            }
+
+            index = SkipTrivia(body, index + "IN".Length);
+
+            bool isReverse = IsKeywordAt(body, index, "REVERSE");
+
+            if (isReverse)
+                index = SkipTrivia(body, index + "REVERSE".Length);
+
+            int rangeIndex = FindRangeOperator(body, index, end);
+
+            if (rangeIndex < 0)
+                throw Unsupported("A FOR ... IN <query> LOOP needs a cursor and a result row type; only integer ranges are converted.");
+
+            int loopIndex = FindKeyword(body, rangeIndex + 2, "LOOP");
+
+            if (loopIndex < 0 || loopIndex >= end)
+                throw Unsupported("The FOR statement has no LOOP clause.");
+
+            var statement = new LoopStatement
+            {
+                Type = LoopType.FOR,
+                LoopCursorInfo = new LoopCursorInfo
+                {
+                    // 迭代变量保持不带目标前缀的裸名字：T-SQL 生成器会自己加 @，
+                    // 这里若先改成 @i 就会生成 @@i。
+                    IteratorName = new TokenInfo(iterator),
+                    IsIntegerIterate = true,
+                    IsReverse = isReverse,
+                    StartValue = TranslateExpression(routine, body.Substring(index, rangeIndex - index), bodyStart + index),
+                    StopValue = TranslateExpression(routine, body.Substring(rangeIndex + 2, loopIndex - rangeIndex - 2),
+                        bodyStart + rangeIndex + 2)
+                }
+            };
+
+            index = loopIndex + "LOOP".Length;
+
+            statement.Statements.AddRange(ParsePlPgSqlBlock(routine, body, bodyStart, ref index, end, BlockEnd));
+
+            if (!IsAnyKeywordAt(body, index, BlockEnd))
+                throw Unsupported("The FOR statement is not closed by END LOOP.");
+
+            index = SkipTrivia(body, index + "END".Length);
+
+            if (!IsKeywordAt(body, index, "LOOP"))
+                throw Unsupported("The FOR statement is not closed by END LOOP.");
+
+            index = SkipOptionalSemicolon(body, index + "LOOP".Length, end);
+
+            return statement;
+        }
+
+        private static LoopStatement ParsePlPgSqlLoop(RoutineScript routine, string body, int bodyStart,
+            ref int index, int end)
+        {
+            var statement = new LoopStatement { Type = LoopType.LOOP };
+
+            index += "LOOP".Length;
+
+            statement.Statements.AddRange(ParsePlPgSqlBlock(routine, body, bodyStart, ref index, end, BlockEnd));
+
+            if (!IsAnyKeywordAt(body, index, BlockEnd))
+                throw Unsupported("The LOOP block is not closed by END LOOP.");
+
+            index = SkipTrivia(body, index + "END".Length);
+
+            if (!IsKeywordAt(body, index, "LOOP"))
+                throw Unsupported("The LOOP block is not closed by END LOOP.");
+
+            index = SkipOptionalSemicolon(body, index + "LOOP".Length, end);
+
+            return statement;
+        }
+
+        private static int FindRangeOperator(string text, int start, int end)
+        {
+            int depth = 0;
+
+            for (int i = start; i < end - 1; i++)
+            {
+                char c = text[i];
+
+                if (c == '\'' || c == '"')
+                {
+                    i = SkipQuoted(text, i) - 1;
+                    continue;
+                }
+
+                if (c == '(' || c == '[')
+                {
+                    depth++;
+                }
+                else if (c == ')' || c == ']')
+                {
+                    depth--;
+                }
+                else if (depth == 0 && c == '.' && text[i + 1] == '.')
+                {
+                    return i;
+                }
+            }
+
+            return -1;
+        }
+
         private static void AddDeclarations(RoutineScript routine, string body, int start, int end, int bodyStart)
         {
             foreach ((string text, int offset) in SplitStatements(body, start, end))
@@ -614,6 +757,9 @@ namespace DatabaseConverter.Core
                 case "RETURN":
                     AddReturn(routine, statement, offset, target);
                     return;
+                case "EXIT":
+                    AddLoopExit(routine, statement, offset, target);
+                    return;
                 case "NULL":
                     return;
                 case "SELECT":
@@ -641,6 +787,40 @@ namespace DatabaseConverter.Core
             }
 
             throw Unsupported($"The statement '{Shorten(statement)}' (LOOP, CASE, EXCEPTION, RAISE, EXECUTE, PERFORM, cursors and dynamic SQL are outside the converted subset).");
+        }
+
+        /// <summary>
+        /// EXIT / EXIT WHEN &lt;条件&gt; 对应目标库的 BREAK / LEAVE / EXIT。
+        /// 带标签的 EXIT 会跳到外层循环，没有可移植写法，直接拒绝。
+        /// </summary>
+        private static void AddLoopExit(RoutineScript routine, string statement, int offset, List<Statement> target)
+        {
+            Match match = Regex.Match(statement, @"\AEXIT\b(?<value>[\s\S]*)\z",
+                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+            string raw = match.Groups["value"].Value;
+            string value = raw.Trim();
+
+            if (value.Length == 0)
+            {
+                target.Add(new BreakStatement());
+                return;
+            }
+
+            Match when = Regex.Match(value, @"\AWHEN\b(?<condition>[\s\S]*)\z",
+                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+            if (!when.Success)
+                throw Unsupported("Only EXIT and EXIT WHEN <condition> are converted; an exit with a label targets an outer loop that has no portable equivalent.");
+
+            int conditionOffset = offset + match.Groups["value"].Index
+                + (raw.Length - raw.TrimStart().Length) + when.Groups["condition"].Index;
+
+            target.Add(new LoopExitStatement
+            {
+                Condition = TranslateCondition(routine, when.Groups["condition"].Value, conditionOffset,
+                    TokenType.ExitCondition)
+            });
         }
 
         private static void AddReturn(RoutineScript routine, string statement, int offset, List<Statement> target)
