@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using DatabaseConverter.Core;
 using DatabaseConverter.Model;
 using DatabaseInterpreter.Core;
@@ -67,7 +68,55 @@ BEGIN
 END");
         Assert(quoted.Contains("a@b.com"), "字符串字面量中的 @ 不应被改写。");
 
+        CheckPostgresRoutineAssignments();
+
         Console.WriteLine("Translation checks passed: no residual T-SQL @/@@ after SqlServer→Postgres.");
+    }
+
+    private static void CheckPostgresRoutineAssignments()
+    {
+        string definition = Translate("Function", """
+            CREATE FUNCTION dbo.Foo(@v_model VARCHAR(20), @v_zy NVARCHAR(20), @v_begt VARCHAR(30), @v_endt VARCHAR(30))
+            RETURNS VARCHAR(500)
+            AS
+            BEGIN
+                DECLARE @zs INT, @wc INT;
+                DECLARE @rate DECIMAL(5,2);
+                DECLARE @begt DATETIME;
+                DECLARE @endt DATETIME;
+                DECLARE @ret NCHAR(500);
+                SET @begt = CONVERT(DATETIME,@v_begt,102);
+                SET @endt = CONVERT(DATETIME,@v_endt,102);
+                IF @v_model = 'mml'
+                BEGIN
+                    SELECT @zs = COUNT(*) FROM mml WHERE cqtime>=@begt AND cqtime<@endt;
+                    IF @v_zy = N'汇总'
+                        SELECT @wc = COUNT(*) FROM mml WHERE cqtime>=@begt AND cqtime<@endt AND mmlsta=8;
+                    ELSE
+                        SELECT @wc = COUNT(*) FROM mml WHERE zy=@v_zy AND cqtime>=@begt AND cqtime<@endt AND mmlsta=8;
+                    SET @rate = CAST(CAST(@wc AS FLOAT)*100/CAST(@zs AS FLOAT) AS DECIMAL(5,2));
+                    SET @ret = 'update opmmlzy set zs='+CAST(@zs AS VARCHAR)+',wc='+CAST(@wc AS VARCHAR)+',rate='+CAST(@rate AS VARCHAR);
+                END
+                RETURN @ret;
+            END
+            """, remind: true);
+        if (Environment.GetEnvironmentVariable("DBM_TEST_TRANSLATION_OUTPUT") == "1")
+            Console.WriteLine(definition);
+        Assert(!Regex.IsMatch(definition, @"\b(?:datetime|nchar|convert)\b", RegexOptions.IgnoreCase),
+            "PostgreSQL 例程中不能残留 SQL Server 类型或 CONVERT：" + definition);
+        Assert(!definition.Contains("RAISE INFO", StringComparison.OrdinalIgnoreCase), "声明不是运行时日志。");
+        Assert(Regex.Matches(definition, @"\bDECLARE\b", RegexOptions.IgnoreCase).Count == 1,
+            "例程必须只有一个 DECLARE 区块：" + definition);
+        Assert(Regex.Matches(definition, @"\bAND\b", RegexOptions.IgnoreCase).Count >= 6, "AND 必须保留词法边界：" + definition);
+        Assert(definition.Contains("||"), "字符串拼接应使用 ||：" + definition);
+        Assert(!Regex.IsMatch(definition, @"SELECT\s+V_\w+\s*=\s*COUNT", RegexOptions.IgnoreCase),
+            "SELECT 变量赋值不能被输出为布尔比较：" + definition);
+        Assert(definition.Contains("regexp_replace", StringComparison.OrdinalIgnoreCase),
+            "CONVERT 日期样式 102 必须保留。");
+        Assert(definition.Contains("ELSE", StringComparison.OrdinalIgnoreCase),
+            "没有 BEGIN/END 的 ELSE 分支也必须生成。");
+        Assert(definition.Contains("__dbm_assignment_row.value_0", StringComparison.OrdinalIgnoreCase),
+            "查询结果应在循环体内赋值，而非直接用作循环变量。");
     }
 
     private static void AssertNoAt(string name, string kind, string sql)
@@ -78,11 +127,11 @@ END");
         Assert(index < 0, $"{name} 翻译后仍残留 @：{Snippet(definition, index)}");
     }
 
-    private static string Translate(string kind, string sql)
+    private static string Translate(string kind, string sql, bool remind = false)
     {
         var source = DbInterpreterHelper.GetDbInterpreter(DatabaseType.SqlServer, new ConnectionInfo(), new DbInterpreterOption());
         var target = DbInterpreterHelper.GetDbInterpreter(DatabaseType.Postgres, new ConnectionInfo(), new DbInterpreterOption());
-        var option = new DbConverterOption { OutputRemindInformation = false, ContinueWhenErrorOccurs = true };
+        var option = new DbConverterOption { OutputRemindInformation = remind, ContinueWhenErrorOccurs = true };
 
         switch (kind)
         {

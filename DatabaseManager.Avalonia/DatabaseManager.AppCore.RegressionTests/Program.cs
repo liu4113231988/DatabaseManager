@@ -162,6 +162,12 @@ static class Program
 
     private static int Main()
     {
+        if (Environment.GetEnvironmentVariable("DBM_TEST_TRANSLATION_ONLY") == "1")
+        {
+            TranslationChecks.Run();
+            return 0;
+        }
+
         if (Environment.GetEnvironmentVariable("DBM_TEST_SQL_COMPLETION_PERF") == "1")
         {
             SqlCompletionPerformanceChecks.Run();

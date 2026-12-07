@@ -296,7 +296,9 @@ namespace DatabaseConverter.Core
 
         private void HandleConcatChars(TokenInfo token)
         {
-            if (this.Option.ConvertConcatChar)
+            if (this.Option.ConvertConcatChar ||
+                (this.sourceDbType == DatabaseType.SqlServer && this.targetDbType == DatabaseType.Postgres
+                && this.Script is RoutineScript))
             {
                 token.Symbol = ConcatCharsHelper.ConvertConcatChars(this.SourceDbInterpreter, this.TargetDbInterpreter, token.Symbol, this.charTokenSymbols);
             }

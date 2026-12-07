@@ -268,13 +268,6 @@ namespace SqlAnalyser.Core
                 {
                     this.AppendLine(sb.ToString());
                 }
-                else
-                {
-                    if (this.Option.OutputRemindInformation)
-                    {
-                        this.PrintMessage($"'{StringHelper.HandleSingleQuotationChar(sb.ToString())}'");
-                    }
-                }
 
                 if (this.Option != null && this.Option.CollectDeclareStatement)
                 {
@@ -295,7 +288,7 @@ namespace SqlAnalyser.Core
                 {
                     if (item.Type == IfStatementType.IF || item.Type == IfStatementType.ELSEIF)
                     {
-                        this.Append($"{item.Type} ");
+                        this.Append(item.Type == IfStatementType.ELSEIF ? "ELSIF " : "IF ");
 
                         this.BuildIfCondition(item);
 
@@ -562,13 +555,6 @@ namespace SqlAnalyser.Core
                         this.Build(declareCursor.SelectStatement);
                     }
                 }
-                else
-                {
-                    if (this.Option.OutputRemindInformation)
-                    {
-                        this.PrintMessage($"'{StringHelper.HandleSingleQuotationChar(sb.ToString())}'");
-                    }
-                }
 
                 if (this.Option != null && this.Option.CollectDeclareStatement)
                 {
@@ -664,38 +650,53 @@ namespace SqlAnalyser.Core
 
             string distinct = select.IsDistinct ? "DISTINCT " : "";
 
-            string selectColumns = $"SELECT {distinct}{string.Join(",", select.Columns.Select(item => this.GetNameWithAlias(item)))}";
-
-            if (select.NoTableName && select.Columns.Any(item => AnalyserHelper.IsAssignNameColumn(item)))
+            var scalarAssignments = select.Columns.Where(column => column.IsSqlServerVariableAssignment).ToArray();
+            bool isVariableQuery = scalarAssignments.Length > 0;
+            const string assignmentRow = "__dbm_assignment_row";
+            var targets = new List<string>();
+            var expressions = select.Columns.Select(item => this.GetNameWithAlias(item)).ToArray();
+            if (isVariableQuery)
             {
-                foreach (var column in select.Columns)
+                if (scalarAssignments.Length != select.Columns.Count || select.Intos?.Count > 0)
+                    throw new InvalidOperationException("A SQL Server variable assignment SELECT cannot mix result columns or INTO targets.");
+
+                for (int i = 0; i < expressions.Length; i++)
                 {
-                    string symbol = column.Symbol;
-
-                    if (AnalyserHelper.IsAssignNameColumn(column))
-                    {
-                        string[] items = symbol.Split('=');
-
-                        var values = items.Skip(1);
-
-                        string strValue = "";
-
-                        if (values.Count() == 1)
-                        {
-                            strValue = this.GetSetVariableValue(items[0], items[1]);
-                        }
-                        else
-                        {
-                            strValue = string.Join("=", items.Skip(1));
-                        }
-
-                        symbol = $"{items[0]}:={strValue}";
-                    }
-
-                    this.AppendLine($"{symbol};");
+                    string symbol = select.Columns[i].Symbol;
+                    int equalsIndex = symbol.IndexOf('=');
+                    if (equalsIndex < 0)
+                        throw new InvalidOperationException("SQL Server variable assignment is missing '='.");
+                    targets.Add(symbol.Substring(0, equalsIndex).Trim());
+                    expressions[i] = symbol.Substring(equalsIndex + 1).Trim();
                 }
+
+                bool isSimpleAssignment = select.NoTableName && select.Where == null && !isWith
+                    && select.GroupBy == null && select.Having == null && select.UnionStatements == null
+                    && select.TopInfo == null && select.LimitInfo == null;
+                if (isSimpleAssignment)
+                {
+                    for (int i = 0; i < expressions.Length; i++)
+                        this.AppendLine($"{targets[i]} := {this.GetSetVariableValue(targets[i], expressions[i])};");
+                    return;
+                }
+
+                // Assign inside the loop, not into its cursor variable. A zero-row PL/pgSQL
+                // loop clears the cursor variable; T-SQL leaves existing target values intact.
+                if (!this.DeclareVariableStatements.Any(item => item.Name.Symbol == assignmentRow))
+                {
+                    this.DeclareVariableStatements.Add(new DeclareVariableStatement
+                    {
+                        Name = new TokenInfo(assignmentRow),
+                        DataType = new TokenInfo("RECORD")
+                    });
+                }
+                for (int i = 0; i < expressions.Length; i++)
+                    expressions[i] += $" AS value_{i}";
+                this.AppendLine($"FOR {assignmentRow} IN");
             }
-            else if (!isWith)
+
+            string selectColumns = $"SELECT {distinct}{string.Join(",", expressions)}";
+            if (!isWith)
             {
                 this.AppendLine(selectColumns);
             }
@@ -797,7 +798,14 @@ namespace SqlAnalyser.Core
                 this.AppendLine(")");
             }
 
-            if (appendSeparator)
+            if (isVariableQuery)
+            {
+                this.AppendLine("LOOP");
+                for (int i = 0; i < targets.Count; i++)
+                    this.AppendLine($"  {targets[i]} := {assignmentRow}.value_{i};");
+                this.AppendLine("END LOOP;");
+            }
+            else if (appendSeparator)
             {
                 this.AppendLine(";");
             }

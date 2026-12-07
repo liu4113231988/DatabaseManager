@@ -1077,19 +1077,17 @@ namespace SqlAnalyser.Core
                     Cfl_statementContext cfl = sqlClauses[1].cfl_statement();
                     var ifClause = cfl?.if_statement();
 
-                    Block_statementContext block = cfl?.block_statement();
-
                     if (ifClause != null)
                     {
                         IfStatement elseIfStatement = this.ParseIfStatement(ifClause, true);
 
                         statement.Items.AddRange(elseIfStatement.Items);
                     }
-                    else if (block != null)
+                    else
                     {
                         IfStatementItem elseItem = new IfStatementItem() { Type = IfStatementType.ELSE };
 
-                        elseItem.Statements.AddRange(block.sql_clauses().SelectMany(item => this.ParseSqlClause(item)));
+                        elseItem.Statements.AddRange(this.ParseSqlClause(sqlClauses[1]));
 
                         statement.Items.Add(elseItem);
                     }
@@ -2417,7 +2415,10 @@ namespace SqlAnalyser.Core
 
                     if (text.StartsWith("@"))
                     {
-                        columnName = new ColumnName(elem);
+                        columnName = new ColumnName(elem)
+                        {
+                            IsSqlServerVariableAssignment = elem.ChildCount > 2 && elem.GetChild(1).GetText() == "="
+                        };
 
                         this.AddNodeVariablesChildren(elem, columnName);
 
