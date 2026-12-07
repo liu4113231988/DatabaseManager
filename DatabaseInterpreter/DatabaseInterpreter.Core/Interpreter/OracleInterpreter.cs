@@ -1446,6 +1446,13 @@ FROM USER_IND_PARTITIONS WHERE INDEX_NAME IN({indexNames})";
                                 length = length / 2;
                             }
 
+                            if (length == null || length <= 0)
+                            {
+                                // Oracle 的字符类型必须带长度，(-1)/未知长度按该类型的上限处理，
+                                // 避免生成 varchar2(-1) 这类无法执行的 DDL。
+                                length = GetMaxLengthFromSpecification(dataTypeSpec);
+                            }
+
                             dataLength = length.ToString();
                         }
                         else if (!this.IsNoLengthDataType(dataType))
@@ -1456,6 +1463,11 @@ FROM USER_IND_PARTITIONS WHERE INDEX_NAME IN({indexNames})";
 
                                 if (dataType == "raw")
                                 {
+                                    if (precision == null || precision <= 0)
+                                    {
+                                        precision = GetMaxLengthFromSpecification(dataTypeSpec);
+                                    }
+
                                     dataLength = precision.ToString();
                                 }
                                 else if (string.IsNullOrEmpty(dataTypeSpec.Format))
@@ -1482,6 +1494,14 @@ FROM USER_IND_PARTITIONS WHERE INDEX_NAME IN({indexNames})";
             }
 
             return dataLength;
+        }
+
+        /// <summary>取类型规范声明中的长度上限（range="1~4000" 的 4000），无声明时退化为 1。</summary>
+        private static long GetMaxLengthFromSpecification(DataTypeSpecification dataTypeSpec)
+        {
+            string maxValue = dataTypeSpec?.Range?.Split('~').LastOrDefault()?.Trim();
+
+            return long.TryParse(maxValue, out long value) && value > 0 ? value : 1;
         }
         #endregion      
     }

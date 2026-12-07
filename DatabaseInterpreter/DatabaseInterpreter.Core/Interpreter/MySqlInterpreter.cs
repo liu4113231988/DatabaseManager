@@ -1003,7 +1003,17 @@ WHERE PARTITION_METHOD IS NOT NULL AND TABLE_NAME=@Name";
                     {
                         if (isChar || isBinary)
                         {
-                            dataLength = column.MaxLength.ToString();
+                            // (max)/未知长度不是 MySQL 的合法写法，按类型上限落值，避免 varchar(-1)。
+                            long maxLength = column.MaxLength ?? -1;
+
+                            if (maxLength <= 0)
+                            {
+                                string maxValue = dataTypeSpec.Range?.Split('~').LastOrDefault()?.Trim();
+
+                                maxLength = long.TryParse(maxValue, out long value) && value > 0 ? value : 255;
+                            }
+
+                            dataLength = maxLength.ToString();
                         }
                         else if (!this.IsNoLengthDataType(dataType))
                         {

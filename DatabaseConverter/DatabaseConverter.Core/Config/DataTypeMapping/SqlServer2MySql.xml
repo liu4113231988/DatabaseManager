@@ -21,15 +21,15 @@
 	</mapping>
 	<mapping>
 		<source type="datetime" />
-		<target type="datetime" />
+		<target type="datetime(3)" />
 	</mapping>
 	<mapping>
 		<source type="datetime2" />
-		<target type="timestamp" />
+		<target type="datetime(6)" />
 	</mapping>
 	<mapping>
 		<source type="datetimeoffset" />
-		<target type="timestamp" />
+		<target type="datetime(6)" />
 	</mapping>
 	<mapping>
 		<source type="decimal" />
@@ -37,7 +37,7 @@
 	</mapping>
 	<mapping>
 		<source type="float" />
-		<target type="float" scale="4"/>
+		<target type="double" />
 	</mapping>
 	<mapping>
 		<source type="geography" />
@@ -83,7 +83,7 @@
 	<mapping>
 		<source type="nvarchar" />
 		<target type="varchar" />
-		<special name="maxLength" value="-1" type="text"></special>
+		<special name="maxLength" value="-1" type="longtext"></special>
 	</mapping>
 	<mapping>
 		<source type="real" />
@@ -136,7 +136,7 @@
 	<mapping>
 		<source type="varchar" />
 		<target type="varchar" />
-		<special name="maxLength" value="-1" type="text"></special>
+		<special name="maxLength" value="-1" type="longtext"></special>
 	</mapping>
 	<mapping>
 		<source type="xml" />

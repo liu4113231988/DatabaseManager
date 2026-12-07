@@ -1,12 +1,4 @@
-<mappings>
-	<mapping>
-		<source type="aclitem" />
-		<target type="varchar2" length="50"/>
-	</mapping>
-	<mapping>
-		<source type="aclitem[]" />
-		<target type="varchar2" length="1000"/>
-	</mapping>
+﻿<mappings>
 	<mapping>
 		<source type="bigint" />
 		<target type="number" precision="19" scale="0"/>
@@ -33,7 +25,7 @@
 	</mapping>
 	<mapping>
 		<source type="bit varying[]" />
-		<target type="varchar2" length="8000"/>
+		<target type="clob"/>
 	</mapping>
 	<mapping>
 		<source type="boolean" />
@@ -65,7 +57,7 @@
 	</mapping>
 	<mapping>
 		<source type="character" />
-		<target type="varchar2" />		
+		<target type="varchar2" substitute="clob"/>
 	</mapping>
 	<mapping>
 		<source type="character[]" />
@@ -134,7 +126,7 @@
 	</mapping>
 	<mapping>
 		<source type="geometry[]" />
-		<target type="varchar2" length="8000"/>
+		<target type="clob"/>
 	</mapping>
 	<mapping>
 		<source type="gtsvector" />
@@ -194,7 +186,7 @@
 	</mapping>
 	<mapping>
 		<source type="json[]" />
-		<target type="varchar2" length="8000"/>
+		<target type="clob"/>
 	</mapping>
 	<mapping>
 		<source type="jsonb" />
@@ -202,7 +194,7 @@
 	</mapping>
 	<mapping>
 		<source type="jsonb[]" />
-		<target type="varchar2" length="8000"/>
+		<target type="clob"/>
 	</mapping>
 	<mapping>
 		<source type="jsonpath" />
@@ -389,7 +381,7 @@
 		<target type="varchar2" length="1000"/>
 	</mapping>
 	<mapping>
-		<source type="xregconfig[]" />
+		<source type="regconfig[]" />
 		<target type="varchar2" length="1000"/>
 	</mapping>
 	<mapping>
@@ -474,7 +466,7 @@
 	</mapping>
 	<mapping>
 		<source type="text[]" />
-		<target type="varchar2" length="8000"/>
+		<target type="clob"/>
 	</mapping>
 	<mapping>
 		<source type="tid" />
@@ -506,7 +498,7 @@
 	</mapping>
 	<mapping>
 		<source type="timestamp without time zone" />
-		<target type="date" />
+		<target type="timestamp" />
 	</mapping>
 	<mapping>
 		<source type="timestamp without time zone[]" />

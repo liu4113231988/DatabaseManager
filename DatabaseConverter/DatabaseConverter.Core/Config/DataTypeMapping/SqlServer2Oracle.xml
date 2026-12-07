@@ -13,7 +13,7 @@
 	</mapping>
 	<mapping>
 		<source type="char" />
-		<target type="char" />
+		<target type="char" substitute="varchar2,clob" />
 	</mapping>
 	<mapping>
 		<source type="date" />

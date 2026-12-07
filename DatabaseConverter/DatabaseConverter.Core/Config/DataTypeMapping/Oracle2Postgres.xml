@@ -29,7 +29,7 @@
 	</mapping>
 	<mapping>
 		<source type="float" />
-		<target type="real" />
+		<target type="double precision" />
 	</mapping>
 	<mapping>
 		<source type="int" />
@@ -41,7 +41,7 @@
 	</mapping>
 	<mapping>
 		<source type="interval day([(]\d[)])? to second([(]\d[)])?" isExp="true"/>
-		<target type="timestamp without time zone"  />
+		<target type="interval"  />
 		<special name="expression" value="interval day[(]0[)] to second([(]\d[)])?" type="time without time zone" ></special>
 	</mapping>
 	<mapping>
@@ -92,7 +92,7 @@
 	</mapping>
 	<mapping>
 		<source type="timestamp" />
-		<target type="timestamp with time zone" />
+		<target type="timestamp without time zone" />
 	</mapping>	
 	<mapping>
 		<source type="timestamp([(]\d[)])? with local time zone" isExp="true"/>

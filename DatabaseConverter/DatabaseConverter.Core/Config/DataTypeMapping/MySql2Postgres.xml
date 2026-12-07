@@ -25,7 +25,7 @@
 	</mapping>
 	<mapping>
 		<source type="datetime" />
-		<target type="timestamp with time zone" />
+		<target type="timestamp without time zone" />
 	</mapping>
 	<mapping>
 		<source type="decimal" />

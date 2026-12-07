@@ -34,7 +34,7 @@
 	</mapping>
 	<mapping>
 		<source type="double" />
-		<target type="decimal" />
+		<target type="float" />
 	</mapping>
 	<mapping>
 		<source type="enum" />
@@ -42,7 +42,7 @@
 	</mapping>
 	<mapping>
 		<source type="float" />
-		<target type="float" />
+		<target type="real" />
 	</mapping>
 	<mapping>
 		<source type="geometry" />
@@ -110,7 +110,7 @@
 	</mapping>
 	<mapping>
 		<source type="real" />
-		<target type="real" />
+		<target type="float" />
 	</mapping>
 	<mapping>
 		<source type="set" />

@@ -29,7 +29,7 @@
 	</mapping>
 	<mapping>
 		<source type="float" />
-		<target type="float" />
+		<target type="double" />
 	</mapping>
 	<mapping>
 		<source type="int" />

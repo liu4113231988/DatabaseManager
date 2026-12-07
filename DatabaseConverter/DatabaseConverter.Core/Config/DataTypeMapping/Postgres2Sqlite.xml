@@ -1,12 +1,4 @@
-<mappings>
-	<mapping>
-		<source type="aclitem" />
-		<target type="text" />
-	</mapping>
-	<mapping>
-		<source type="aclitem[]" />
-		<target type="text" />
-	</mapping>
+﻿<mappings>
 	<mapping>
 		<source type="bigint" />
 		<target type="integer" />
@@ -388,7 +380,7 @@
 		<target type="text" />
 	</mapping>
 	<mapping>
-		<source type="xregconfig[]" />
+		<source type="regconfig[]" />
 		<target type="text" />
 	</mapping>
 	<mapping>

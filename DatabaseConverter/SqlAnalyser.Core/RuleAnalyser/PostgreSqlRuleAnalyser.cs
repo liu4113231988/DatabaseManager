@@ -197,6 +197,19 @@ namespace SqlAnalyser.Core
                     this.SetRoutineParameters(script, func.func_args_with_defaults()?.func_args_with_defaults_list()?.func_arg_with_default());
                     #endregion
 
+                    #region Return type
+                    // 之前没有解析返回类型，转成其它数据库时会生成 "RETURNS" 后为空、无法执行的函数。
+                    if (func.RETURNS() != null && func.TABLE() == null)
+                    {
+                        Func_returnContext funcReturn = func.func_return();
+
+                        if (funcReturn != null)
+                        {
+                            script.ReturnDataType = new TokenInfo(this.GetOriginalText(funcReturn)) { Type = TokenType.DataType };
+                        }
+                    }
+                    #endregion
+
                     //#region Declare
                     //handle declare
                     //#endregion
@@ -360,6 +373,34 @@ namespace SqlAnalyser.Core
             return rootContext?.stmtblock()?.stmtmulti()?.stmt()?.FirstOrDefault();
         }
 
+        /// <summary>
+        /// ANTLR 的 GetText() 会丢掉词间空格，导致 "character varying"、"timestamp without time zone"、
+        /// "double precision" 等多词类型无法命中类型映射（会被当成未知类型回退成文本类型）。
+        /// 这里按原始脚本文本切片还原，包含确切的空格与参数。
+        /// </summary>
+        private string GetOriginalText(ParserRuleContext context)
+        {
+            if (context == null)
+            {
+                return null;
+            }
+
+            if (context.Start == null || context.Stop == null)
+            {
+                return context.GetText();
+            }
+
+            int start = context.Start.StartIndex;
+            int stop = context.Stop.StopIndex;
+
+            if (start < 0 || stop < start || stop >= this.Content.Length)
+            {
+                return context.GetText();
+            }
+
+            return this.Content.Substring(start, stop - start + 1);
+        }
+
         private void SetRoutineParameters(RoutineScript script, Func_arg_with_defaultContext[] parameters)
         {
             if (parameters != null)
@@ -372,7 +413,7 @@ namespace SqlAnalyser.Core
 
                     parameterInfo.Name = new TokenInfo(paraName) { Type = TokenType.ParameterName };
 
-                    parameterInfo.DataType = new TokenInfo(parameter.func_arg().func_type().GetText()) { Type = TokenType.DataType };
+                    parameterInfo.DataType = new TokenInfo(this.GetOriginalText(parameter.func_arg().func_type())) { Type = TokenType.DataType };
 
                     bool hasDefault = false;
 

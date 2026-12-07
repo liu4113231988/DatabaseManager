@@ -93,13 +93,6 @@ namespace SqlAnalyser.Core
                     string defaultValue = parameter.DefaultValue == null ? "" : $" DEFAULT {parameter.DefaultValue}";
                     string strParameterType = "";
 
-                    int parenthesesIndex = dataType.IndexOf("(");
-
-                    if (parenthesesIndex > 0)
-                    {
-                        dataType = dataType.Substring(0, parenthesesIndex);
-                    }
-
                     if (parameterType.HasFlag(ParameterType.IN) && parameterType.HasFlag(ParameterType.OUT))
                     {
                         strParameterType = "INOUT";

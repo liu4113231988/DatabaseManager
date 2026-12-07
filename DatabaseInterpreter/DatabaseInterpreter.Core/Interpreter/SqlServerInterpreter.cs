@@ -1566,7 +1566,9 @@ JOIN sys.partition_range_values v on v.function_id = f.function_id";
                 {
                     if (column.MaxLength == -1 || column.MaxLength == null)
                     {
-                        return "max";
+                        // 只有 nvarchar 支持 (max)；nchar 是定长类型，只能回落到它的长度上限，
+                        // 否则会生成 nchar(max) 这种 SQL Server 拒绝执行的 DDL。
+                        return dataType.ToLower() == "nvarchar" ? "max" : dataTypeSpec.Range.Split('~')[1];
                     }
 
                     return ((column.MaxLength ?? 0) / 2).ToString();
@@ -1575,32 +1577,48 @@ JOIN sys.partition_range_values v on v.function_id = f.function_id";
                 {
                     if (column.MaxLength == -1 || column.MaxLength == null)
                     {
-                        if (isChar || (dataType.ToLower() == "varbinary"))
+                        string lowerDataType = dataType.ToLower();
+
+                        // (max) 仅对 varchar/nvarchar/varbinary 合法。
+                        if (lowerDataType is "varchar" or "nvarchar" or "varbinary")
                         {
                             return "max";
                         }
-                        else
-                        {
-                            return dataTypeSpec.Range.Split('~')[1];
-                        }
+
+                        return dataTypeSpec.Range.Split('~')[1];
                     }
 
                     return column.MaxLength?.ToString();
                 }
                 else if (args.ToLower().Contains(","))//ie. numeric,decimal
                 {
-                    long precision = column.Precision == null ? 0 : column.Precision.Value;
-                    long scale = column.Scale == null ? 0 : column.Scale.Value;
+                    if (column.Precision == null && column.Scale == null)
+                    {
+                        return dataTypeSpec.Default ?? "18,0";
+                    }
+
+                    long precision = column.Precision ?? 18;
+                    long scale = column.Scale ?? 0;
+
+                    if (scale > precision)
+                    {
+                        precision = scale;
+                    }
 
                     return $"{precision},{scale}";
                 }
-                else if (args == "precision" || args == "scale") //ie. datetime2,datetimeoffset
+                else if (args == "precision" || args == "scale") //ie. datetime2,datetimeoffset,time
                 {
-                    return column.Scale == null ? "0" : column.Scale.ToString();
+                    return column.Scale == null ? (dataTypeSpec.Default ?? "0") : column.Scale.ToString();
                 }
                 else if (args == "length")
                 {
-                    return column.MaxLength == null ? "0" : column.MaxLength.ToString();
+                    if (column.MaxLength == null)
+                    {
+                        return dataTypeSpec.Range?.Split('~').LastOrDefault() ?? "1";
+                    }
+
+                    return column.MaxLength.ToString();
                 }
             }
 

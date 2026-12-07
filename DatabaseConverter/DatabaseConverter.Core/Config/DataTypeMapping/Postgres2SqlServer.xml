@@ -1,12 +1,4 @@
-<mappings>
-	<mapping>
-		<source type="aclitem" />
-		<target type="varchar" />
-	</mapping>
-	<mapping>
-		<source type="aclitem[]" />
-		<target type="varchar" />
-	</mapping>
+﻿<mappings>
 	<mapping>
 		<source type="bigint" />
 		<target type="bigint" />
@@ -389,7 +381,7 @@
 		<target type="varchar" />
 	</mapping>
 	<mapping>
-		<source type="xregconfig[]" />
+		<source type="regconfig[]" />
 		<target type="varchar" />
 	</mapping>
 	<mapping>
@@ -506,7 +498,7 @@
 	</mapping>
 	<mapping>
 		<source type="timestamp without time zone" />
-		<target type="datetime" />
+		<target type="datetime2" />
 	</mapping>
 	<mapping>
 		<source type="timestamp without time zone[]" />

@@ -169,7 +169,10 @@ namespace DatabaseConverter.Core
             }
             else if (DataTypeHelper.IsDateOrTimeType(dataTypeName))
             {
-                return "DATETIME";
+                // CAST/CONVERT 里的精度不能丢，否则 DATETIME(6) 会退化成 DATETIME(0)。
+                string targetType = upperTypeName.StartsWith("TIME") ? "TIME" : "DATETIME";
+
+                return $"{targetType}{ExtractArguments(dataTypeName)}";
             }
             else if (DataTypeHelper.IsBinaryType(dataTypeName))
             {
@@ -177,6 +180,14 @@ namespace DatabaseConverter.Core
             }
 
             return dataTypeName;
+        }
+
+        /// <summary>取出类型名中的括号参数（含括号），如 datetime(6) -> (6)。</summary>
+        private static string ExtractArguments(string dataTypeName)
+        {
+            int index = dataTypeName?.IndexOf('(') ?? -1;
+
+            return index > 0 ? dataTypeName.Substring(index) : string.Empty;
         }
 
         private string GetTrimedValue(string value)

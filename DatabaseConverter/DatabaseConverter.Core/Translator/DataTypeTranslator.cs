@@ -235,6 +235,22 @@ namespace DatabaseConverter.Core
                                     }
                                 }
                             }
+
+                            // 没有可用的替代类型时，长度回落为目标的显式上限，避免生成 (varchar2(8000))、
+                            // char(4000) 这类超出目标库约束、执行即失败的 DDL。
+                            DataTypeSpecification finalSpec = this.GetDataTypeSpecification(this.targetDataTypeSpecs, dataTypeInfo.DataType);
+
+                            if (finalSpec != null && !string.IsNullOrEmpty(finalSpec.Args))
+                            {
+                                ArgumentRange? finalRange = DataTypeManager.GetArgumentRange(finalSpec, "length");
+
+                                if (finalRange.HasValue && finalRange.Value.Max > 0 && dataTypeInfo.MaxLength > finalRange.Value.Max)
+                                {
+                                    dataTypeInfo.MaxLength = finalRange.Value.Max;
+
+                                    this.FeedbackInfo($"Data type '{sourceDataType}' length {dataTypeInfo.MaxLength} exceeds the maximum length of '{dataTypeInfo.DataType}' in '{this.targetDbType}'. The length has been reduced to {finalRange.Value.Max}.");
+                                }
+                            }
                         }
                     }
                 }
@@ -303,6 +319,11 @@ namespace DatabaseConverter.Core
                         {
                             if (sourceDataTypeSpec?.Args == targetDataTypeSpec.Args)
                             {
+                                // 源类型未声明 precision/scale（例如 MySQL 的 DECIMAL、PostgreSQL 的 NUMERIC、
+                                // 函数参数中的裸类型），而目标类型要求显式参数时，用目标规范默认值补齐，
+                                // 避免生成 decimal(0,0)/numeric(0,0) 这类目标库拒绝的 DDL。
+                                this.ApplyRequiredArguments(sourceDataTypeSpec, targetDataTypeSpec, dataTypeInfo);
+
                                 ArgumentRange? precisionRange = DataTypeManager.GetArgumentRange(targetDataTypeSpec, "precision");
                                 ArgumentRange? scaleRange = DataTypeManager.GetArgumentRange(targetDataTypeSpec, "scale");
 
@@ -335,7 +356,9 @@ namespace DatabaseConverter.Core
 
                                 string args = targetDataTypeSpec.Args;
 
-                                if (hasDefaultValues)
+                                // 源类型本身没有数值参数（float/real/bit 等）时不套用目标的默认 precision/scale，
+                                // 否则会生成 MySQL 的 FLOAT(38,4) 这类按小数位截断取值的类型。
+                                if (hasDefaultValues && !string.IsNullOrEmpty(sourceDataTypeSpec.Args))
                                 {
                                     if(args == "precision,scale" && defaultValues.Length == 2)
                                     {
@@ -369,9 +392,24 @@ namespace DatabaseConverter.Core
                             {
                                 ArgumentRange? targetScaleRange = DataTypeManager.GetArgumentRange(targetDataTypeSpec, "scale");
 
-                                long scale = !string.IsNullOrEmpty(targetMapping.Scale)
-                                    ? long.Parse(targetMapping.Scale)
-                                    : dataTypeInfo.Scale.GetValueOrDefault();
+                                long scale;
+
+                                if (!string.IsNullOrEmpty(targetMapping.Scale))
+                                {
+                                    scale = long.Parse(targetMapping.Scale);
+                                }
+                                else if (dataTypeInfo.Scale.HasValue)
+                                {
+                                    scale = dataTypeInfo.Scale.Value;
+                                }
+                                else
+                                {
+                                    // 源类型未声明精度（如 DATETIME2 / TIME / TIMESTAMP 裸类型）时沿用源规范默认精度，
+                                    // 而不是退化为 0，否则会静默丢弃秒以下精度。
+                                    scale = GetArgumentDefaults(targetDataTypeSpec).Scale
+                                        ?? GetArgumentDefaults(sourceDataTypeSpec).Scale
+                                        ?? 0;
+                                }
 
                                 if (targetScaleRange.HasValue && scale > targetScaleRange.Value.Max)
                                 {
@@ -406,6 +444,67 @@ namespace DatabaseConverter.Core
             {
                 throw new NotSupportedException($"No mapping for {this.sourceDbType} type {originalDataType} → {this.targetDbType}.");
             }
+        }
+
+        /// <summary>
+        /// 目标类型的参数是否为必填（规范中未标记 optional）。只有必填类型才需要为主缺失的参数补默认值，
+        /// 例如 PostgreSQL 的 NUMERIC、Oracle 的 NUMBER 允许省略参数，保持省略语义更贴近源库。
+        /// </summary>
+        private void ApplyRequiredArguments(DataTypeSpecification sourceSpec, DataTypeSpecification targetSpec, DataTypeInfo dataTypeInfo)
+        {
+            if (targetSpec == null || targetSpec.Optional || string.IsNullOrEmpty(targetSpec.Args))
+            {
+                return;
+            }
+
+            bool needsPrecision = targetSpec.Args.Contains("precision");
+            bool needsScale = targetSpec.Args.Contains("scale");
+
+            if (!needsPrecision && !needsScale)
+            {
+                return;
+            }
+
+            (long? Precision, long? Scale) targetDefaults = GetArgumentDefaults(targetSpec);
+            (long? Precision, long? Scale) sourceDefaults = GetArgumentDefaults(sourceSpec);
+
+            if (needsPrecision && !dataTypeInfo.Precision.HasValue)
+            {
+                dataTypeInfo.Precision = targetDefaults.Precision ?? sourceDefaults.Precision;
+            }
+
+            if (needsScale && !dataTypeInfo.Scale.HasValue)
+            {
+                dataTypeInfo.Scale = targetDefaults.Scale ?? sourceDefaults.Scale;
+            }
+        }
+
+        /// <summary>解析类型规范 default 属性声明的参数默认值，例如 "38,4"、"7"。</summary>
+        private static (long? Precision, long? Scale) GetArgumentDefaults(DataTypeSpecification spec)
+        {
+            if (spec == null || string.IsNullOrEmpty(spec.Default) || string.IsNullOrEmpty(spec.Args))
+            {
+                return (null, null);
+            }
+
+            string[] defaults = spec.Default.Split(',');
+
+            switch (spec.Args.Trim().ToLower())
+            {
+                case "precision,scale" when defaults.Length == 2:
+                    return (ToLong(defaults[0]), ToLong(defaults[1]));
+                case "precision" when defaults.Length == 1:
+                    return (ToLong(defaults[0]), null);
+                case "scale" when defaults.Length == 1:
+                    return (null, ToLong(defaults[0]));
+                default:
+                    return (null, null);
+            }
+        }
+
+        private static long? ToLong(string value)
+        {
+            return long.TryParse(value?.Trim(), out long result) ? result : null;
         }
 
         private DataTypeSpecification GetDataTypeSpecification(IEnumerable<DataTypeSpecification> dataTypeSpecifications, string dataType)
@@ -455,6 +554,13 @@ namespace DatabaseConverter.Core
 
         private bool IsSpecialPrecisionOrScaleMatched(DataTypeMappingSpecial special, DataTypeInfo dataTypeInfo)
         {
+            // 精度与标度都未知时（例如 Oracle 的裸 NUMBER、PostgreSQL 的裸 NUMERIC），
+            // 不能按 scale=0 处理，否则会把可带小数的类型误判成整数类型。
+            if (!dataTypeInfo.Precision.HasValue && !dataTypeInfo.Scale.HasValue)
+            {
+                return false;
+            }
+
             string[] names = special.Name.Split(',');
             string[] values = special.Value.Split(',');
 
