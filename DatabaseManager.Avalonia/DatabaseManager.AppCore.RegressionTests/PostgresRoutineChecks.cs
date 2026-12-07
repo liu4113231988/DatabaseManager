@@ -16,13 +16,14 @@ internal static class PostgresRoutineChecks
         CheckParametersAreMapped();
         CheckPlPgSqlStatements();
         CheckControlFlow();
+        CheckCaseStatement();
         CheckSqlLanguageBody();
         CheckParameterDefaults();
         CheckTypeAliasesInCasts();
         CheckSelectIntoIsTargetChecked();
         CheckUnsupportedContractsAreRejected();
 
-        Console.WriteLine("PostgreSQL routine checks passed: parameters, straight-line bodies, control flow, defaults and rejected contracts.");
+        Console.WriteLine("PostgreSQL routine checks passed: parameters, straight-line bodies, control flow, CASE, defaults and rejected contracts.");
     }
 
     /// <summary>参数类型要映射、正文里的参数引用要改成目标变量，不能变成带引用符的列名。</summary>
@@ -140,6 +141,9 @@ internal static class PostgresRoutineChecks
         Assert(Regex.IsMatch(sign, @"RETURN\s+1\b", RegexOptions.IgnoreCase)
                && Regex.IsMatch(sign, @"RETURN\s+-1\b", RegexOptions.IgnoreCase),
             "分支里的 RETURN 字面量不能加引用符：" + sign);
+        // Msg 455：SQL Server 不做控制流分析，分支里的 RETURN 不算最后一条语句。
+        Assert(Regex.IsMatch(sign, @"RETURN\s+NULL\s*;\s*END", RegexOptions.IgnoreCase),
+            "分支返回的标量函数要补一条不可达的 RETURN 才符合 T-SQL 语法：" + sign);
 
         // 没有 ELSE 的 IF 无法保证所有路径都有返回值，必须拒绝。
         AssertRejected<Function>(DatabaseType.Postgres, DatabaseType.SqlServer, """
@@ -289,6 +293,140 @@ internal static class PostgresRoutineChecks
             "条件里的函数名不能被当作列名加引用符：" + conditional);
     }
 
+    /// <summary>CASE 语句：简单式与搜索式都要能翻译；T-SQL 没有该语句形态，必须展开成 IF / ELSE IF。</summary>
+    private static void CheckCaseStatement()
+    {
+        const string simple = """
+            CREATE OR REPLACE PROCEDURE public.p_case(p_kind integer) AS $body$
+            DECLARE
+              v_label varchar(20) := 'none';
+            BEGIN
+              CASE p_kind
+                WHEN 1 THEN
+                  v_label := 'one';
+                WHEN 2 THEN
+                  v_label := 'two';
+                ELSE
+                  v_label := 'other';
+              END CASE;
+              UPDATE acc SET name = v_label WHERE id = p_kind;
+            END;
+            $body$ LANGUAGE plpgsql;
+            """;
+
+        string sqlServer = Translate<Procedure>(DatabaseType.Postgres, DatabaseType.SqlServer, simple);
+        Assert(Regex.IsMatch(sqlServer, @"IF\s+@p_kind\s*=\s*1", RegexOptions.IgnoreCase),
+            "简单式 CASE 在 T-SQL 里要展开成 IF <操作数>=<值>：" + sqlServer);
+        Assert(Regex.IsMatch(sqlServer, @"ELSE\s+IF\s+@p_kind\s*=\s*2", RegexOptions.IgnoreCase),
+            "第二个 WHEN 要展开成 ELSE IF：" + sqlServer);
+        Assert(!Regex.IsMatch(sqlServer, @"\bCASE\b", RegexOptions.IgnoreCase),
+            "T-SQL 没有 CASE 语句，不能原样输出：" + sqlServer);
+        Assert(sqlServer.Contains("SET @v_label = 'one'", StringComparison.OrdinalIgnoreCase),
+            "每个 WHEN 分支的正文都要保留：" + sqlServer);
+        Assert(!sqlServer.Contains("[p_kind]", StringComparison.OrdinalIgnoreCase),
+            "CASE 操作数不能被当成列名加引用符：" + sqlServer);
+
+        foreach (DatabaseType target in new[] { DatabaseType.Oracle, DatabaseType.MySql, DatabaseType.Postgres })
+        {
+            string sql = Translate<Procedure>(DatabaseType.Postgres, target, simple);
+
+            Assert(Regex.IsMatch(sql, @"CASE\s+p_kind\s+WHEN\s+1\s+THEN", RegexOptions.IgnoreCase),
+                $"{target} 应保留原生简单式 CASE：" + sql);
+            Assert(sql.Contains("END CASE", StringComparison.OrdinalIgnoreCase),
+                $"{target} 必须以 END CASE 收尾：" + sql);
+        }
+
+        // 搜索式 CASE：没有操作数，WHEN 后面直接是条件。
+        string searched = Translate<Procedure>(DatabaseType.Postgres, DatabaseType.SqlServer, """
+            CREATE OR REPLACE PROCEDURE public.p_scase(p_qty integer) AS $body$
+            BEGIN
+              CASE
+                WHEN p_qty > 100 THEN
+                  INSERT INTO log(msg) VALUES ('big');
+                ELSE
+                  INSERT INTO log(msg) VALUES ('small');
+              END CASE;
+            END;
+            $body$ LANGUAGE plpgsql;
+            """);
+
+        Assert(Regex.IsMatch(searched, @"IF\s+@p_qty\s*>\s*100", RegexOptions.IgnoreCase),
+            "搜索式 CASE 的 WHEN 条件要原样作为 IF 条件：" + searched);
+        Assert(searched.Contains("INSERT INTO [log]", StringComparison.OrdinalIgnoreCase),
+            "搜索式 CASE 的分支正文要保留：" + searched);
+
+        string searchedOracle = Translate<Procedure>(DatabaseType.Postgres, DatabaseType.Oracle, """
+            CREATE OR REPLACE PROCEDURE public.p_scase(p_qty integer) AS $body$
+            BEGIN
+              CASE
+                WHEN p_qty > 100 THEN
+                  INSERT INTO log(msg) VALUES ('big');
+              END CASE;
+            END;
+            $body$ LANGUAGE plpgsql;
+            """);
+        Assert(Regex.IsMatch(searchedOracle, @"CASE\s+WHEN\s+p_qty\s*>\s*100\s+THEN", RegexOptions.IgnoreCase),
+            "搜索式 CASE 在 Oracle 里不能带操作数：" + searchedOracle);
+
+        // 带 ELSE 的 CASE 覆盖全部取值，可以作为函数的返回路径。
+        string function = Translate<Function>(DatabaseType.Postgres, DatabaseType.SqlServer, """
+            CREATE OR REPLACE FUNCTION public.f_case(p_kind integer) RETURNS integer AS $body$
+            BEGIN
+              CASE p_kind
+                WHEN 1 THEN
+                  RETURN 10;
+                ELSE
+                  RETURN 0;
+              END CASE;
+            END;
+            $body$ LANGUAGE plpgsql;
+            """);
+        Assert(function.Contains("RETURN 10", StringComparison.OrdinalIgnoreCase)
+               && function.Contains("RETURN 0", StringComparison.OrdinalIgnoreCase),
+            "CASE 分支里的 RETURN 要保留：" + function);
+        Assert(Regex.IsMatch(function, @"RETURN\s+NULL\s*;\s*END", RegexOptions.IgnoreCase),
+            "SQL Server 要求标量函数最后一条语句字面是 RETURN（Msg 455），分支返回不够：" + function);
+
+        // 没有 ELSE 的 CASE 可能一条分支都不匹配，函数不一定有返回值。
+        AssertRejected<Function>(DatabaseType.Postgres, DatabaseType.SqlServer, """
+            CREATE OR REPLACE FUNCTION public.f_kind(p_kind integer) RETURNS integer AS $body$
+            BEGIN
+              CASE p_kind
+                WHEN 1 THEN
+                  RETURN 10;
+              END CASE;
+            END;
+            $body$ LANGUAGE plpgsql;
+            """, "on every path");
+
+        // 一个 WHEN 带多个值（WHEN 1, 2 THEN）需要拆成分支，不能静默丢掉其中一个值。
+        AssertRejected<Procedure>(DatabaseType.Postgres, DatabaseType.SqlServer, """
+            CREATE OR REPLACE PROCEDURE public.p_multi(p_kind integer) AS $body$
+            BEGIN
+              CASE p_kind
+                WHEN 1, 2 THEN
+                  INSERT INTO log(msg) VALUES ('x');
+              END CASE;
+            END;
+            $body$ LANGUAGE plpgsql;
+            """, "several values");
+
+        // 赋值右侧的 CASE 表达式走的是表达式翻译，不能被当成 CASE 语句。
+        string expression = Translate<Procedure>(DatabaseType.Postgres, DatabaseType.SqlServer, """
+            CREATE OR REPLACE PROCEDURE public.p_casex(p_kind integer) AS $body$
+            DECLARE
+              v_note varchar(20);
+            BEGIN
+              v_note := CASE p_kind WHEN 1 THEN 'a' ELSE 'b' END;
+              INSERT INTO log(msg) VALUES (v_note);
+            END;
+            $body$ LANGUAGE plpgsql;
+            """);
+        Assert(expression.Contains("SET @v_note = CASE @p_kind WHEN 1 THEN 'a' ELSE 'b' END",
+                StringComparison.OrdinalIgnoreCase),
+            "赋值里的 CASE 表达式要保持表达式形态：" + expression);
+    }
+
     /// <summary>LANGUAGE sql 的单列 SELECT 正文等价于 RETURN 表达式。</summary>
     private static void CheckSqlLanguageBody()
     {
@@ -361,15 +499,14 @@ internal static class PostgresRoutineChecks
             $$ LANGUAGE plpgsql;
             """, "Quoted parameter");
 
+        // EXCEPTION 块仍不在子集内（异常码跨方言没有可移植映射）；CASE 语句已支持，见 CheckCaseStatement。
         AssertRejected<Procedure>(DatabaseType.Postgres, DatabaseType.SqlServer, """
-            CREATE OR REPLACE PROCEDURE p_case(p_id integer) AS $$
+            CREATE OR REPLACE PROCEDURE p_ex(p_id integer) AS $$
             BEGIN
-              CASE p_id
-                WHEN 1 THEN
-                  INSERT INTO log(msg) VALUES ('one');
-                ELSE
-                  NULL;
-              END CASE;
+              INSERT INTO log(msg) VALUES ('one');
+            EXCEPTION
+              WHEN others THEN
+                NULL;
             END;
             $$ LANGUAGE plpgsql;
             """, "outside the converted subset");

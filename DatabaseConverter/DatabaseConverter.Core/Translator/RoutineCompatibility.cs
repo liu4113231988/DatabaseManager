@@ -46,9 +46,10 @@ namespace DatabaseConverter.Core
             new Regex(@"\bVOLATILE\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)
         };
 
-        // 块结构的终止关键字：普通块只认 END，IF 分支还认 ELSIF / ELSE。
+        // 块结构的终止关键字：普通块只认 END，IF 分支还认 ELSIF / ELSE，CASE 分支还认 WHEN / ELSE。
         private static readonly string[] BlockEnd = { "END" };
         private static readonly string[] IfBranchEnd = { "ELSIF", "ELSEIF", "ELSE", "END" };
+        private static readonly string[] CaseBranchEnd = { "WHEN", "ELSE", "END" };
 
         public static void Prepare(RoutineScript routine, DatabaseType source, DatabaseType target, string definition)
         {
@@ -163,6 +164,17 @@ namespace DatabaseConverter.Core
 
                 if (target == DatabaseType.SqlServer && routine.Statements.Any(IsSqlServerFunctionRestricted))
                     throw new NotSupportedException("A SQL Server scalar function cannot contain data modification or query statements; move that logic to a procedure and keep the function to a single RETURN expression.");
+
+                // SQL Server 要求标量函数的最后一条语句字面上就是 RETURN（Msg 455），
+                // 它不做控制流分析：IF / CASE 分支里的 RETURN 不算数。
+                // 这里补一条不可达的 RETURN NULL，满足编译期约束（所有路径都已经返回过）。
+                if (target == DatabaseType.SqlServer && routine.Statements[^1] is not ReturnStatement)
+                {
+                    routine.Statements.Add(new ReturnStatement
+                    {
+                        Value = new TokenInfo("NULL") { Type = TokenType.General }
+                    });
+                }
             }
         }
 
@@ -180,6 +192,9 @@ namespace DatabaseConverter.Core
             ReturnStatement { Value: not null } => true,
             IfStatement @if when @if.Items.Count > 0 && @if.Items[^1].Type == IfStatementType.ELSE =>
                 @if.Items.All(item => EndsWithReturn(item.Statements)),
+            // CASE 语句只有带 ELSE 时才覆盖全部取值；否则没匹配到 WHEN 会继续往下执行。
+            CaseStatement @case when @case.Items.Count > 0 && @case.Items[^1].Type == IfStatementType.ELSE =>
+                @case.Items.All(item => EndsWithReturn(item.Statements)),
             _ => false
         };
 
@@ -187,6 +202,7 @@ namespace DatabaseConverter.Core
         {
             SelectStatement select => select.Intos?.Count > 0,
             IfStatement @if => @if.Items.Any(item => item.Statements.Any(HasSelectInto)),
+            CaseStatement @case => @case.Items.Any(item => item.Statements.Any(HasSelectInto)),
             // LoopStatement 继承自 WhileStatement，一个 arm 就能覆盖两种循环。
             WhileStatement @while => @while.Statements.Any(HasSelectInto),
             TryCatchStatement handler => handler.TryStatements.Any(HasSelectInto)
@@ -199,6 +215,7 @@ namespace DatabaseConverter.Core
             InsertStatement or UpdateStatement or DeleteStatement or TruncateStatement => true,
             SelectStatement select => !(select.Intos?.Count > 0),
             IfStatement @if => @if.Items.Any(item => item.Statements.Any(IsSqlServerFunctionRestricted)),
+            CaseStatement @case => @case.Items.Any(item => item.Statements.Any(IsSqlServerFunctionRestricted)),
             WhileStatement @while => @while.Statements.Any(IsSqlServerFunctionRestricted),
             _ => false
         };
@@ -436,11 +453,14 @@ namespace DatabaseConverter.Core
                     continue;
                 }
 
-                if (word.Equals("CASE", StringComparison.OrdinalIgnoreCase)
-                    || word.Equals("EXCEPTION", StringComparison.OrdinalIgnoreCase))
+                if (word.Equals("CASE", StringComparison.OrdinalIgnoreCase))
                 {
-                    throw Unsupported($"The '{word.ToUpperInvariant()}' block is outside the converted subset.");
+                    statements.Add(ParsePlPgSqlCase(routine, body, bodyStart, ref index, end));
+                    continue;
                 }
+
+                if (word.Equals("EXCEPTION", StringComparison.OrdinalIgnoreCase))
+                    throw Unsupported("The 'EXCEPTION' block is outside the converted subset.");
 
                 if (word.Equals("DECLARE", StringComparison.OrdinalIgnoreCase))
                 {
@@ -680,6 +700,145 @@ namespace DatabaseConverter.Core
             index = SkipOptionalSemicolon(body, index + "LOOP".Length, end);
 
             return statement;
+        }
+
+        /// <summary>
+        /// CASE 语句：简单式 <c>CASE &lt;操作数&gt; WHEN &lt;值&gt; THEN ... END CASE</c> 与
+        /// 搜索式 <c>CASE WHEN &lt;条件&gt; THEN ... END CASE</c>。四个目标都有 CASE 语句，
+        /// 差别只在 T-SQL 没有该语句形态（由生成器展开成 IF / ELSE IF）。
+        /// </summary>
+        private static CaseStatement ParsePlPgSqlCase(RoutineScript routine, string body, int bodyStart,
+            ref int index, int end)
+        {
+            index += "CASE".Length;
+
+            int afterCase = SkipTrivia(body, index);
+            int whenIndex = afterCase;
+            TokenInfo operand = null;
+
+            if (!IsKeywordAt(body, whenIndex, "WHEN"))
+            {
+                whenIndex = FindKeyword(body, afterCase, "WHEN");
+
+                if (whenIndex < 0 || whenIndex >= end)
+                    throw Unsupported("The CASE statement has no WHEN branch.");
+
+                string operandText = body.Substring(afterCase, whenIndex - afterCase);
+                operand = TranslateExpression(routine, operandText, bodyStart + afterCase);
+
+                // PL/pgSQL 里 CASE 的操作数处在表达式上下文，裸标识符是变量而不是列：
+                // 标成 VariableName 才会按变量改写（否则会被加引用符变成列名）。
+                // 字面量保持原样，避免被当成变量加上目标前缀（'a' → @'a'）。
+                if (IsBareIdentifier(operandText.Trim()))
+                    operand.Type = TokenType.VariableName;
+            }
+
+            var statement = new CaseStatement { VariableName = operand };
+
+            index = whenIndex;
+
+            while (true)
+            {
+                if (!IsKeywordAt(body, index, "WHEN"))
+                    throw Unsupported("The CASE statement is missing a WHEN branch.");
+
+                int branchStart = index + "WHEN".Length;
+                int thenIndex = FindKeyword(body, branchStart, "THEN");
+
+                if (thenIndex < 0 || thenIndex >= end)
+                    throw Unsupported("A CASE branch has no THEN clause.");
+
+                string valueText = body.Substring(branchStart, thenIndex - branchStart);
+
+                if (HasTopLevelComma(valueText))
+                    throw Unsupported("A CASE branch with several values (WHEN a, b THEN) needs a rewrite: split it into separate WHEN branches.");
+
+                statement.Items.Add(new IfStatementItem
+                {
+                    Type = statement.Items.Count == 0 ? IfStatementType.IF : IfStatementType.ELSEIF,
+                    // 简单式 CASE 的 WHEN 后面是比较值而不是条件；标成 IfCondition 只是为了让
+                    // 处理器既不套引用符、又能按参数/变量映射改写里面的标识符。
+                    Condition = TranslateCondition(routine, valueText, bodyStart + branchStart)
+                });
+
+                index = thenIndex + "THEN".Length;
+
+                statement.Items[^1].Statements.AddRange(
+                    ParsePlPgSqlBlock(routine, body, bodyStart, ref index, end, CaseBranchEnd));
+
+                index = SkipTrivia(body, index);
+
+                if (IsKeywordAt(body, index, "WHEN"))
+                    continue;
+
+                if (IsKeywordAt(body, index, "ELSE"))
+                {
+                    index += "ELSE".Length;
+
+                    statement.Items.Add(new IfStatementItem { Type = IfStatementType.ELSE });
+                    statement.Items[^1].Statements.AddRange(
+                        ParsePlPgSqlBlock(routine, body, bodyStart, ref index, end, BlockEnd));
+
+                    index = SkipTrivia(body, index);
+                }
+
+                if (!IsKeywordAt(body, index, "END"))
+                    throw Unsupported("The CASE statement is not closed by END CASE.");
+
+                index = SkipTrivia(body, index + "END".Length);
+
+                if (!IsKeywordAt(body, index, "CASE"))
+                    throw Unsupported("The CASE statement is not closed by END CASE.");
+
+                index = SkipOptionalSemicolon(body, index + "CASE".Length, end);
+
+                return statement;
+            }
+        }
+
+        private static bool IsBareIdentifier(string text)
+        {
+            if (text.Length == 0 || !char.IsLetter(text[0]) && text[0] != '_')
+                return false;
+
+            foreach (char c in text)
+            {
+                if (!IsWordChar(c))
+                    return false;
+            }
+
+            return true;
+        }
+
+        private static bool HasTopLevelComma(string text)
+        {
+            int depth = 0;
+
+            for (int i = 0; i < text.Length; i++)
+            {
+                char c = text[i];
+
+                if (c == '\'' || c == '"')
+                {
+                    i = SkipQuoted(text, i) - 1;
+                    continue;
+                }
+
+                if (c == '(' || c == '[')
+                {
+                    depth++;
+                }
+                else if (c == ')' || c == ']')
+                {
+                    depth--;
+                }
+                else if (depth == 0 && c == ',')
+                {
+                    return true;
+                }
+            }
+
+            return false;
         }
 
         private static int FindRangeOperator(string text, int start, int end)

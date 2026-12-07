@@ -275,23 +275,37 @@ namespace SqlAnalyser.Core
             }
             else if (statement is CaseStatement @case)
             {
-                string variableName = @case.VariableName.ToString();
+                // T-SQL 没有 CASE 语句，只能展开成 IF / ELSE IF 链。
+                // 搜索式 CASE（VariableName 为空）直接用 WHEN 里的条件；简单式要拼出 <操作数>=<值>。
+                string variableName = @case.VariableName?.ToString();
 
                 IfStatement ifStatement = new IfStatement();
 
-                int i = 0;
-                foreach (var item in @case.Items)
+                foreach (IfStatementItem item in @case.Items)
                 {
-                    IfStatementItem ifItem = new IfStatementItem();
+                    IfStatementType type;
 
-                    ifItem.Type = i == 0 ? IfStatementType.IF : item.Type;
+                    if (item.Type == IfStatementType.ELSE)
+                    {
+                        type = IfStatementType.ELSE;
+                    }
+                    else
+                    {
+                        type = ifStatement.Items.Count == 0 ? IfStatementType.IF : IfStatementType.ELSEIF;
+                    }
+
+                    IfStatementItem ifItem = new IfStatementItem() { Type = type };
 
                     if (item.Type != IfStatementType.ELSE)
                     {
-                        ifItem.Condition = new TokenInfo($"{variableName}={item.Condition}") { Type = TokenType.IfCondition };
+                        ifItem.Condition = string.IsNullOrEmpty(variableName)
+                            ? item.Condition
+                            : new TokenInfo($"{variableName}={item.Condition}") { Type = TokenType.IfCondition };
                     }
 
-                    i++;
+                    ifItem.Statements.AddRange(item.Statements);
+
+                    ifStatement.Items.Add(ifItem);
                 }
 
                 this.Build(ifStatement);

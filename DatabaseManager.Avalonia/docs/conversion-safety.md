@@ -40,7 +40,11 @@
 | `WHILE <条件> LOOP ... END LOOP` | 支持。条件按目标变量改写；T-SQL 输出 `WHILE ... BEGIN ... END`，MySQL 输出 `WHILE ... DO ... END WHILE`，Oracle / PostgreSQL 输出 `WHILE ... LOOP ... END LOOP`。 |
 | `FOR <变量> IN [REVERSE] a..b LOOP` | 支持整数区间。Oracle 保留原生 `FOR ... IN REVERSE a..b LOOP`；T-SQL / MySQL / PostgreSQL 展开成 `WHILE` 加显式迭代变量声明与自增步进（迭代变量不能与已有参数或变量同名，否则拒绝）。 |
 | 裸 `LOOP ... END LOOP` + `EXIT` / `EXIT WHEN <条件>` | 支持。T-SQL 生成 `WHILE 1=1` + `BREAK`，MySQL 给循环加标签并生成 `LEAVE <标签>`，Oracle / PostgreSQL 生成 `EXIT WHEN`。带标签的 `EXIT <label>`（跳到外层循环）拒绝。 |
-| `FOR <变量> IN SELECT ... LOOP` / `CASE` 语句 / `EXCEPTION` / `RAISE` / `RETURN QUERY` / `PERFORM` / 游标 / 动态 SQL | 拒绝并给出具体语句位置，需人工改写（游标 FOR 需要结果行类型，`CASE` 语句与异常块需要真正的 PL/pgSQL 语句级解析）。 |
+| `CASE <操作数> WHEN <值> THEN ... [ELSE ...] END CASE`（简单式） | 支持。Oracle / MySQL / PostgreSQL 输出原生 `CASE`，T-SQL 没有该语句形态，展开成 `IF <操作数>=<值> ... ELSE IF ... ELSE`。一个 `WHEN` 带多个值（`WHEN 1, 2 THEN`）拒绝，需拆成分支。 |
+| `CASE WHEN <条件> THEN ... END CASE`（搜索式） | 支持。四个目标都输出 `CASE`（T-SQL 展开成 `IF`）；搜索式没有操作数，`WHEN` 后面直接是条件。 |
+| 函数在 `CASE` 分支里 `RETURN` | 仅当 `CASE` 带 `ELSE` 且所有分支都以 `RETURN` 结束时才算覆盖返回路径；否则拒绝。 |
+| 函数体最后一条是 `IF` / `CASE`（分支里返回） | 目标为 SQL Server 时补一条不可达的 `RETURN NULL`：T-SQL 要求标量函数最后一条语句字面上是 `RETURN`（Msg 455），不做控制流分析。 |
+| `FOR <变量> IN SELECT ... LOOP` / `EXCEPTION` / `RAISE` / `RETURN QUERY` / `PERFORM` / 游标 / 动态 SQL | 拒绝并给出具体语句位置，需人工改写（游标 FOR 需要结果行类型，异常块需要异常码跨方言映射与 MySQL `HANDLER` 的声明位置约束）。 |
 | `IMMUTABLE` / `STABLE` / `STRICT` / `SECURITY DEFINER` / `PARALLEL` / `COST` / `ROWS` 等属性 | 拒绝：目标库没有对应声明，静默丢弃会改变函数的可用范围。 |
 
 ## 触发器

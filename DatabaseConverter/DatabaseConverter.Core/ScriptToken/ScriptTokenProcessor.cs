@@ -412,7 +412,8 @@ namespace DatabaseConverter.Core
         {
             return this.dictChangedValues.Count > 0
                 && statement is ReturnStatement or SetStatement or IfStatement or WhileStatement
-                    or LoopExitStatement or PrintStatement or RaiseErrorStatement or DeclareVariableStatement;
+                    or LoopExitStatement or PrintStatement or RaiseErrorStatement or DeclareVariableStatement
+                    or CaseStatement;
         }
 
         /// <summary>
