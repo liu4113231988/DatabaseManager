@@ -2,6 +2,7 @@ using DatabaseConverter.Core;
 using DatabaseConverter.Model;
 using DatabaseInterpreter.Core;
 using DatabaseInterpreter.Model;
+using System.Text.RegularExpressions;
 
 /// <summary>
 /// 回归检查：带参数的 PostgreSQL 例程（PL/pgSQL 与 LANGUAGE sql）。
@@ -14,13 +15,14 @@ internal static class PostgresRoutineChecks
     {
         CheckParametersAreMapped();
         CheckPlPgSqlStatements();
+        CheckControlFlow();
         CheckSqlLanguageBody();
         CheckParameterDefaults();
         CheckTypeAliasesInCasts();
         CheckSelectIntoIsTargetChecked();
         CheckUnsupportedContractsAreRejected();
 
-        Console.WriteLine("PostgreSQL routine checks passed: parameters, straight-line bodies, defaults and rejected contracts.");
+        Console.WriteLine("PostgreSQL routine checks passed: parameters, straight-line bodies, control flow, defaults and rejected contracts.");
     }
 
     /// <summary>参数类型要映射、正文里的参数引用要改成目标变量，不能变成带引用符的列名。</summary>
@@ -84,6 +86,131 @@ internal static class PostgresRoutineChecks
         string oracle = Translate<Procedure>(DatabaseType.Postgres, DatabaseType.Oracle, definition);
         Assert(!oracle.Contains("ASv_flag", StringComparison.OrdinalIgnoreCase),
             "Oracle 的变量声明不能和 AS 拼在同一行：" + oracle);
+    }
+
+    /// <summary>IF / ELSIF / ELSE / END IF 必须按块结构翻译，不能被分号切碎；分支里的 RETURN 要参与返回路径判定。</summary>
+    private static void CheckControlFlow()
+    {
+        const string branching = """
+            CREATE OR REPLACE PROCEDURE public.p_branch(p_id integer) AS $body$
+            BEGIN
+              IF p_id > 0 THEN
+                INSERT INTO log(msg) VALUES ('ok');
+              ELSIF p_id = 0 THEN
+                UPDATE acc SET name = 'zero' WHERE id = p_id;
+              ELSE
+                DELETE FROM tmp WHERE id = p_id;
+              END IF;
+            END;
+            $body$ LANGUAGE plpgsql;
+            """;
+
+        string sqlServer = Translate<Procedure>(DatabaseType.Postgres, DatabaseType.SqlServer, branching);
+        Assert(Regex.IsMatch(sqlServer, @"IF\s+@p_id\s*>\s*0", RegexOptions.IgnoreCase),
+            "IF 条件里的参数必须改写成目标变量：" + sqlServer);
+        Assert(Regex.IsMatch(sqlServer, @"ELSE\s+IF\s+@p_id\s*=\s*0", RegexOptions.IgnoreCase),
+            "T-SQL 没有 ELSEIF 关键字，多分支必须输出 ELSE IF：" + sqlServer);
+        Assert(!Regex.IsMatch(sqlServer, @"\bELSEIF\b", RegexOptions.IgnoreCase),
+            "不能把 ELSEIF 原样输出到 T-SQL：" + sqlServer);
+        Assert(sqlServer.Contains("INSERT INTO [log]", StringComparison.OrdinalIgnoreCase)
+               && sqlServer.Contains("[acc]", StringComparison.OrdinalIgnoreCase)
+               && sqlServer.Contains("[tmp]", StringComparison.OrdinalIgnoreCase),
+            "每个分支的正文都要保留：" + sqlServer);
+
+        string oracle = Translate<Procedure>(DatabaseType.Postgres, DatabaseType.Oracle, branching);
+        Assert(Regex.IsMatch(oracle, @"ELSIF\s+", RegexOptions.IgnoreCase) && oracle.Contains("END IF", StringComparison.OrdinalIgnoreCase),
+            "Oracle 应输出 ELSIF ... END IF：" + oracle);
+
+        // 分支里 RETURN：带 ELSE 且所有分支都返回时，整个 IF 就是函数的返回路径。
+        const string returning = """
+            CREATE OR REPLACE FUNCTION public.f_sign(p_v integer) RETURNS integer AS $body$
+            BEGIN
+              IF p_v > 0 THEN
+                RETURN 1;
+              ELSE
+                RETURN -1;
+              END IF;
+            END;
+            $body$ LANGUAGE plpgsql;
+            """;
+
+        string sign = Translate<Function>(DatabaseType.Postgres, DatabaseType.SqlServer, returning);
+        Assert(Regex.IsMatch(sign, @"IF\s+@p_v\s*>\s*0", RegexOptions.IgnoreCase),
+            "函数分支的条件同样要改写参数：" + sign);
+        Assert(Regex.IsMatch(sign, @"RETURN\s+1\b", RegexOptions.IgnoreCase)
+               && Regex.IsMatch(sign, @"RETURN\s+-1\b", RegexOptions.IgnoreCase),
+            "分支里的 RETURN 字面量不能加引用符：" + sign);
+
+        // 没有 ELSE 的 IF 无法保证所有路径都有返回值，必须拒绝。
+        AssertRejected<Function>(DatabaseType.Postgres, DatabaseType.SqlServer, """
+            CREATE OR REPLACE FUNCTION public.f_maybe(p_v integer) RETURNS integer AS $body$
+            BEGIN
+              IF p_v > 0 THEN
+                RETURN 1;
+              END IF;
+            END;
+            $body$ LANGUAGE plpgsql;
+            """, "on every path");
+
+        // WHILE ... LOOP 交给各目标的循环生成器：T-SQL 是 WHILE ... BEGIN END，其余是 ... LOOP / ... DO。
+        const string looping = """
+            CREATE OR REPLACE PROCEDURE public.p_tick(p_max integer) AS $body$
+            DECLARE
+              v_i integer := 0;
+            BEGIN
+              WHILE v_i < p_max LOOP
+                v_i := v_i + 1;
+                INSERT INTO log(msg) VALUES ('tick');
+              END LOOP;
+            END;
+            $body$ LANGUAGE plpgsql;
+            """;
+
+        string loopSqlServer = Translate<Procedure>(DatabaseType.Postgres, DatabaseType.SqlServer, looping);
+        Assert(Regex.IsMatch(loopSqlServer, @"WHILE\s+@v_i\s*<\s*@p_max", RegexOptions.IgnoreCase),
+            "WHILE 条件里的变量必须改写成目标变量：" + loopSqlServer);
+        Assert(loopSqlServer.Contains("SET @v_i = @v_i + 1", StringComparison.OrdinalIgnoreCase),
+            "循环体里的赋值必须保留：" + loopSqlServer);
+        Assert(!loopSqlServer.Contains("[v_i]", StringComparison.OrdinalIgnoreCase),
+            "循环变量不能被当作列名加引用符：" + loopSqlServer);
+
+        foreach (DatabaseType target in new[] { DatabaseType.Oracle, DatabaseType.MySql, DatabaseType.Postgres })
+        {
+            string sql = Translate<Procedure>(DatabaseType.Postgres, target, looping);
+            string expected = target == DatabaseType.MySql ? "END WHILE" : "END LOOP";
+
+            Assert(sql.Contains(expected, StringComparison.OrdinalIgnoreCase),
+                $"{target} 应输出 {expected}：" + sql);
+        }
+
+        // FOR / 裸 LOOP 需要游标或标签语义，明确拒绝。
+        AssertRejected<Procedure>(DatabaseType.Postgres, DatabaseType.SqlServer, """
+            CREATE OR REPLACE PROCEDURE public.p_for(p_max integer) AS $body$
+            DECLARE
+              v_i integer;
+            BEGIN
+              FOR v_i IN 1..p_max LOOP
+                INSERT INTO log(msg) VALUES ('x');
+              END LOOP;
+            END;
+            $body$ LANGUAGE plpgsql;
+            """, "outside the converted subset");
+
+        // 条件里的函数调用也要走函数名翻译与参数改写，不能被当成列名加引用符。
+        string conditional = Translate<Procedure>(DatabaseType.Postgres, DatabaseType.SqlServer, """
+            CREATE OR REPLACE PROCEDURE public.p_fn(p_id integer) AS $body$
+            BEGIN
+              IF coalesce(p_id, 0) > 0 THEN
+                INSERT INTO log(msg) VALUES ('ok');
+              END IF;
+            END;
+            $body$ LANGUAGE plpgsql;
+            """);
+
+        Assert(Regex.IsMatch(conditional, @"IF\s+[A-Za-z_]+\s*\(\s*@p_id", RegexOptions.IgnoreCase),
+            "IF 条件里的函数调用应保留调用形态并改写参数：" + conditional);
+        Assert(!conditional.Contains("[coalesce]", StringComparison.OrdinalIgnoreCase),
+            "条件里的函数名不能被当作列名加引用符：" + conditional);
     }
 
     /// <summary>LANGUAGE sql 的单列 SELECT 正文等价于 RETURN 表达式。</summary>
@@ -159,11 +286,11 @@ internal static class PostgresRoutineChecks
             """, "Quoted parameter");
 
         AssertRejected<Procedure>(DatabaseType.Postgres, DatabaseType.SqlServer, """
-            CREATE OR REPLACE PROCEDURE p_branch(p_id integer) AS $$
+            CREATE OR REPLACE PROCEDURE p_loop(p_id integer) AS $$
             BEGIN
-              IF p_id > 0 THEN
-                INSERT INTO log(msg) VALUES ('ok');
-              END IF;
+              LOOP
+                EXIT WHEN p_id > 3;
+              END LOOP;
             END;
             $$ LANGUAGE plpgsql;
             """, "outside the converted subset");

@@ -35,7 +35,10 @@
 | `SELECT ... INTO <变量>` | 仅目标为 SQL Server 时转换；其他目标的生成器会把 `INTO` 当作建表名。 |
 | 标量函数正文含 DML / 查询 | 目标为 SQL Server 时拒绝（T-SQL 标量函数不允许），请把逻辑拆到过程。 |
 | `RETURNS SETOF` / `RETURNS TABLE` / `OUT` `INOUT` `VARIADIC` / 带引号的参数名 | 拒绝：签名契约无法在各目标间保持一致。 |
-| `IF` / `LOOP` / `EXCEPTION` / `RAISE` / `RETURN QUERY` / `PERFORM` / 游标 / 动态 SQL | 拒绝并给出具体语句位置，需人工改写。 |
+| `IF ... THEN ... [ELSIF ...] [ELSE ...] END IF` | 支持。按块结构翻译，条件里的参数改写为目标变量；`ELSIF` 在 T-SQL 目标输出为 `ELSE IF`，Oracle / MySQL / PostgreSQL 输出 `ELSIF`。分支内可继续嵌套 `IF` 或 `BEGIN ... END` 块。 |
+| 函数在 `IF` 分支里 `RETURN` | 仅当 `IF` 带 `ELSE` 且每个分支都以 `RETURN` 结束时，才认为整条 `IF` 覆盖了返回路径；否则拒绝，避免生成可能没有返回值的函数。 |
+| `WHILE <条件> LOOP ... END LOOP` | 支持。条件按目标变量改写；T-SQL 输出 `WHILE ... BEGIN ... END`，MySQL 输出 `WHILE ... DO ... END WHILE`，Oracle / PostgreSQL 输出 `WHILE ... LOOP ... END LOOP`。 |
+| 裸 `LOOP` / `FOR ... IN ... LOOP` / `CASE` 语句 / `EXCEPTION` / `RAISE` / `RETURN QUERY` / `PERFORM` / 游标 / 动态 SQL | 拒绝并给出具体语句位置，需人工改写（`FOR` 需要游标或标签语义，`EXIT WHEN` 会改变循环控制流）。 |
 | `IMMUTABLE` / `STABLE` / `STRICT` / `SECURITY DEFINER` / `PARALLEL` / `COST` / `ROWS` 等属性 | 拒绝：目标库没有对应声明，静默丢弃会改变函数的可用范围。 |
 
 ## 触发器

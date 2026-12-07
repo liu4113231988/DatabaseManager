@@ -246,7 +246,8 @@ namespace SqlAnalyser.Core
                 {
                     if (item.Type == IfStatementType.IF || item.Type == IfStatementType.ELSEIF)
                     {
-                        this.Append($"{item.Type} ");
+                        // T-SQL 没有 ELSEIF 关键字：分支必须写成独立的 ELSE IF。
+                        this.Append(item.Type == IfStatementType.ELSEIF ? "ELSE IF " : "IF ");
 
                         this.BuildIfCondition(item);
 

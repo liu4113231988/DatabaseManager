@@ -1,4 +1,4 @@
-using DatabaseInterpreter.Model;
+﻿using DatabaseInterpreter.Model;
 using SqlAnalyser.Core;
 using SqlAnalyser.Model;
 using System;
@@ -45,6 +45,10 @@ namespace DatabaseConverter.Core
             new Regex(@"\bPARALLEL\s+UNSAFE\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant),
             new Regex(@"\bVOLATILE\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)
         };
+
+        // 块结构的终止关键字：普通块只认 END，IF 分支还认 ELSIF / ELSE。
+        private static readonly string[] BlockEnd = { "END" };
+        private static readonly string[] IfBranchEnd = { "ELSIF", "ELSEIF", "ELSE", "END" };
 
         public static void Prepare(RoutineScript routine, DatabaseType source, DatabaseType target, string definition)
         {
@@ -154,23 +158,48 @@ namespace DatabaseConverter.Core
 
             if (routine.Type == RoutineType.FUNCTION)
             {
-                if (routine.Statements.Count == 0 || routine.Statements[^1] is not ReturnStatement { Value: not null })
-                    throw Unsupported("A function body must end with RETURN <expression> so the converted routine still returns a value.");
+                if (!EndsWithReturn(routine.Statements))
+                    throw Unsupported("A function body must end with RETURN <expression> on every path so the converted routine still returns a value.");
 
                 if (target == DatabaseType.SqlServer && routine.Statements.Any(IsSqlServerFunctionRestricted))
                     throw new NotSupportedException("A SQL Server scalar function cannot contain data modification or query statements; move that logic to a procedure and keep the function to a single RETURN expression.");
             }
         }
 
-        private static bool HasSelectInto(Statement statement)
+        /// <summary>
+        /// 函数返回值的完整性检查：最后一条要么是 RETURN 表达式，要么是带 ELSE 的 IF
+        /// 且每个分支都以 RETURN 结束。只认能静态确认的形态，其余一律拒绝。
+        /// </summary>
+        private static bool EndsWithReturn(IReadOnlyList<Statement> statements)
         {
-            return statement is SelectStatement select && select.Intos?.Count > 0;
+            return statements.Count > 0 && EndsWithReturn(statements[^1]);
         }
+
+        private static bool EndsWithReturn(Statement statement) => statement switch
+        {
+            ReturnStatement { Value: not null } => true,
+            IfStatement @if when @if.Items.Count > 0 && @if.Items[^1].Type == IfStatementType.ELSE =>
+                @if.Items.All(item => EndsWithReturn(item.Statements)),
+            _ => false
+        };
+
+        private static bool HasSelectInto(Statement statement) => statement switch
+        {
+            SelectStatement select => select.Intos?.Count > 0,
+            IfStatement @if => @if.Items.Any(item => item.Statements.Any(HasSelectInto)),
+            // LoopStatement 继承自 WhileStatement，一个 arm 就能覆盖两种循环。
+            WhileStatement @while => @while.Statements.Any(HasSelectInto),
+            TryCatchStatement handler => handler.TryStatements.Any(HasSelectInto)
+                                          || handler.CatchStatements.Any(HasSelectInto),
+            _ => false
+        };
 
         private static bool IsSqlServerFunctionRestricted(Statement statement) => statement switch
         {
             InsertStatement or UpdateStatement or DeleteStatement or TruncateStatement => true,
             SelectStatement select => !(select.Intos?.Count > 0),
+            IfStatement @if => @if.Items.Any(item => item.Statements.Any(IsSqlServerFunctionRestricted)),
+            WhileStatement @while => @while.Statements.Any(IsSqlServerFunctionRestricted),
             _ => false
         };
 
@@ -360,8 +389,185 @@ namespace DatabaseConverter.Core
             if (declareStart >= 0)
                 AddDeclarations(routine, body, declareStart, beginStart, bodyStart);
 
-            foreach ((string statement, int offset) in SplitStatements(body, beginStart + "BEGIN".Length, endStart))
-                AddPlPgSqlStatement(routine, statement, bodyStart + offset);
+            int index = beginStart + "BEGIN".Length;
+
+            routine.Statements.AddRange(ParsePlPgSqlBlock(routine, body, bodyStart, ref index, endStart, null));
+        }
+
+        /// <summary>
+        /// 按块结构读取 PL/pgSQL 正文：IF / ELSIF / ELSE / END IF 与嵌套 BEGIN ... END 需要递归，
+        /// 其余语句仍走逐语句的受限翻译。terminators 为 null 表示读到正文末尾为止。
+        /// </summary>
+        private static List<Statement> ParsePlPgSqlBlock(RoutineScript routine, string body, int bodyStart,
+            ref int index, int end, string[] terminators)
+        {
+            var statements = new List<Statement>();
+
+            while (true)
+            {
+                index = SkipTrivia(body, index);
+
+                if (index >= end || IsAnyKeywordAt(body, index, terminators))
+                    return statements;
+
+                string word = LeadingWordAt(body, index);
+
+                if (word.Equals("IF", StringComparison.OrdinalIgnoreCase))
+                {
+                    statements.Add(ParsePlPgSqlIf(routine, body, bodyStart, ref index, end));
+                    continue;
+                }
+
+                if (word.Equals("WHILE", StringComparison.OrdinalIgnoreCase))
+                {
+                    statements.Add(ParsePlPgSqlWhile(routine, body, bodyStart, ref index, end));
+                    continue;
+                }
+
+                if (word.Equals("LOOP", StringComparison.OrdinalIgnoreCase)
+                    || word.Equals("FOR", StringComparison.OrdinalIgnoreCase)
+                    || word.Equals("CASE", StringComparison.OrdinalIgnoreCase)
+                    || word.Equals("EXCEPTION", StringComparison.OrdinalIgnoreCase))
+                {
+                    throw Unsupported($"The '{word.ToUpperInvariant()}' block is outside the converted subset.");
+                }
+
+                if (word.Equals("DECLARE", StringComparison.OrdinalIgnoreCase))
+                {
+                    throw Unsupported("A DECLARE inside a nested block introduces a scope that has no portable equivalent; move the declaration to the routine header.");
+                }
+
+                if (word.Equals("BEGIN", StringComparison.OrdinalIgnoreCase))
+                {
+                    // 嵌套块只是多一层作用域，展开成同一条语句序列；块内 DECLARE 仍不支持。
+                    index += "BEGIN".Length;
+
+                    statements.AddRange(ParsePlPgSqlBlock(routine, body, bodyStart, ref index, end, BlockEnd));
+
+                    if (!IsAnyKeywordAt(body, index, BlockEnd))
+                        throw Unsupported("A nested BEGIN block is not closed by END.");
+
+                    index = SkipOptionalSemicolon(body, index + "END".Length, end);
+                    continue;
+                }
+
+                int statementEnd = FindStatementEnd(body, index, end);
+
+                AddPlPgSqlStatement(routine, body.Substring(index, statementEnd - index), bodyStart + index, statements);
+
+                index = SkipOptionalSemicolon(body, statementEnd, end);
+            }
+        }
+
+        private static IfStatement ParsePlPgSqlIf(RoutineScript routine, string body, int bodyStart, ref int index, int end)
+        {
+            var statement = new IfStatement();
+
+            index += "IF".Length;
+
+            while (true)
+            {
+                index = SkipTrivia(body, index);
+
+                int thenIndex = FindKeyword(body, index, "THEN");
+
+                if (thenIndex < 0 || thenIndex >= end)
+                    throw Unsupported("The IF statement has no THEN clause.");
+
+                statement.Items.Add(new IfStatementItem
+                {
+                    Type = statement.Items.Count == 0 ? IfStatementType.IF : IfStatementType.ELSEIF,
+                    Condition = TranslateCondition(routine, body.Substring(index, thenIndex - index), bodyStart + index)
+                });
+
+                index = thenIndex + "THEN".Length;
+
+                statement.Items[^1].Statements.AddRange(
+                    ParsePlPgSqlBlock(routine, body, bodyStart, ref index, end, IfBranchEnd));
+
+                index = SkipTrivia(body, index);
+
+                if (IsKeywordAt(body, index, "ELSIF") || IsKeywordAt(body, index, "ELSEIF"))
+                {
+                    index += IsKeywordAt(body, index, "ELSIF") ? "ELSIF".Length : "ELSEIF".Length;
+                    continue;
+                }
+
+                if (IsKeywordAt(body, index, "ELSE"))
+                {
+                    index += "ELSE".Length;
+
+                    statement.Items.Add(new IfStatementItem { Type = IfStatementType.ELSE });
+                    statement.Items[^1].Statements.AddRange(
+                        ParsePlPgSqlBlock(routine, body, bodyStart, ref index, end, BlockEnd));
+
+                    index = SkipTrivia(body, index);
+                }
+
+                if (!IsKeywordAt(body, index, "END"))
+                    throw Unsupported("The IF statement is not closed by END IF.");
+
+                index = SkipTrivia(body, index + "END".Length);
+
+                if (!IsKeywordAt(body, index, "IF"))
+                    throw Unsupported("The IF statement is not closed by END IF.");
+
+                index = SkipOptionalSemicolon(body, index + "IF".Length, end);
+
+                return statement;
+            }
+        }
+
+        private static TokenInfo TranslateCondition(RoutineScript routine, string expression, int offset,
+            TokenType type = TokenType.IfCondition)
+        {
+            string text = expression.Trim();
+
+            if (text.Length == 0)
+                throw Unsupported("The condition is empty.");
+
+            int leading = expression.Length - expression.TrimStart().Length;
+            TokenInfo condition = TranslateExpression(routine, text, offset + leading);
+
+            // 条件不是列引用：标成条件类型，处理器就不会给它套引用符（否则会生成 IF [a > b]）。
+            condition.Type = type;
+
+            return condition;
+        }
+
+        private static WhileStatement ParsePlPgSqlWhile(RoutineScript routine, string body, int bodyStart,
+            ref int index, int end)
+        {
+            index += "WHILE".Length;
+
+            index = SkipTrivia(body, index);
+
+            int loopIndex = FindKeyword(body, index, "LOOP");
+
+            if (loopIndex < 0 || loopIndex >= end)
+                throw Unsupported("The WHILE statement has no LOOP clause.");
+
+            var statement = new WhileStatement
+            {
+                Condition = TranslateCondition(routine, body.Substring(index, loopIndex - index), bodyStart + index,
+                    TokenType.SearchCondition)
+            };
+
+            index = loopIndex + "LOOP".Length;
+
+            statement.Statements.AddRange(ParsePlPgSqlBlock(routine, body, bodyStart, ref index, end, BlockEnd));
+
+            if (!IsAnyKeywordAt(body, index, BlockEnd))
+                throw Unsupported("The WHILE statement is not closed by END LOOP.");
+
+            index = SkipTrivia(body, index + "END".Length);
+
+            if (!IsKeywordAt(body, index, "LOOP"))
+                throw Unsupported("The WHILE statement is not closed by END LOOP.");
+
+            index = SkipOptionalSemicolon(body, index + "LOOP".Length, end);
+
+            return statement;
         }
 
         private static void AddDeclarations(RoutineScript routine, string body, int start, int end, int bodyStart)
@@ -401,12 +607,12 @@ namespace DatabaseConverter.Core
             }
         }
 
-        private static void AddPlPgSqlStatement(RoutineScript routine, string statement, int offset)
+        private static void AddPlPgSqlStatement(RoutineScript routine, string statement, int offset, List<Statement> target)
         {
             switch (LeadingWord(statement).ToUpperInvariant())
             {
                 case "RETURN":
-                    AddReturn(routine, statement, offset);
+                    AddReturn(routine, statement, offset, target);
                     return;
                 case "NULL":
                     return;
@@ -416,7 +622,7 @@ namespace DatabaseConverter.Core
                 case "UPDATE":
                 case "DELETE":
                 case "TRUNCATE":
-                    routine.Statements.AddRange(ParseSqlStatements(routine, statement, offset));
+                    target.AddRange(ParseSqlStatements(routine, statement, offset));
                     return;
             }
 
@@ -424,7 +630,7 @@ namespace DatabaseConverter.Core
 
             if (assignment.Success)
             {
-                routine.Statements.Add(new SetStatement
+                target.Add(new SetStatement
                 {
                     Key = new TokenInfo(assignment.Groups["name"].Value) { Type = TokenType.VariableName },
                     Value = TranslateExpression(routine, assignment.Groups["value"].Value.Trim(),
@@ -434,10 +640,10 @@ namespace DatabaseConverter.Core
                 return;
             }
 
-            throw Unsupported($"The statement '{Shorten(statement)}' (IF, LOOP, EXCEPTION, RAISE, EXECUTE, PERFORM, cursors and dynamic SQL are outside the converted subset).");
+            throw Unsupported($"The statement '{Shorten(statement)}' (LOOP, CASE, EXCEPTION, RAISE, EXECUTE, PERFORM, cursors and dynamic SQL are outside the converted subset).");
         }
 
-        private static void AddReturn(RoutineScript routine, string statement, int offset)
+        private static void AddReturn(RoutineScript routine, string statement, int offset, List<Statement> target)
         {
             Match match = Regex.Match(statement, @"\ARETURN\b(?<value>[\s\S]*)\z",
                 RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
@@ -453,13 +659,13 @@ namespace DatabaseConverter.Core
                 if (routine.Type == RoutineType.FUNCTION)
                     throw Unsupported("A function must return a value.");
 
-                routine.Statements.Add(new ReturnStatement());
+                target.Add(new ReturnStatement());
                 return;
             }
 
             int valueOffset = offset + match.Groups["value"].Index + (raw.Length - raw.TrimStart().Length);
 
-            routine.Statements.Add(new ReturnStatement { Value = TranslateExpression(routine, value, valueOffset) });
+            target.Add(new ReturnStatement { Value = TranslateExpression(routine, value, valueOffset) });
         }
 
         private static List<Statement> ParseSqlStatements(RoutineScript routine, string sql, int offset)
@@ -703,15 +909,87 @@ namespace DatabaseConverter.Core
         {
             int start = SkipTrivia(text, 0);
 
-            if (start >= text.Length || !char.IsLetter(text[start]))
+            return LeadingWordAt(text, start);
+        }
+
+        private static string LeadingWordAt(string text, int index)
+        {
+            if (index < 0 || index >= text.Length || !char.IsLetter(text[index]))
                 return string.Empty;
 
-            int end = start;
+            int end = index;
 
             while (end < text.Length && IsWordChar(text[end]))
                 end++;
 
-            return text.Substring(start, end - start);
+            return text.Substring(index, end - index);
+        }
+
+        private static bool IsAnyKeywordAt(string text, int index, string[] keywords)
+        {
+            if (keywords == null)
+                return false;
+
+            foreach (string keyword in keywords)
+            {
+                if (IsKeywordAt(text, index, keyword))
+                    return true;
+            }
+
+            return false;
+        }
+
+        /// <summary>定位语句结束的分号；字符串、注释与括号内的分号不算。</summary>
+        private static int FindStatementEnd(string text, int start, int end)
+        {
+            int depth = 0;
+
+            for (int i = start; i < end; i++)
+            {
+                char c = text[i];
+
+                if (c == '\'' || c == '"')
+                {
+                    i = SkipQuoted(text, i) - 1;
+                    continue;
+                }
+
+                if (c == '-' || c == '/')
+                {
+                    int trivia = SkipTrivia(text, i);
+
+                    if (trivia > i)
+                    {
+                        i = trivia - 1;
+                        continue;
+                    }
+                }
+
+                if (c == '(' || c == '[')
+                {
+                    depth++;
+                }
+                else if (c == ')' || c == ']')
+                {
+                    depth--;
+                }
+                else if (c == ';' && depth == 0)
+                {
+                    return i;
+                }
+            }
+
+            throw Unsupported($"The statement '{Shorten(text.Substring(start, Math.Min(80, end - start)))}' is not terminated by a semicolon.");
+        }
+
+        private static int SkipOptionalSemicolon(string text, int index, int end)
+        {
+            index = SkipTrivia(text, index);
+
+            if (index < end && text[index] == ';')
+                index++;
+
+            return index;
         }
 
         private static List<(string Text, int Offset)> SplitStatements(string text, int start, int end)
