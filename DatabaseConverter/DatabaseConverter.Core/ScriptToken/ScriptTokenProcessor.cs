@@ -1804,7 +1804,14 @@ namespace DatabaseConverter.Core
 
         private void TranslateFunctions(IEnumerable<TokenInfo> tokens)
         {
-            FunctionTranslator functionTranslator = new FunctionTranslator(this.SourceDbInterpreter, this.TargetDbInterpreter, tokens);
+            // A vetted SQL Server sequential cursor must get wall-clock time on each
+            // call, rather than PostgreSQL's transaction-start CURRENT_TIMESTAMP/NOW.
+            var wallClockCalls = this.Script is RoutineScript { PostgreSqlCursorStatusVariable: not null }
+                ? tokens.Where(token => Regex.IsMatch(token.Symbol, @"^GETDATE\s*\(\s*\)$",
+                    RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)).ToArray()
+                : Array.Empty<TokenInfo>();
+            FunctionTranslator functionTranslator = new FunctionTranslator(this.SourceDbInterpreter, this.TargetDbInterpreter,
+                tokens.Except(wallClockCalls));
             functionTranslator.UserDefinedTypes = this.UserDefinedTypes;
 
             if (this.Script is RoutineScript rs)
@@ -1817,6 +1824,8 @@ namespace DatabaseConverter.Core
             }
 
             functionTranslator.Translate();
+            foreach (var token in wallClockCalls)
+                token.Symbol = "CAST(clock_timestamp() AS timestamp without time zone)";
         }
 
         private void TranslateSequences(IEnumerable<TokenInfo> tokens)

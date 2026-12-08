@@ -13,5 +13,8 @@ namespace SqlAnalyser.Model
         public TableInfo ReturnTable { get; set; }
 
         public bool IsInlineTableFunction { get; set; }
+
+        public string SqlServerCursorUnsupportedSyntax { get; set; }
+        public string PostgreSqlCursorStatusVariable { get; set; }
     }   
 }

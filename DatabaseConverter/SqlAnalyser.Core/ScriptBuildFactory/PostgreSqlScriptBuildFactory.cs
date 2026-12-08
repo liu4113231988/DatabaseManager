@@ -162,11 +162,21 @@ namespace SqlAnalyser.Core
                 }
             }
 
+            if (script.PostgreSqlCursorStatusVariable != null)
+            {
+                // This name is generated after checking for collisions, not translated as a source identifier.
+                this.StatementBuilder.DeclareVariableStatements.Add(new DeclareVariableStatement
+                {
+                    Name = new TokenInfo(script.PostgreSqlCursorStatusVariable),
+                    DataType = new TokenInfo("boolean")
+                });
+            }
+
             FetchCursorStatement fetchCursorStatement = null;
 
             foreach (Statement statement in script.Statements)
             {
-                if (statement is FetchCursorStatement fetch)
+                if (statement is FetchCursorStatement { PostgreSqlStatusVariable: null } fetch)
                 {
                     fetchCursorStatement = fetch;
                     continue;

@@ -15,7 +15,10 @@
 | 内联表值函数 | 支持简单单查询，列需要可确定的类型和名字（例如 `CAST(expr AS INT) AS answer`）。多语句表值函数、不能确定返回列类型的函数需手动确认。 |
 | `OUTPUT` 参数 | 作为可读写的 `INOUT` 参数。 |
 | 结果集 / 整数返回码 | PostgreSQL 的 `CALL` 不等价于 T-SQL 过程直接 SELECT 结果集或 `RETURN n`。请分别改成表函数/显式游标、或显式输出参数，并调整调用方。 |
+| T-SQL 顺序游标 | 支持单个游标、单表单列、首读与循环尾均为 `FETCH NEXT ... INTO` 同一局部变量、以 `WHILE @@FETCH_STATUS = 0` 循环，并显式关闭和释放。生成 PostgreSQL `NO SCROLL` 游标，逐行执行，不改成批量更新。动态、可滚动、全局、定位更新、嵌套调用及其他状态读取需人工处理。 |
 | 触发器 | 正文引用 `inserted` / `deleted` 伪表的语句级触发器会被拒绝：PostgreSQL/MySQL 只能表达单行 `NEW`/`OLD`。可安全表达时生成「触发器函数 + `CREATE TRIGGER`」，正文为空则报错，不生成空触发器。 |
+
+默认未写选项的游标仅在过程不直接修改游标投影、筛选或排序列时才转换。PostgreSQL 游标使用快照；如果业务依赖并发写入或触发器、计算列改变游标结果，请先人工核验，或在源库确认可改成显式 `LOCAL FORWARD_ONLY STATIC READ_ONLY`。此类转换会逐次执行 `GETDATE()` 的目标表达式；请使 PostgreSQL 会话时区与源业务一致。
 
 ## 其他转换方向
 

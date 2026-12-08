@@ -27,6 +27,7 @@ internal static class PostgresRoutineChecks
         CheckTypeAliasesInCasts();
         CheckSelectIntoIsTargetChecked();
         CheckUnsupportedContractsAreRejected();
+        CheckSqlServerSequentialCursor();
 
         Console.WriteLine("PostgreSQL routine checks passed: parameters, straight-line bodies, control flow, cursor FOR loops, EXCEPTION blocks, ORDER BY, CASE, RAISE, concatenation, postfix casts, defaults and rejected contracts.");
     }
@@ -1008,6 +1009,60 @@ internal static class PostgresRoutineChecks
             $body$ LANGUAGE plpgsql;
             """, "single WHEN OTHERS");
 
+    }
+
+    private static void CheckSqlServerSequentialCursor()
+    {
+        const string source = """
+            CREATE PROCEDURE [dbo].[mark_overdue]
+            AS
+            BEGIN
+              DECLARE item_cursor CURSOR -- the query starts on the next line
+              FOR SELECT ticket_id FROM ticket WHERE state NOT IN (10,20,80)
+              OPEN item_cursor
+              DECLARE @ticket_id int
+              FETCH NEXT FROM item_cursor INTO @ticket_id
+              WHILE @@FETCH_STATUS = 0
+              BEGIN
+                DECLARE @deadline datetime, @now datetime
+                SELECT @deadline=due_at FROM ticket WHERE ticket_id=@ticket_id;
+                SELECT @now=GETDATE();
+                IF @now>@deadline
+                  UPDATE ticket SET is_overdue=1 WHERE ticket_id=@ticket_id;
+                FETCH NEXT FROM item_cursor INTO @ticket_id
+              END
+              CLOSE item_cursor
+              DEALLOCATE item_cursor
+            END
+            """;
+        string sql = Translate<Procedure>(DatabaseType.SqlServer, DatabaseType.Postgres, source);
+        Assert(Regex.IsMatch(sql, @"NO SCROLL CURSOR\s+FOR", RegexOptions.IgnoreCase), "需要生成 PostgreSQL 顺序游标：" + sql);
+        Assert(Regex.Matches(sql, @"FETCH NEXT FROM", RegexOptions.IgnoreCase).Count == 2
+            && Regex.Matches(sql, @":=\s*FOUND;", RegexOptions.IgnoreCase).Count == 2,
+            "首读和循环尾的 FETCH 必须立即保存各自的状态：" + sql);
+        Assert(Regex.IsMatch(sql, @"WHILE\s+__dbm_cursor_found_\d+\s+LOOP", RegexOptions.IgnoreCase)
+            && sql.Contains("%TYPE", StringComparison.OrdinalIgnoreCase)
+            && sql.Contains("clock_timestamp()", StringComparison.OrdinalIgnoreCase)
+            && sql.Contains("CLOSE", StringComparison.OrdinalIgnoreCase)
+            && !sql.Contains("@@FETCH_STATUS", StringComparison.OrdinalIgnoreCase)
+            && !sql.Contains("DEALLOCATE", StringComparison.OrdinalIgnoreCase),
+            "应保存失败时的变量值、逐次取时并关闭游标：" + sql);
+
+        _ = Translate<Procedure>(DatabaseType.SqlServer, DatabaseType.Postgres,
+            source.Replace("CURSOR --", "CURSOR LOCAL FORWARD_ONLY STATIC READ_ONLY --"));
+        foreach (var (from, to, reason) in new[]
+        {
+            ("CURSOR --", "CURSOR GLOBAL SCROLL DYNAMIC --", "declaration options"),
+            ("FETCH NEXT", "FETCH PRIOR", "both FETCH NEXT"),
+            ("IF @now>@deadline", "IF @@FETCH_STATUS=0", "additional status reads"),
+            ("IF @now>@deadline", "EXEC dbo.other_proc; IF @now>@deadline", "nested calls"),
+            ("SET is_overdue=1", "SET state=1", "may change the rows"),
+            ("WHERE ticket_id=@ticket_id;", "WHERE CURRENT OF item_cursor;", "positioned updates"),
+            ("IF @now>@deadline", "IF @now>@deadline CONTINUE; IF @now>@deadline", "unsupported statement")
+        })
+        {
+            AssertRejected<Procedure>(DatabaseType.SqlServer, DatabaseType.Postgres, source.Replace(from, to), reason);
+        }
     }
 
     private static string Translate<T>(DatabaseType sourceType, DatabaseType targetType, string definition,
