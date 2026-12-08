@@ -4,19 +4,19 @@ on:
   push:
     tags: ['v*']
     branches: [master]
-    paths: [.github/release-notes/v1.4.1.md]
+    paths: [.github/release-notes/v1.4.2.md]
   workflow_dispatch:
 
 permissions:
   contents: read
 
-# v1.4.1 can also be published from the release source branch. The
+# v1.4.2 can also be published from the release source branch. The
 # package/verify steps must finish before GitHub creates the tag or release.
 env:
-  RELEASE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || 'v1.4.1' }}
+  RELEASE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || 'v1.4.2' }}
 
 concurrency:
-  group: release-${{ github.ref_type == 'tag' && github.ref_name || 'v1.4.1' }}
+  group: release-${{ github.ref_type == 'tag' && github.ref_name || 'v1.4.2' }}
   cancel-in-progress: false
 
 jobs:
@@ -55,7 +55,7 @@ jobs:
           dotnet-version: 10.0.x
       - name: Verify release version
         run: |
-          [[ "$GITHUB_REF" == "refs/tags/$RELEASE_TAG" || ( "$GITHUB_REF" == refs/heads/master && "$RELEASE_TAG" == v1.4.1 ) ]]
+          [[ "$GITHUB_REF" == "refs/tags/$RELEASE_TAG" || ( "$GITHUB_REF" == refs/heads/master && "$RELEASE_TAG" == v1.4.2 ) ]]
           version=$(python3 -c "import xml.etree.ElementTree as E; print(E.parse('DatabaseManager.Avalonia/DatabaseManager.Avalonia/DatabaseManager.Avalonia.csproj').findtext('./PropertyGroup/Version'))")
           test "$RELEASE_TAG" = "v$version"
           test -f ".github/release-notes/${RELEASE_TAG}.md"
