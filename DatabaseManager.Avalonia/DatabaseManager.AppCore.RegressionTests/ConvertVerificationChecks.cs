@@ -207,11 +207,74 @@ internal static class ConvertVerificationChecks
             await using var read = new NpgsqlCommand($"SELECT estdtm FROM {schema}.anlihsfst", connection);
             Check(await read.ExecuteScalarAsync() is DateTime saved && saved.Millisecond == 123,
                 "实际写入 PostgreSQL 后必须保留 .123 毫秒。");
+            await CheckMappedPostgresCopyAsync(connection, settings, schema);
             Console.WriteLine("PostgreSQL catalog precision checks passed.");
         }
         finally
         {
             await ExecuteSqlAsync($"DROP SCHEMA {schema} CASCADE");
+        }
+    }
+
+    private static async Task CheckMappedPostgresCopyAsync(
+        NpgsqlConnection connection, NpgsqlConnectionStringBuilder settings, string from)
+    {
+        var to = "dbm_target_" + Guid.NewGuid().ToString("N");
+        var other = "dbm_decoy_" + Guid.NewGuid().ToString("N");
+        async Task<object?> SqlAsync(string sql)
+        {
+            await using var command = new NpgsqlCommand(sql, connection);
+            return await command.ExecuteScalarAsync();
+        }
+        PostgresInterpreter Interpreter() => new(new ConnectionInfo
+        {
+            Server = settings.Host, Port = settings.Port.ToString(CultureInfo.InvariantCulture),
+            Database = settings.Database, UserId = settings.Username, Password = settings.Password,
+        }, new DbInterpreterOption { ScriptOutputMode = GenerateScriptOutputMode.WriteToString });
+
+        await SqlAsync($"""
+            CREATE SCHEMA {to};
+            CREATE SCHEMA {other};
+            CREATE TABLE {from}.ordered ("Code" text, code text, "_ROWNUMBER" integer, id integer PRIMARY KEY);
+            INSERT INTO {from}.ordered VALUES ('upper', 'lower', 77, 3);
+            CREATE TABLE {to}.renamed (id integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+                "_ROWNUMBER" integer, code text, "Code" text,
+                calculated text GENERATED ALWAYS AS ("Code" || code) STORED);
+            CREATE TABLE {other}.renamed ("Code" integer);
+            """);
+        async Task<DbConvertResult> ConvertAsync(GenerateScriptMode mode, bool bulk)
+        {
+            using var converter = new DbConverter(
+                new DbConveterInfo { DbInterpreter = Interpreter(), DatabaseObjectType = DatabaseObjectType.Table | DatabaseObjectType.Column, TableNameMappings = new() { ["ordered"] = "renamed" } },
+                new DbConveterInfo { DbInterpreter = Interpreter() },
+                new DbConverterOption
+                {
+                    GenerateScriptMode = mode, ExecuteScriptOnTargetServer = true, BulkCopy = bulk, UseTransaction = true,
+                    OnlyForTableCopy = true,
+                    SchemaMappings = [new SchemaMappingInfo { SourceSchema = from, TargetSchema = to }],
+                });
+            return await converter.Convert(CancellationToken.None, new SchemaInfo { Tables = [new Table { Schema = from, Name = "ordered" }] }, from);
+        }
+
+        var skip = DbInterpreter.Setting.NotCreateIfExists;
+        try
+        {
+            DbInterpreter.Setting.NotCreateIfExists = true;
+            foreach (var (mode, bulk) in new[] { (GenerateScriptMode.Data, false), (GenerateScriptMode.Schema | GenerateScriptMode.Data, true) })
+            {
+                var result = await ConvertAsync(mode, bulk);
+                Check(result.InfoType == DbConvertResultInfoType.Information, "映射重命名/既有表迁移失败：" + result.Message);
+                var value = await SqlAsync($"""SELECT id::text || ':' || "_ROWNUMBER"::text || ':' || "Code" || ':' || code || ':' || calculated FROM {to}.renamed""");
+                Check(Equals(value, "3:77:upper:lower:upperlower"),
+                    "引号大小写、列顺序、实列 _ROWNUMBER、生成列和 identity 必须保持正确：" + value);
+                Check(Equals(await SqlAsync($"SELECT count(*) FROM {other}.renamed"), 0L), "不能写入其他 Schema 的同名表。");
+                await SqlAsync($"TRUNCATE {to}.renamed");
+            }
+        }
+        finally
+        {
+            DbInterpreter.Setting.NotCreateIfExists = skip;
+            await SqlAsync($"DROP SCHEMA {to} CASCADE; DROP SCHEMA {other} CASCADE;");
         }
     }
 
@@ -260,6 +323,33 @@ internal static class ConvertVerificationChecks
             targetSchemaInfo: preview.TranslatedSchemaInfo);
         Check(converted.ResultType == ConvertResultType.Information, "应提交目标迁移事务：" + converted.Message);
         Check(converted.TableVerifications is [{ IsVerified: true, TargetRows: 2 }], "提交后应从目标数据库读回两行。");
+
+        string reorderedPath = Path.Combine(folder, "reordered.db");
+        await CreateDatabaseAsync(reorderedPath, """
+            CREATE TABLE verify_sample (
+                payload BLOB, created_at TEXT, amount NUMERIC, name TEXT, id INTEGER NOT NULL PRIMARY KEY);
+            """);
+        var reordered = await service.ConvertAsync(source, Connect(reorderedPath), ConvertMode.Data, options);
+        Check(reordered.ResultType == ConvertResultType.Information &&
+            reordered.TableVerifications is [{ IsVerified: true, TargetRows: 2 }],
+            "目标列顺序不同仍应按名字正确复制并通过校验：" + reordered.Message);
+
+        string missingPath = Path.Combine(folder, "missing-column.db");
+        await CreateDatabaseAsync(missingPath, """
+            CREATE TABLE verify_sample (id INTEGER PRIMARY KEY, amount NUMERIC, created_at TEXT, payload BLOB);
+            """);
+        var missing = await service.ConvertAsync(source, Connect(missingPath), ConvertMode.Data, options);
+        Check(missing.ResultType == ConvertResultType.Error && missing.Message!.Contains(".name"),
+            "目标缺列必须在写入前报出列名：" + missing.Message);
+
+        // The checksum must not report success on the intersection of column names.
+        var incompleteSchema = await CreateInterpreter(sourcePath).GetSchemaInfoAsync(new SchemaInfoFilter
+        {
+            DatabaseObjectType = DatabaseObjectType.Table | DatabaseObjectType.Column,
+        });
+        var incomplete = await CreateVerifier(CreateInterpreter(sourcePath), CreateInterpreter(missingPath), incompleteSchema).VerifyAsync();
+        Check(incomplete is [{ IsVerified: false }] && incomplete[0].Message.Contains(".name"),
+            "校验不应跳过丢失的源列。");
 
         string failingTargetPath = Path.Combine(folder, "failing.db");
         await CreateDatabaseAsync(failingTargetPath, CreateTableSql.Replace("\"name\" TEXT", "\"name\" TEXT CHECK (\"name\" <> 'beta')"));

@@ -341,9 +341,9 @@ namespace DatabaseInterpreter.Core
             bool isSimpleMode = this.IsObjectFectchSimpleMode();
             bool isForView = this.IsForViewColumnFilter(filter);
 
-            string kind = !isForView ? "r" : "v";
+            string kinds = !isForView ? "'r','p','f'" : "'v','m'";
 
-            string detailColumns = (isForView || isSimpleMode) ? "" : @",c.column_default AS ""DefaultValue"",c.generation_expression AS ""ComputeExp"",case when c.generation_expression is not null then 1 else 0 end as IsGeneratedAlways,
+            string detailColumns = (isForView || isSimpleMode) ? "" : @",c.column_default AS ""DefaultValue"",c.generation_expression AS ""ComputeExp"",case when c.generation_expression is not null or c.identity_generation = 'ALWAYS' then 1 else 0 end as IsGeneratedAlways,
                         d.description AS ""Comment""";
 
             string descriptionJoin = (isForView || isSimpleMode) ? "" : "LEFT JOIN pg_description d ON pc.oid = d.objoid AND c.ordinal_position = d.objsubid";
@@ -359,14 +359,14 @@ namespace DatabaseInterpreter.Core
                                                   'time without time zone', 'time with time zone')
                              THEN c.datetime_precision ELSE c.numeric_scale END AS ""Scale"",
                         c.ordinal_position AS ""Order"",
-                        CASE c.is_identity WHEN 'YES' THEN 1 ELSE 0 END AS ""IsIdentity"", n.nspname AS ""DateTypeSchema""
+                        CASE c.is_identity WHEN 'YES' THEN 1 ELSE 0 END AS ""IsIdentity"", n.nspname AS ""DataTypeSchema""
                         {detailColumns}
                         FROM information_schema.columns c
                         LEFT JOIN pg_catalog.pg_namespace pn ON c.table_schema=pn.nspname
-                        LEFT JOIN pg_catalog.pg_class pc ON pn.oid=pc.relnamespace AND c.table_name = pc.relname AND pc.relkind='{kind}'
+                        LEFT JOIN pg_catalog.pg_class pc ON pn.oid=pc.relnamespace AND c.table_name = pc.relname AND pc.relkind IN ({kinds})
                         LEFT JOIN information_schema.element_types et ON et.object_catalog=c.table_catalog AND et.object_schema=c.table_schema AND et.object_name=c.table_name AND et.collection_type_identifier=c.ordinal_position::text
-                        LEFT JOIN pg_catalog.pg_depend pd ON pd.objid= pc.oid AND pd.objsubid=c.ordinal_position AND (pd.deptype is null or pd.deptype='n')
-                        LEFT JOIN pg_catalog.pg_type pt ON pd.refobjid=pt.oid  
+                        LEFT JOIN pg_catalog.pg_attribute pa ON pa.attrelid=pc.oid AND pa.attnum=c.ordinal_position AND NOT pa.attisdropped
+                        LEFT JOIN pg_catalog.pg_type pt ON pa.atttypid=pt.oid
                         LEFT JOIN pg_catalog.pg_namespace n ON n.oid=pt.typnamespace
                         {descriptionJoin}");
 
@@ -1371,7 +1371,9 @@ JOIN pg_catalog.pg_namespace n2 ON c.relnamespace=n2.oid");
         {
             if (DataTypeHelper.IsUserDefinedType(column))
             {
-                return this.GetQuotedString(column.DataType);
+                return string.IsNullOrEmpty(column.DataTypeSchema)
+                    ? this.GetQuotedString(column.DataType)
+                    : this.GetQuotedDbObjectNameWithSchema(column.DataTypeSchema, column.DataType);
             }
 
             string dataType = column.DataType;

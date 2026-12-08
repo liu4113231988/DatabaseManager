@@ -1047,7 +1047,7 @@ FROM USER_IND_PARTITIONS WHERE INDEX_NAME IN({indexNames})";
                 using (var bulkCopy = new OracleBulkCopy(conn))
                 {
                     bulkCopy.BatchSize = dataTable.Rows.Count;
-                    bulkCopy.DestinationTableName = this.GetQuotedString(bulkCopyInfo.DestinationTableName);
+                    bulkCopy.DestinationTableName = this.GetQuotedDbObjectNameWithSchema(bulkCopyInfo.DestinationTableSchema, bulkCopyInfo.DestinationTableName);
                     bulkCopy.BulkCopyTimeout = bulkCopyInfo.Timeout.HasValue ? bulkCopyInfo.Timeout.Value : Setting.CommandTimeout;
 
                     foreach (DataColumn column in dataTable.Columns)
@@ -1063,7 +1063,7 @@ FROM USER_IND_PARTITIONS WHERE INDEX_NAME IN({indexNames})";
                 using (var bulkCopy = new OracleBulkCopyCustom(conn, bulkCopyInfo.Transaction as OracleTransaction))
                 {
                     bulkCopy.BatchSize = dataTable.Rows.Count;
-                    bulkCopy.DestinationTableName = this.GetQuotedString(bulkCopyInfo.DestinationTableName);
+                    bulkCopy.DestinationTableName = this.GetQuotedDbObjectNameWithSchema(bulkCopyInfo.DestinationTableSchema, bulkCopyInfo.DestinationTableName);
                     bulkCopy.BulkCopyTimeout = bulkCopyInfo.Timeout.HasValue ? bulkCopyInfo.Timeout.Value : Setting.CommandTimeout; ;
                     bulkCopy.ColumnNameNeedQuoted = this.DbObjectNameMode == DbObjectNameMode.WithQuotation;
                     bulkCopy.DetectDateTimeTypeByValues = bulkCopyInfo.DetectDateTimeTypeByValues;

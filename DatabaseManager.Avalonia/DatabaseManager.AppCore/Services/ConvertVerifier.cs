@@ -1,6 +1,7 @@
 using System.Data.Common;
 using System.Globalization;
 using System.Text;
+using DatabaseConverter.Model;
 using DatabaseInterpreter.Core;
 using DatabaseInterpreter.Model;
 using DatabaseInterpreter.Utility;
@@ -116,9 +117,11 @@ internal sealed class ConvertVerifier
 
         entry.TargetTable = DisplayName(targetTable);
 
-        var sourceColumns = GetTableColumns(_sourceSchema, sourceTable);
-        var targetColumns = GetTableColumns(targetSchema, targetTable);
-        var pairs = BuildColumnPairs(sourceColumns, targetColumns);
+        var sourceColumns = MigrationColumnMap.ColumnsFor(_sourceSchema, _source.DatabaseType, sourceTable);
+        var targetColumns = MigrationColumnMap.ColumnsFor(targetSchema, _target.DatabaseType, targetTable);
+        var pairs = MigrationColumnMap.Pair(sourceColumns, targetColumns, DisplayName(targetTable))
+            .Where(pair => !MigrationColumnMap.IsGenerated(pair.Target))
+            .Select(pair => new ColumnPair(pair.Source, pair.Target)).ToList();
 
         if (pairs.Count == 0)
         {
@@ -271,7 +274,7 @@ internal sealed class ConvertVerifier
 
         var keyIndexes = orderColumns
             .Select(order => columns.ToList().FindIndex(pair =>
-                Same(pair.Source.Name, order.SourceName)))
+                string.Equals(pair.Source.Name, order.SourceName, StringComparison.Ordinal)))
             .Where(index => index >= 0)
             .ToList();
 
@@ -352,48 +355,11 @@ internal sealed class ConvertVerifier
         }
     }
 
-    private static List<TableColumn> GetTableColumns(SchemaInfo schemaInfo, Table table)
-    {
-        return schemaInfo.TableColumns
-            .Where(column => string.Equals(column.TableName, table.Name, StringComparison.OrdinalIgnoreCase)
-                             && Same(column.Schema, table.Schema))
-            .OrderBy(column => column.Order)
-            .ToList();
-    }
-
-    private static List<ColumnPair> BuildColumnPairs(
-        IReadOnlyList<TableColumn> sourceColumns,
-        IReadOnlyList<TableColumn> targetColumns)
-    {
-        var pairs = new List<ColumnPair>();
-
-        foreach (var sourceColumn in sourceColumns)
-        {
-            if (sourceColumn.IsComputed)
-            {
-                continue;
-            }
-
-            var targetColumn = targetColumns.FirstOrDefault(column =>
-                string.Equals(column.Name, sourceColumn.Name, StringComparison.OrdinalIgnoreCase));
-
-            // 生成列由目标库自行计算，不参与搬运，也不参与内容校验。
-            if (targetColumn is null || targetColumn.IsComputed)
-            {
-                continue;
-            }
-
-            pairs.Add(new ColumnPair(sourceColumn, targetColumn));
-        }
-
-        return pairs;
-    }
-
     private List<OrderColumn> GetOrderColumns(Table sourceTable, IReadOnlyList<ColumnPair> pairs)
     {
         var primaryKey = _sourceSchema.TablePrimaryKeys.FirstOrDefault(key =>
-            string.Equals(key.TableName, sourceTable.Name, StringComparison.OrdinalIgnoreCase)
-            && Same(key.Schema, sourceTable.Schema));
+            MigrationColumnMap.TableKey(_source.DatabaseType, key.Schema, key.TableName) ==
+            MigrationColumnMap.TableKey(_source.DatabaseType, sourceTable.Schema, sourceTable.Name));
 
         if (primaryKey is null)
         {
@@ -405,7 +371,7 @@ internal sealed class ConvertVerifier
         foreach (var keyColumn in primaryKey.Columns.OrderBy(column => column.Order))
         {
             var pair = pairs.FirstOrDefault(item =>
-                string.Equals(item.Source.Name, keyColumn.ColumnName, StringComparison.OrdinalIgnoreCase));
+                string.Equals(item.Source.Name, keyColumn.ColumnName, StringComparison.Ordinal));
 
             if (pair is null)
             {
@@ -422,13 +388,9 @@ internal sealed class ConvertVerifier
     {
         string schema = SchemaInfoHelper.GetMappedSchema(sourceTable.Schema, _schemaMappings)
             ?? sourceTable.Schema;
-        StringComparison comparison = _target.DatabaseType is DatabaseType.Postgres or DatabaseType.KingbaseES
-            ? StringComparison.Ordinal
-            : StringComparison.OrdinalIgnoreCase;
-        return targetSchema.Tables.FirstOrDefault(table =>
-            string.Equals(table.Name, sourceTable.Name, comparison) &&
-            (_target.DatabaseType == DatabaseType.Sqlite ||
-             string.Equals(table.Schema ?? string.Empty, schema ?? string.Empty, comparison)));
+        var key = MigrationColumnMap.TableKey(_target.DatabaseType, schema, sourceTable.Name);
+        return targetSchema.Tables.SingleOrDefault(table =>
+            MigrationColumnMap.TableKey(_target.DatabaseType, table.Schema, table.Name) == key);
     }
 
     private static ValueKind GetValueKind(TableColumn column)

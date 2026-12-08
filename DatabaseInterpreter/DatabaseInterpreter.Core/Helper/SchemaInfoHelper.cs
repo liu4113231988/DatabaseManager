@@ -547,7 +547,12 @@ namespace DatabaseInterpreter.Core
 
             schemaInfo.Tables.ForEach(MapObject);
             schemaInfo.Views.ForEach(MapObject);
-            schemaInfo.TableColumns.ForEach(MapObject);
+            schemaInfo.TableColumns.ForEach(column =>
+            {
+                MapObject(column);
+                if (column.IsUserDefined && !string.IsNullOrEmpty(column.DataTypeSchema))
+                    column.DataTypeSchema = Map(column.DataTypeSchema);
+            });
             schemaInfo.TablePrimaryKeys.ForEach(MapObject);
             schemaInfo.TableForeignKeys.ForEach(item =>
             {

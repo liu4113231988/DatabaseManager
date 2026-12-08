@@ -693,6 +693,7 @@ namespace DatabaseConverter.Core
                         }
 
                         column.ComputeExp = null;
+                        column.IsGeneratedAlways = false;
                         continue;
                     }
 
@@ -729,6 +730,7 @@ namespace DatabaseConverter.Core
                     {
                         column.ScriptComment = " AS " + column.ComputeExp;
                         column.ComputeExp = null;
+                        column.IsGeneratedAlways = false;
                     }
                 }
             }
