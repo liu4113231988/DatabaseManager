@@ -72,9 +72,7 @@ namespace DatabaseInterpreter.Core
                     }
                 }
 
-                ScriptBuilder sbTable = this.CreateTable(table, columns, primaryKey, foreignKeys, indexes, constraints);
-
-                sb.AppendRange(sbTable.Scripts);
+                this.AppendTableScripts(sb, table, columns, primaryKey, foreignKeys, indexes, constraints);
 
                 this.FeedbackInfo(OperationState.End, table);
             }

@@ -194,6 +194,7 @@ static class Program
         VerifyTableReferenceSorting();
         TranslationChecks.Run();
         CrossDatabaseConversionChecks.Run();
+        ConversionFailureDiagnosticsChecks.RunAsync().GetAwaiter().GetResult();
         DataTypeConversionChecks.Run();
         ScriptFidelityChecks.Run();
         TriggerConversionChecks.Run();

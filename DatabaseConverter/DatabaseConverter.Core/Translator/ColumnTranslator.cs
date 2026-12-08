@@ -62,35 +62,27 @@ namespace DatabaseConverter.Core
 
             foreach (TableColumn column in this.columns)
             {
-                TableColumn existedColumn = this.GetExistedColumn(column);
-
-                if (!DataTypeHelper.IsUserDefinedType(column))
+                try
                 {
-                    try
-                    {
+                    TableColumn existedColumn = this.GetExistedColumn(column);
+                    if (!DataTypeHelper.IsUserDefinedType(column))
                         TranslateHelper.TranslateTableColumnDataType(this.dataTypeTranslator, column);
-                    }
-                    catch (NotSupportedException ex)
+
+                    if (existedColumn != null)
+                        this.RequireCompatibleDestination(column, existedColumn);
+
+                    if (!dataModeOnly)
                     {
-                        throw new NotSupportedException($"{column.Schema}.{column.TableName}.{column.Name}: {ex.Message}", ex);
+                        if (!string.IsNullOrEmpty(column.DefaultValue))
+                            this.ConvertDefaultValue(column);
+
+                        if (column.IsComputed)
+                            this.ConvertComputeExpression(column);
                     }
                 }
-
-                if (existedColumn != null)
-                    this.RequireCompatibleDestination(column, existedColumn);
-
-
-                if (!dataModeOnly)
+                catch (Exception ex) when (ex is not OperationCanceledException)
                 {
-                    if (!string.IsNullOrEmpty(column.DefaultValue))
-                    {
-                        this.ConvertDefaultValue(column);
-                    }
-
-                    if (column.IsComputed)
-                    {
-                        this.ConvertComputeExpression(column);
-                    }
+                    throw new ColumnConversionException(column, ex);
                 }
             }
 
