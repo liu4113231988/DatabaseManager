@@ -48,6 +48,8 @@
 | `RAISE EXCEPTION USING MESSAGE = <表达式>` | 支持，表达式作为消息值传给各目标（T-SQL 用 `RAISERROR(@msg,16,1)`）。其它 `USING` 选项（`ERRCODE` / `DETAIL` / `HINT` / `COLUMN`）没有跨方言对应物，拒绝。 |
 | 目标为 SQL Server 的**标量函数**里 `RAISE` | 拒绝：T-SQL 函数内不允许 `RAISERROR`（side-effecting operator），需把校验移到调用方或过程。Oracle / MySQL / PostgreSQL 的函数里正常转换。 |
 | `RAISE NOTICE` / `WARNING` / `INFO` / `LOG` / `DEBUG`、裸 `RAISE`、`RAISE EXCEPTION '<格式>', 参数`、`RAISE ... SQLSTATE` | 拒绝。前三类不中断且各目标呈现方式不同（PRINT / DBMS_OUTPUT / notice），格式参数（`%`）与错误码没有可移植语义。 |
+| 正文表达式里的 `a \|\| b`（拼接） | 支持。目标为 SQL Server 时换成 `+`（`\|\|` 在 T-SQL 里是语法错误）；目标为 MySQL 时改写成 `CONCAT(a, b, …)`（MySQL 里 `\|\|` 是逻辑或，会静默改变语义）；目标是 Oracle / PostgreSQL 时原样保留。字符串字面量里的 `\|\|` 是普通文本，不改写。 |
+| 正文表达式里的 `::` 后置转换 | 拒绝并提示改写为 `CAST(<表达式> AS <类型>)`。目标为 PostgreSQL 时保留原生写法。各目标的 `CAST` 目标类型表不同（MySQL 只接受 `SIGNED`/`CHAR`/`DECIMAL` 等，Oracle 的 `VARCHAR2` 需要长度），自动改写无法保证可执行。 |
 | `FOR <变量> IN SELECT ... LOOP` / `EXCEPTION` / `RETURN QUERY` / `PERFORM` / 游标 / 动态 SQL | 拒绝并给出具体语句位置，需人工改写（游标 FOR 需要结果行类型，异常块需要异常码跨方言映射与 MySQL `HANDLER` 的声明位置约束）。 |
 | `IMMUTABLE` / `STABLE` / `STRICT` / `SECURITY DEFINER` / `PARALLEL` / `COST` / `ROWS` 等属性 | 拒绝：目标库没有对应声明，静默丢弃会改变函数的可用范围。 |
 

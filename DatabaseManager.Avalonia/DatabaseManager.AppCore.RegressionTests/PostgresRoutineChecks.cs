@@ -18,13 +18,14 @@ internal static class PostgresRoutineChecks
         CheckControlFlow();
         CheckCaseStatement();
         CheckRaiseStatements();
+        CheckConcatAndCastTargets();
         CheckSqlLanguageBody();
         CheckParameterDefaults();
         CheckTypeAliasesInCasts();
         CheckSelectIntoIsTargetChecked();
         CheckUnsupportedContractsAreRejected();
 
-        Console.WriteLine("PostgreSQL routine checks passed: parameters, straight-line bodies, control flow, CASE, RAISE, defaults and rejected contracts.");
+        Console.WriteLine("PostgreSQL routine checks passed: parameters, straight-line bodies, control flow, CASE, RAISE, concatenation, postfix casts, defaults and rejected contracts.");
     }
 
     /// <summary>参数类型要映射、正文里的参数引用要改成目标变量，不能变成带引用符的列名。</summary>
@@ -468,7 +469,7 @@ internal static class PostgresRoutineChecks
             DECLARE
               v_msg varchar(100);
             BEGIN
-              v_msg := p_id::varchar;
+              v_msg := CAST(p_id AS varchar);
               RAISE EXCEPTION USING MESSAGE = v_msg;
             END;
             $body$ LANGUAGE plpgsql;
@@ -682,7 +683,96 @@ internal static class PostgresRoutineChecks
             "CAST 到 varchar(20) 应映射为目标类型而不是报无映射：" + sql);
     }
 
-    private static string Translate<T>(DatabaseType sourceType, DatabaseType targetType, string definition)
+    /// <summary>
+    /// 例程正文里的表达式不经过列翻译器，拼接符和后置类型转换要单独按目标方言处理：
+    /// || 只能出现在 PostgreSQL / Oracle；:: 在目标库没有安全映射时显式拒绝。
+    /// </summary>
+    private static void CheckConcatAndCastTargets()
+    {
+        const string concat = """
+            CREATE OR REPLACE FUNCTION public.f_label(p_v integer) RETURNS varchar AS $body$
+            DECLARE
+              v_name varchar(100);
+            BEGIN
+              v_name := 'id=' || p_v;
+              RETURN v_name || '-ok';
+            END;
+            $body$ LANGUAGE plpgsql;
+            """;
+
+        string sqlServer = Translate<Function>(DatabaseType.Postgres, DatabaseType.SqlServer, concat);
+        Assert(sqlServer.Contains("'id=' + @p_v"),
+            "SQL Server 目标必须把 || 换成 +（|| 在 T-SQL 里是语法错误）：" + sqlServer);
+        Assert(sqlServer.Contains("@v_name + '-ok'"),
+            "变量与字面量拼接同样要换运算符：" + sqlServer);
+
+        string mySql = Translate<Function>(DatabaseType.Postgres, DatabaseType.MySql, concat);
+        Assert(mySql.Contains("CONCAT('id='"),
+            "MySQL 目标必须把 || 换成 CONCAT（在 MySQL 里 || 是逻辑或）：" + mySql);
+        Assert(!mySql.Contains("||"), "MySQL 目标不能残留 ||：" + mySql);
+
+        foreach (DatabaseType target in new[] { DatabaseType.Oracle, DatabaseType.Postgres })
+        {
+            string sql = Translate<Function>(DatabaseType.Postgres, target, concat);
+            Assert(sql.Contains("'id=' || p_v"), $"{target} 支持 ||，必须保留原运算符：" + sql);
+        }
+
+        // 两侧都是变量时没有字面量可以依赖，MySQL 也必须整体改写成 CONCAT。
+        string variables = Translate<Function>(DatabaseType.Postgres, DatabaseType.MySql, """
+            CREATE OR REPLACE FUNCTION public.f_join(p_a varchar, p_b varchar) RETURNS varchar AS $body$
+            BEGIN
+              RETURN p_a || p_b;
+            END;
+            $body$ LANGUAGE plpgsql;
+            """);
+        Assert(variables.Contains("CONCAT(p_a, p_b)"),
+            "变量之间的拼接在 MySQL 里必须整体改写成 CONCAT：" + variables);
+
+        // 打开全局「转换拼接符」选项时结果必须一致：不能因为选项开关而残留 ||。
+        string withOption = Translate<Function>(DatabaseType.Postgres, DatabaseType.SqlServer, """
+            CREATE OR REPLACE FUNCTION public.f_join(p_a varchar, p_b varchar) RETURNS varchar AS $body$
+            BEGIN
+              RETURN p_a || p_b;
+            END;
+            $body$ LANGUAGE plpgsql;
+            """, convertConcatChar: true);
+        Assert(withOption.Contains("@p_a + @p_b"),
+            "打开拼接符选项后 T-SQL 目标同样要换成 +：" + withOption);
+
+        // 字面量里的 || 是普通文本：既不能改写，也不能触发残留检查。
+        string literal = Translate<Function>(DatabaseType.Postgres, DatabaseType.SqlServer, """
+            CREATE OR REPLACE FUNCTION public.f_lit() RETURNS varchar AS $body$
+            BEGIN
+              RETURN 'a || b';
+            END;
+            $body$ LANGUAGE plpgsql;
+            """);
+        Assert(literal.Contains("'a || b'"),
+            "字符串字面量里的 || 必须原样保留：" + literal);
+
+        // :: 在目标库没有安全映射：MySQL 的 CAST 类型表与 PostgreSQL 不同，
+        // Oracle / T-SQL 的 CAST 目标类型也要显式长度，因此只接受手写的 CAST。
+        AssertRejected<Function>(DatabaseType.Postgres, DatabaseType.SqlServer, """
+            CREATE OR REPLACE FUNCTION public.f_cast(p_v integer) RETURNS varchar AS $body$
+            BEGIN
+              RETURN p_v::varchar;
+            END;
+            $body$ LANGUAGE plpgsql;
+            """, "postfix cast");
+
+        // 目标就是 PostgreSQL 时 :: 是原生写法，不能误拒。
+        string postgres = Translate<Function>(DatabaseType.Postgres, DatabaseType.Postgres, """
+            CREATE OR REPLACE FUNCTION public.f_cast(p_v integer) RETURNS varchar AS $body$
+            BEGIN
+              RETURN p_v::varchar;
+            END;
+            $body$ LANGUAGE plpgsql;
+            """);
+        Assert(postgres.Contains("::varchar"), "PostgreSQL 目标应保留 ::：" + postgres);
+    }
+
+    private static string Translate<T>(DatabaseType sourceType, DatabaseType targetType, string definition,
+        bool convertConcatChar = false)
         where T : ScriptDbObject, new()
     {
         var source = DbInterpreterHelper.GetDbInterpreter(sourceType, new ConnectionInfo(), new DbInterpreterOption());
@@ -690,7 +780,12 @@ internal static class PostgresRoutineChecks
         {
             ScriptOutputMode = GenerateScriptOutputMode.WriteToString,
         });
-        var option = new DbConverterOption { OutputRemindInformation = false, ContinueWhenErrorOccurs = true };
+        var option = new DbConverterOption
+        {
+            OutputRemindInformation = false,
+            ContinueWhenErrorOccurs = true,
+            ConvertConcatChar = convertConcatChar
+        };
 
         var script = new T { Definition = definition, Name = "probe" };
 

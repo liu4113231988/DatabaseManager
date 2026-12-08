@@ -389,12 +389,194 @@ namespace DatabaseConverter.Core
 
         private void HandleConcatChars(TokenInfo token)
         {
-            if (this.Option.ConvertConcatChar ||
-                (this.sourceDbType == DatabaseType.SqlServer && this.targetDbType == DatabaseType.Postgres
-                && this.Script is RoutineScript))
+            if (!this.Option.ConvertConcatChar && !this.NeedsRoutineConcatConversion())
+                return;
+
+            string sourceConcatChars = this.SourceDbInterpreter.STR_CONCAT_CHARS;
+            string targetConcatChars = this.TargetDbInterpreter.STR_CONCAT_CHARS;
+
+            // || 在源方言里只有拼接一个含义，可以直接换成目标的运算符（T-SQL 的 +）。
+            // + 既可能是拼接也可能是加法，只能交给 ConcatCharsHelper 依字面量判断；
+            // 目标是 MySQL（没有拼接运算符，改用 CONCAT()）时同样只能走那个判断。
+            if (sourceConcatChars == "||" && !string.IsNullOrEmpty(targetConcatChars))
             {
-                token.Symbol = ConcatCharsHelper.ConvertConcatChars(this.SourceDbInterpreter, this.TargetDbInterpreter, token.Symbol, this.charTokenSymbols);
+                token.Symbol = ReplaceOutsideLiterals(token.Symbol, @"\|\|", targetConcatChars);
+                return;
             }
+
+            token.Symbol = ConcatCharsHelper.ConvertConcatChars(this.SourceDbInterpreter, this.TargetDbInterpreter, token.Symbol, this.charTokenSymbols);
+
+            // MySQL 没有拼接运算符，ConcatCharsHelper 只在有字符串字面量相邻时才改写，
+            // 变量之间的 a || b 会原样留下（在 MySQL 里那是逻辑或）。例程表达式本身是一条
+            // 完整的表达式，可以安全地整体改写成 CONCAT(a, b, ...)。
+            if (sourceConcatChars == "||" && string.IsNullOrEmpty(targetConcatChars))
+            {
+                token.Symbol = RewriteConcatFunction(token.Symbol, "||");
+            }
+        }
+
+        /// <summary>
+        /// 把 <c>a || b || c</c> 改写成 <c>CONCAT(a, b, c)</c>：只在括号与字面量之外切分，
+        /// 括号内的子表达式递归处理；字面量里出现的 || 是普通文本，原样保留。
+        /// </summary>
+        private static string RewriteConcatFunction(string expression, string concatChars)
+        {
+            if (string.IsNullOrEmpty(expression) || !expression.Contains(concatChars))
+                return expression;
+
+            List<string> parts = SplitTopLevel(expression, concatChars);
+
+            if (parts == null)
+                return RewriteConcatGroups(expression, concatChars);
+
+            return "CONCAT(" + string.Join(", ", parts.Select(part => RewriteConcatGroups(part.Trim(), concatChars))) + ")";
+        }
+
+        private static string RewriteConcatGroups(string expression, string concatChars)
+        {
+            if (!expression.Contains(concatChars))
+                return expression;
+
+            var builder = new StringBuilder(expression.Length);
+
+            for (int i = 0; i < expression.Length; i++)
+            {
+                char current = expression[i];
+
+                if (current == '\'')
+                {
+                    int literalEnd = SkipConcatLiteral(expression, i);
+                    builder.Append(expression, i, literalEnd - i);
+                    i = literalEnd - 1;
+                    continue;
+                }
+
+                if (current == '(')
+                {
+                    int close = SkipConcatGroup(expression, i);
+                    builder.Append('(')
+                        .Append(RewriteConcatFunction(expression.Substring(i + 1, close - i - 1), concatChars))
+                        .Append(')');
+                    i = close;
+                    continue;
+                }
+
+                builder.Append(current);
+            }
+
+            return builder.ToString();
+        }
+
+        private static List<string> SplitTopLevel(string expression, string concatChars)
+        {
+            var parts = new List<string>();
+            int depth = 0;
+            int start = 0;
+
+            for (int i = 0; i < expression.Length; i++)
+            {
+                char current = expression[i];
+
+                if (current == '\'')
+                {
+                    i = SkipConcatLiteral(expression, i) - 1;
+                    continue;
+                }
+
+                if (current is '(' or '[')
+                {
+                    depth++;
+                    continue;
+                }
+
+                if (current is ')' or ']')
+                {
+                    depth--;
+                    continue;
+                }
+
+                if (depth == 0 && string.CompareOrdinal(expression, i, concatChars, 0, concatChars.Length) == 0)
+                {
+                    parts.Add(expression.Substring(start, i - start));
+                    i += concatChars.Length - 1;
+                    start = i + 1;
+                }
+            }
+
+            if (parts.Count == 0)
+                return null;
+
+            parts.Add(expression.Substring(start));
+
+            return parts;
+        }
+
+        private static int SkipConcatLiteral(string text, int index)
+        {
+            for (int i = index + 1; i < text.Length; i++)
+            {
+                if (text[i] != '\'')
+                    continue;
+
+                if (i + 1 < text.Length && text[i + 1] == '\'')
+                {
+                    i++;
+                    continue;
+                }
+
+                return i + 1;
+            }
+
+            return text.Length;
+        }
+
+        private static int SkipConcatGroup(string text, int index)
+        {
+            int depth = 0;
+
+            for (int i = index; i < text.Length; i++)
+            {
+                if (text[i] == '\'')
+                {
+                    i = SkipConcatLiteral(text, i) - 1;
+                    continue;
+                }
+
+                if (text[i] == '(')
+                {
+                    depth++;
+                    continue;
+                }
+
+                if (text[i] == ')')
+                {
+                    depth--;
+
+                    if (depth == 0)
+                        return i;
+                }
+            }
+
+            return text.Length - 1;
+        }
+
+        /// <summary>
+        /// 例程正文由受限解析器逐语句翻译，不经过列翻译器，因此拼接符要在这里另外判断。
+        /// 只有源和目标的拼接运算符不同才需要改写：T-SQL 的 + 与 PostgreSQL / Oracle 的 ||，
+        /// MySQL 没有运算符（改用 CONCAT()），所以它的空拼接符同样算"不同"。
+        /// 源端没有运算符时不做转换：MySQL 的 CONCAT() 不能被拆成运算符形式。
+        /// </summary>
+        private bool NeedsRoutineConcatConversion()
+        {
+            if (this.Script is not RoutineScript || this.targetDbType == this.sourceDbType)
+                return false;
+
+            string sourceConcatChars = this.SourceDbInterpreter.STR_CONCAT_CHARS;
+
+            if (string.IsNullOrEmpty(sourceConcatChars))
+                return false;
+
+            return !string.Equals(sourceConcatChars, this.TargetDbInterpreter.STR_CONCAT_CHARS, StringComparison.Ordinal);
         }
 
         private void HandleQuotationChar(Statement statement, TokenInfo token, List<TokenInfo> tokens)

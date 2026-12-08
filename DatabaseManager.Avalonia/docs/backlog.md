@@ -98,7 +98,8 @@
 > 2026-12-07：类型映射、引用符与 PostgreSQL 精度类型已修复并有确定性回归（`DataTypeConversionChecks` / `ScriptFidelityChecks` / `TriggerConversionChecks` / `PostgresRoutineChecks`）。带参数的 PostgreSQL 例程已纳入受限子集。以下为仍存在的缺口。
 
 - MySQL 触发器中 `SET NEW.col = ...` 无法解析（第三方 MySQL 语法包报 `extraneous input '.updated'`）。需要语法包更新或语句级预处理，暂以明确报错终止。
-- 带参数的 PL/pgSQL 例程已支持「直筒式子集 + `IF`/`ELSIF`/`ELSE` + `WHILE` / 裸 `LOOP` + `EXIT [WHEN]` / 整数 `FOR ... IN a..b` / 简单式与搜索式 `CASE` 语句 + 嵌套 `BEGIN ... END`」（DML / 赋值 / RETURN / DECLARE / 条件分支 / 三类循环 / 多路分支），`RAISE EXCEPTION`（字面量与 `USING MESSAGE = <表达式>`）已支持；仍不支持 `FOR ... IN SELECT ... LOOP`（游标 FOR）、`EXCEPTION` 块、`RAISE` 的格式参数与 `ERRCODE/DETAIL/HINT`、非致命 `RAISE NOTICE/WARNING`、`RETURN QUERY`、游标变量与动态 SQL。异常块需要异常码跨方言映射（PG `unique_violation` ↔ Oracle `DUP_VAL_ON_INDEX`）以及 MySQL `DECLARE ... HANDLER` 必须声明在块首的结构差异；格式参数需要按目标选择 `RAISERROR` 的 `%s`/`%d` 或显式拼接。
+- 带参数的 PL/pgSQL 例程已支持「直筒式子集 + `IF`/`ELSIF`/`ELSE` + `WHILE` / 裸 `LOOP` + `EXIT [WHEN]` / 整数 `FOR ... IN a..b` / 简单式与搜索式 `CASE` 语句 + 嵌套 `BEGIN ... END`」（DML / 赋值 / RETURN / DECLARE / 条件分支 / 三类循环 / 多路分支），`RAISE EXCEPTION`（字面量与 `USING MESSAGE = <表达式>`）已支持，正文表达式里的 `||` 拼接按目标改写（T-SQL `+`、MySQL `CONCAT(...)`、Oracle/PG 保留）；仍不支持 `FOR ... IN SELECT ... LOOP`（游标 FOR）、`EXCEPTION` 块、`RAISE` 的格式参数与 `ERRCODE/DETAIL/HINT`、非致命 `RAISE NOTICE/WARNING`、`RETURN QUERY`、游标变量与动态 SQL。异常块需要异常码跨方言映射（PG `unique_violation` ↔ Oracle `DUP_VAL_ON_INDEX`）以及 MySQL `DECLARE ... HANDLER` 必须声明在块首的结构差异；格式参数需要按目标选择 `RAISERROR` 的 `%s`/`%d` 或显式拼接。
+- PL/pgSQL 正文里的 `::` 后置转换当前显式拒绝（提示改写成 `CAST(...)`）：自动改写需要按目标选择 `CAST` 的目标类型写法（MySQL 只接受 `SIGNED`/`CHAR`/`DECIMAL` 等，Oracle 的 `VARCHAR2` 需要长度），没有实例验证前不做猜测。残留的 `||` / `::` 由 `SourceSyntaxGuard` 统一拦截，避免生成"看起来可执行"的脚本。
 - `LANGUAGE sql` 中读取表的正文（`SELECT ... FROM ...`）尚未支持，需要 `RETURN (SELECT ...)` 生成能力。
 - `SELECT ... INTO <变量>` 只对 SQL Server 目标有效；MySQL / Oracle / PostgreSQL 生成器把 `INTO` 当建表名，需要区分「INTO 变量」与「INTO 表」。
 - MySQL 例程生成器不输出参数默认值，带默认值的例程转 MySQL 会被拒绝（保留调用契约优先于覆盖）。
