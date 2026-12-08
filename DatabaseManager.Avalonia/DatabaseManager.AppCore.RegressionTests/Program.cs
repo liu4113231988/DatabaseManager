@@ -210,6 +210,7 @@ static class Program
         SqliteMetadataChecks.RunAsync().GetAwaiter().GetResult();
         SqliteBulkCopyChecks.RunAsync().GetAwaiter().GetResult();
         ConvertVerificationChecks.RunAsync().GetAwaiter().GetResult();
+        ConvertObjectSelectionChecks.RunAsync().GetAwaiter().GetResult();
         DbRowMapperChecks.RunAsync().GetAwaiter().GetResult();
         P2FeatureChecks.RunAsync().GetAwaiter().GetResult();
         PostgresP2Checks.RunAsync().GetAwaiter().GetResult();

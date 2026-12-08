@@ -512,7 +512,7 @@ namespace DatabaseInterpreter.Core
             bool isSimpleMode = this.IsObjectFectchSimpleMode();
             var sb = this.CreateSqlBuilder();
 
-            sb.Append($@"SELECT trigger_name AS ""Name"",event_object_schema AS ""TableSchema"",event_object_table AS ""TableName"",                         
+            sb.Append($@"SELECT trigger_name AS ""Name"",event_object_schema AS ""Schema"",event_object_table AS ""TableName"",
                          ({(isSimpleMode ? "''" : $@"CONCAT('CREATE TRIGGER ""',trigger_name,'"" ',action_timing,' ', array_to_string(array_agg(event_manipulation),' OR '),
                         ' ON ',event_object_schema,'.""',event_object_table,'""{Environment.NewLine}FOR EACH ',action_orientation, '{Environment.NewLine}',action_statement)")}:: CHARACTER VARYING) AS ""Definition""
                         FROM information_schema.triggers
@@ -691,6 +691,29 @@ namespace DatabaseInterpreter.Core
                 sb.Append(this.GetFilterSchemaCondition(filter, "r.routine_schema"));
                 sb.Append(this.GetFilterNamesCondition(filter, objectNames, " r.routine_name"));
             };
+
+            if (filter?.UseStableRoutineIdentity == true)
+            {
+                // The previous Details query grouped by routine name and body, merging overloads
+                // with the same body. Join on the exact catalog identity before filtering.
+                string definition = isSimpleMode ? "''" : "pg_catalog.pg_get_functiondef(p.oid)";
+                sb.Append($@"SELECT r.routine_schema AS ""Schema"", r.routine_name AS ""Name"", r.data_type AS ""DataType"",
+                            CASE WHEN r.data_type='trigger' THEN 1 ELSE 0 END AS ""IsTriggerFunction"",
+                            pg_catalog.oidvectortypes(p.proargtypes) AS ""IdentitySignature"",
+                            {definition} AS ""Definition""
+                            FROM information_schema.routines r
+                            JOIN pg_catalog.pg_namespace n ON n.nspname = r.routine_schema
+                            JOIN pg_catalog.pg_proc p ON p.pronamespace = n.oid
+                             AND r.specific_name::text = p.proname::text || '_' || p.oid::text
+                             AND p.prokind = '{(isFunction ? "f" : "p")}'
+                            WHERE r.routine_type = '{type}'");
+                sb.Append(this.GetExcludeSystemSchemasCondition("r.routine_schema"));
+                appendCondition();
+                if (Setting.ExcludePostgresExtensionObjects)
+                    sb.Append(this.GetSqlForExcludeExtensionsRoutines("r.routine_name", isFunction));
+                sb.Append("ORDER BY r.routine_name, p.oid");
+                return sb.Content;
+            }
 
             if (isSimpleMode)
             {

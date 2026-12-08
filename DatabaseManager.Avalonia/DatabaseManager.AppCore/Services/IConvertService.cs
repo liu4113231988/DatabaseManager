@@ -48,6 +48,9 @@ public interface IConvertService
         Action<string>? onFeedback = null,
         CancellationToken cancellationToken = default);
 
+    /// <summary>只读取源目录，不读取数据、不连接目标库。</summary>
+    Task<IReadOnlyList<ConvertObjectKey>> LoadSourceObjectsAsync(ConnectionItem source, CancellationToken cancellationToken = default);
+
     /// <summary>
     /// 加载源/目标数据库的 Schema 列表与自动映射（对应原 WinForms <c>frmSchemaMapping</c>）。
     /// </summary>

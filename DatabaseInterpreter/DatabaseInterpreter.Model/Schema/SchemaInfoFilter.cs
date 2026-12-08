@@ -16,6 +16,7 @@ namespace DatabaseInterpreter.Model
         public string[] TableTriggerNames { get; set; }
         public ColumnType ColumnType { get; set; } = ColumnType.TableColumn;
         public bool IsForView { get; set; }
+        public bool UseStableRoutineIdentity { get; set; }
     }
 
     [Flags]

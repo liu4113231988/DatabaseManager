@@ -64,12 +64,31 @@ namespace DatabaseConverter.Core
             return this.InternalConvert(cancellationToken, schemaInfo, dbObject.Schema);
         }
 
-        public Task<DbConvertResult> Convert(CancellationToken cancellationToken, SchemaInfo schemaInfo = null, string schema = null, SchemaInfo targetSchemaInfo = null)
+        public Task<DbConvertResult> Convert(CancellationToken cancellationToken, SchemaInfo schemaInfo = null, string schema = null, SchemaInfo targetSchemaInfo = null, bool useExactSourceSchema = false)
         {
-            return this.InternalConvert(cancellationToken, schemaInfo, schema, targetSchemaInfo);
+            return this.InternalConvert(cancellationToken, schemaInfo, schema, targetSchemaInfo, useExactSourceSchema);
         }
 
-        private async Task<DbConvertResult> InternalConvert(CancellationToken cancellationToken, SchemaInfo schemaInfo = null, string schema = null, SchemaInfo targetSchemaInfo = null)
+        private static IEnumerable<DatabaseObject> GetTopLevelObjects(SchemaInfo schema) =>
+            schema.Tables.Cast<DatabaseObject>().Concat(schema.Views).Concat(schema.Functions).Concat(schema.Procedures)
+                .Concat(schema.TableTriggers).Concat(schema.Sequences).Concat(schema.UserDefinedTypes);
+
+        private static IEnumerable<string> GetPlannedSchemas(SchemaInfo schema) =>
+            GetTopLevelObjects(schema).Select(item => item.Schema).Where(name => !string.IsNullOrEmpty(name)).Distinct();
+
+        private static bool PreviewMatchesScope(SchemaInfo source, SchemaInfo preview, List<SchemaMappingInfo> mappings)
+        {
+            static (Type Type, string Schema, string Name, string Parent, string Signature) Key(DatabaseObject obj, string schema) =>
+                (obj.GetType(), schema ?? "", obj.Name, (obj as TableTrigger)?.TableName ?? "",
+                    (obj as ScriptDbObject)?.IdentitySignature ?? "");
+
+            var expected = GetTopLevelObjects(source).Select(o => Key(o, SchemaInfoHelper.GetMappedSchema(o.Schema, mappings) ?? o.Schema))
+                .GroupBy(k => k).ToDictionary(g => g.Key, g => g.Count());
+            var actual = GetTopLevelObjects(preview).Select(o => Key(o, o.Schema)).GroupBy(k => k).ToArray();
+            return expected.Count == actual.Length && actual.All(g => expected.TryGetValue(g.Key, out var count) && count == g.Count());
+        }
+
+        private async Task<DbConvertResult> InternalConvert(CancellationToken cancellationToken, SchemaInfo schemaInfo = null, string schema = null, SchemaInfo targetSchemaInfo = null, bool useExactSourceSchema = false)
         {
             this.isBusy = false;
             this.hasError = false;
@@ -152,7 +171,11 @@ namespace DatabaseConverter.Core
 
             #endregion
 
-            SchemaInfo sourceSchemaInfo = await sourceDbInterpreter.GetSchemaInfoAsync(filter);
+            // The whitelist is already hydrated and filtered by full identity.
+            // Re-querying by bare names would reintroduce same-name objects.
+            SchemaInfo sourceSchemaInfo = useExactSourceSchema
+                ? (schemaInfo ?? throw new ArgumentNullException(nameof(schemaInfo)))
+                : await sourceDbInterpreter.GetSchemaInfoAsync(filter);
 
             if (this.hasError)
             {
@@ -242,7 +265,8 @@ namespace DatabaseConverter.Core
             var mappings = this.Option.SchemaMappings;
             if (createSchemas && sourceDbType != DatabaseType.Sqlite)
             {
-                var sourceSchemas = (await sourceDbInterpreter.GetDatabaseSchemasAsync()).Select(item => item.Name);
+                var sourceSchemas = useExactSourceSchema ? GetPlannedSchemas(sourceSchemaInfo)
+                    : (await sourceDbInterpreter.GetDatabaseSchemasAsync()).Select(item => item.Name);
                 foreach (var sourceSchema in sourceSchemas)
                 {
                     if (SchemaInfoHelper.GetMappedSchema(sourceSchema, mappings) == null)
@@ -258,7 +282,7 @@ namespace DatabaseConverter.Core
 
             if (mappings.Count == 0)
             {
-                mappings.Add(new SchemaMappingInfo { SourceSchema = "", TargetSchema = targetDbInterpreter.DefaultSchema });
+                mappings.Add(new SchemaMappingInfo { SourceSchema = useExactSourceSchema ? sourceDbInterpreter.DefaultSchema : "", TargetSchema = targetDbInterpreter.DefaultSchema });
             }
             else if (sourceDbInterpreter.DefaultSchema != null && targetDbInterpreter.DefaultSchema != null &&
                      SchemaInfoHelper.GetMappedSchema(sourceDbInterpreter.DefaultSchema, mappings) == null)
@@ -270,6 +294,20 @@ namespace DatabaseConverter.Core
                 });
             }
             #endregion
+
+            if (useExactSourceSchema && !dataModeOnly && sourceDbType == targetDbType
+                && sourceSchemaInfo.Views.Cast<ScriptDbObject>().Concat(sourceSchemaInfo.Functions)
+                    .Concat(sourceSchemaInfo.Procedures).Concat(sourceSchemaInfo.TableTriggers)
+                    .FirstOrDefault(item =>
+                        (SchemaInfoHelper.GetMappedSchema(item.Schema, mappings) ?? item.Schema) != item.Schema) is ScriptDbObject relocated)
+            {
+                // The same-engine translator does not rewrite raw routine/view/trigger DDL.
+                this.FeedbackFailure(failureContext, relocated);
+                return ColumnMappingError(result, $"Cannot rename the schema of {relocated.Schema}.{relocated.Name} in a same-engine migration. Keep its schema or migrate its DDL separately.");
+            }
+
+            if (useExactSourceSchema && hasTargetSchemaInfo && !PreviewMatchesScope(sourceSchemaInfo, targetSchemaInfo, mappings))
+                return ColumnMappingError(result, "Edited preview no longer matches the selected source objects. Generate the preview again.");
 
             if (hasTargetSchemaInfo)
                 failureContext.TrackSuppliedSchema(targetSchemaInfo, targetDbType, mappings, this.Source.TableNameMappings);
@@ -475,7 +513,8 @@ namespace DatabaseConverter.Core
                     ddlSchema.TableForeignKeys.RemoveAll(IsExisting);
                     ddlSchema.TableIndexes.RemoveAll(IsExisting);
                     ddlSchema.TableConstraints.RemoveAll(IsExisting);
-                    ddlSchema.TableTriggers.RemoveAll(t => existingTables.Contains(MigrationColumnMap.TableKey(targetDbType, t.Schema, t.TableName)));
+                    if (!useExactSourceSchema)
+                        ddlSchema.TableTriggers.RemoveAll(t => existingTables.Contains(MigrationColumnMap.TableKey(targetDbType, t.Schema, t.TableName)));
                 }
 
                 if (!dataModeOnly && !onlyForTranslate && !onlyForTableCopy && executeScriptOnTargetServer && DbInterpreter.Setting.NotCreateIfExists)
@@ -485,10 +524,13 @@ namespace DatabaseConverter.Core
                         ddlSchema = SchemaInfoHelper.Clone(targetSchemaInfo);
                         failureContext.TrackClone(targetSchemaInfo, ddlSchema, fromSource: false);
                     }
+                    bool useRoutineSignature = useExactSourceSchema && sourceDbType == DatabaseType.Postgres
+                        && targetDbType == DatabaseType.Postgres;
                     void RemoveFound<T>(List<T> planned, List<T> actual) where T : DatabaseObject
                     {
-                        var keys = actual.Select(o => MigrationColumnMap.TableKey(targetDbType, o.Schema, o.Name)).ToHashSet();
-                        planned.RemoveAll(o => keys.Contains(MigrationColumnMap.TableKey(targetDbType, o.Schema, o.Name)));
+                        string Signature(DatabaseObject o) => useRoutineSignature ? (o as ScriptDbObject)?.IdentitySignature : null;
+                        var keys = actual.Select(o => (MigrationColumnMap.TableKey(targetDbType, o.Schema, o.Name), Signature(o))).ToHashSet();
+                        planned.RemoveAll(o => keys.Contains((MigrationColumnMap.TableKey(targetDbType, o.Schema, o.Name), Signature(o))));
                     }
                     if (ddlSchema.Sequences.Count != 0)
                         RemoveFound(ddlSchema.Sequences, await targetDbInterpreter.GetSequencesAsync(new SchemaInfoFilter
@@ -498,10 +540,10 @@ namespace DatabaseConverter.Core
                         { UserDefinedTypeNames = ddlSchema.UserDefinedTypes.Select(o => o.Name).Distinct().ToArray() }));
                     if (ddlSchema.Functions.Count != 0)
                         RemoveFound(ddlSchema.Functions, await targetDbInterpreter.GetFunctionsAsync(new SchemaInfoFilter
-                        { FunctionNames = ddlSchema.Functions.Select(o => o.Name).Distinct().ToArray() }));
+                        { FunctionNames = ddlSchema.Functions.Select(o => o.Name).Distinct().ToArray(), UseStableRoutineIdentity = useRoutineSignature }));
                     if (ddlSchema.Procedures.Count != 0)
                         RemoveFound(ddlSchema.Procedures, await targetDbInterpreter.GetProceduresAsync(new SchemaInfoFilter
-                        { ProcedureNames = ddlSchema.Procedures.Select(o => o.Name).Distinct().ToArray() }));
+                        { ProcedureNames = ddlSchema.Procedures.Select(o => o.Name).Distinct().ToArray(), UseStableRoutineIdentity = useRoutineSignature }));
                 }
             }
             catch (NotSupportedException ex)
@@ -601,8 +643,8 @@ namespace DatabaseConverter.Core
                 }
 
                 var schemasToCreate = createSchemas && executeScriptOnTargetServer
-                    ? mappings.Select(item => item.TargetSchema)
-                        .Where(name => !string.IsNullOrEmpty(name))
+                    ? (useExactSourceSchema ? GetPlannedSchemas(ddlSchema) : mappings.Select(item => item.TargetSchema))
+                        .Where(name => !string.IsNullOrEmpty(name)).Distinct()
                         .Except((await targetDbInterpreter.GetDatabaseSchemasAsync(dbConnection)).Select(item => item.Name))
                         .ToList()
                     : new List<string>();
