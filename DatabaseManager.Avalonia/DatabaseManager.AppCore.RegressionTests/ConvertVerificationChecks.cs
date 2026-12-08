@@ -1,5 +1,7 @@
 using System.Globalization;
 using DatabaseConverter.Core;
+using DatabaseConverter.Model;
+using Npgsql;
 using DatabaseInterpreter.Core;
 using DatabaseInterpreter.Model;
 using DatabaseManager.AppCore.Models;
@@ -21,6 +23,7 @@ internal static class ConvertVerificationChecks
     public static async Task RunAsync()
     {
         CheckPostgresTimestamps();
+        await CheckPostgresCatalogTimestampPrecisionAsync();
         CheckSimultaneousSchemaMappings();
 
         string folder = Path.Combine(Path.GetTempPath(), $"dbm-convert-verify-{Guid.NewGuid():N}");
@@ -113,6 +116,102 @@ internal static class ConvertVerificationChecks
         finally
         {
             CultureInfo.CurrentCulture = culture;
+        }
+    }
+
+    private static void CheckExistingTimestamp(PostgresInterpreter target, TableColumn actual, bool compatible)
+    {
+        var source = new SqlServerInterpreter(new ConnectionInfo(), new DbInterpreterOption());
+        var expected = new TableColumn
+        {
+            Schema = actual.Schema, TableName = actual.TableName, Name = actual.Name, DataType = "datetime",
+        };
+        var translator = new ColumnTranslator(source, target, [expected])
+        {
+            Option = new DbConverterOption { GenerateScriptMode = GenerateScriptMode.Data },
+            ExistedTableColumns = [actual],
+        };
+        try
+        {
+            translator.Translate();
+            Check(compatible, "目标 timestamp 精度不足或时区语义不同，不应允许复制。");
+        }
+        catch (NotSupportedException ex)
+        {
+            Check(!compatible, "目标列能保留毫秒，预检不应报错：" + ex.Message);
+            Check(ex.Message.Contains(target.ParseDataType(actual), StringComparison.Ordinal),
+                "预检错误应显示目标的实际类型：" + ex.Message);
+        }
+    }
+
+    private static async Task CheckPostgresCatalogTimestampPrecisionAsync()
+    {
+        var target = new PostgresInterpreter(new ConnectionInfo(), new DbInterpreterOption());
+        var sample = new TableColumn
+        {
+            Schema = "public", TableName = "anlihsfst", Name = "estdtm", DataType = "timestamp without time zone",
+        };
+        Check(target.ParseDataType(sample) == "timestamp(6) without time zone", "省略时间精度时不应补成 (0)。");
+        CheckExistingTimestamp(target, sample, true);
+        sample.Scale = 3;
+        CheckExistingTimestamp(target, sample, true);
+        sample.Scale = 0;
+        CheckExistingTimestamp(target, sample, false);
+        sample.DataType = "timestamp with time zone";
+        sample.Scale = 3;
+        CheckExistingTimestamp(target, sample, false);
+
+        // Use a disposable PostgreSQL database when explicitly opted in.
+        var connectionString = Environment.GetEnvironmentVariable("DBM_TEST_POSTGRES_CONNECTION");
+        if (string.IsNullOrWhiteSpace(connectionString)) return;
+        var settings = new NpgsqlConnectionStringBuilder(connectionString);
+        target = new PostgresInterpreter(new ConnectionInfo { Database = settings.Database }, new DbInterpreterOption { ScriptOutputMode = GenerateScriptOutputMode.WriteToString });
+        await using var connection = new NpgsqlConnection(connectionString);
+        await connection.OpenAsync();
+        var schema = "dbm_precision_" + Guid.NewGuid().ToString("N");
+        async Task ExecuteSqlAsync(string sql)
+        {
+            await using var command = new NpgsqlCommand(sql, connection);
+            await command.ExecuteNonQueryAsync();
+        }
+
+        await ExecuteSqlAsync($"CREATE SCHEMA {schema}");
+        try
+        {
+            await ExecuteSqlAsync($"""
+                CREATE TABLE {schema}.anlihsfst (
+                    estdtm timestamp(3) without time zone,
+                    wide timestamp without time zone,
+                    rounded timestamp(0) without time zone,
+                    zoned timestamp(3) with time zone,
+                    clock time(2) without time zone,
+                    amount numeric(9,4));
+                """);
+            var actual = (await target.GetTableColumnsAsync(connection, new SchemaInfoFilter
+            {
+                TableNames = ["anlihsfst"],
+            })).Where(col => col.Schema == schema).ToDictionary(col => col.Name);
+            Check(actual["estdtm"].Scale == 3 && actual["wide"].Scale == 6 && actual["rounded"].Scale == 0,
+                "必须从 PostgreSQL catalog 读取真实 timestamp(3)、默认 (6) 和显式 (0)。");
+            Check(actual["zoned"].Scale == 3 && actual["clock"].Scale == 2 && actual["amount"].Scale == 4,
+                "timestamp/time 的小数秒和 numeric 的小数位不能混用。");
+            CheckExistingTimestamp(target, actual["estdtm"], true);
+            CheckExistingTimestamp(target, actual["wide"], true);
+            CheckExistingTimestamp(target, actual["rounded"], false);
+            CheckExistingTimestamp(target, actual["zoned"], false);
+
+            var (_, script) = DbConverter.GenerateScripts(new PostgresScriptGenerator(target),
+                new Table { Schema = schema, Name = "anlihsfst" }, [actual["estdtm"]],
+                [new Dictionary<string, object> { ["estdtm"] = new DateTime(2026, 12, 8, 13, 21, 17, 123) }]);
+            await ExecuteSqlAsync(script);
+            await using var read = new NpgsqlCommand($"SELECT estdtm FROM {schema}.anlihsfst", connection);
+            Check(await read.ExecuteScalarAsync() is DateTime saved && saved.Millisecond == 123,
+                "实际写入 PostgreSQL 后必须保留 .123 毫秒。");
+            Console.WriteLine("PostgreSQL catalog precision checks passed.");
+        }
+        finally
+        {
+            await ExecuteSqlAsync($"DROP SCHEMA {schema} CASCADE");
         }
     }
 

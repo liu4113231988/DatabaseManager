@@ -354,7 +354,11 @@ namespace DatabaseInterpreter.Core
                         CASE c.data_type WHEN 'ARRAY' THEN CONCAT(et.data_type,'[]') WHEN 'USER-DEFINED' THEN pt.typname ELSE c.data_type END AS ""DataType"",
                         CASE c.data_type WHEN 'USER-DEFINED' THEN 1 ELSE 0 END AS ""IsUserDefined"",
                         CASE c.is_nullable WHEN 'YES' THEN 1 ELSE 0 END AS ""IsNullable"",COALESCE(c.character_maximum_length,-1) AS ""MaxLength"",
-                        c.numeric_precision AS ""Precision"",c.numeric_scale AS ""Scale"",c.ordinal_position AS ""Order"", 
+                        c.numeric_precision AS ""Precision"",
+                        CASE WHEN c.data_type IN ('timestamp without time zone', 'timestamp with time zone',
+                                                  'time without time zone', 'time with time zone')
+                             THEN c.datetime_precision ELSE c.numeric_scale END AS ""Scale"",
+                        c.ordinal_position AS ""Order"",
                         CASE c.is_identity WHEN 'YES' THEN 1 ELSE 0 END AS ""IsIdentity"", n.nspname AS ""DateTypeSchema""
                         {detailColumns}
                         FROM information_schema.columns c
@@ -1397,7 +1401,9 @@ JOIN pg_catalog.pg_namespace n2 ON c.relnamespace=n2.oid");
                             }
                             else if (argItem == "scale")
                             {
-                                format = format.Replace("$scale$", (column.Scale.HasValue ? column.Scale.Value : 0).ToString());
+                                // An omitted declaration uses the PostgreSQL type's default, not
+                                // explicit whole-second precision. A real scale of 0 stays 0.
+                                format = format.Replace("$scale$", column.Scale?.ToString() ?? dataTypeSpec.Default ?? "0");
                             }
                         }
 

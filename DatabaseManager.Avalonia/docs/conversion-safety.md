@@ -75,3 +75,13 @@
 - `ROWNUM`、`CONNECT BY` 在目标库没有等价语义，转换会被拒绝并提示改用 `LIMIT/OFFSET`、`ROW_NUMBER()` 或递归 CTE。
 - 触发器中对 `:NEW` / `:OLD` 的赋值可正常解析（此前会抛出 `Sequence contains no elements`）。
 - 仅数据转换到已有表时，先核对目标列的实际类型；宽度、精度等不一致时，应先对齐目标结构。对较复杂的目标结构，请用隔离数据库重新回放，也不要以 DDL 创建成功代替对象行为验收。
+
+
+### PostgreSQL 已有时间列
+
+复制前从 PostgreSQL 读取真实的小数秒精度。若目标列的时间类型及有无时区语义相同，
+且小数秒精度不低于所需精度，可直接写入（例如 timestamp(3) 写入 timestamp(6)）。
+真实的 timestamp(0) 不会被自动修改或放行；根据业务需要手动扩列或重建目标表后再复制。
+扩列不能恢复已在目标库中丢失的小数秒。
+
+回归程序可通过 DBM_TEST_POSTGRES_CONNECTION 指向隔离测试库，实测 catalog 读取及毫秒写入。
