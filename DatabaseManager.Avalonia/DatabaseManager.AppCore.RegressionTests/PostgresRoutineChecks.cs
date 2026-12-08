@@ -21,13 +21,14 @@ internal static class PostgresRoutineChecks
         CheckConcatAndCastTargets();
         CheckCursorForLoops();
         CheckOrderByIsKept();
+        CheckExceptionBlocks();
         CheckSqlLanguageBody();
         CheckParameterDefaults();
         CheckTypeAliasesInCasts();
         CheckSelectIntoIsTargetChecked();
         CheckUnsupportedContractsAreRejected();
 
-        Console.WriteLine("PostgreSQL routine checks passed: parameters, straight-line bodies, control flow, cursor FOR loops, ORDER BY, CASE, RAISE, concatenation, postfix casts, defaults and rejected contracts.");
+        Console.WriteLine("PostgreSQL routine checks passed: parameters, straight-line bodies, control flow, cursor FOR loops, EXCEPTION blocks, ORDER BY, CASE, RAISE, concatenation, postfix casts, defaults and rejected contracts.");
     }
 
     /// <summary>参数类型要映射、正文里的参数引用要改成目标变量，不能变成带引用符的列名。</summary>
@@ -499,7 +500,7 @@ internal static class PostgresRoutineChecks
             $body$ LANGUAGE plpgsql;
             """, "format arguments");
 
-        // 裸 RAISE 只在 EXCEPTION 块里有意义，而异常块不在子集内。
+        // 裸 RAISE 重抛当前异常，语句本身没有消息，暂时不转换。
         AssertRejected<Procedure>(DatabaseType.Postgres, DatabaseType.SqlServer, """
             CREATE OR REPLACE PROCEDURE public.p_bare(p_id integer) AS $body$
             BEGIN
@@ -617,7 +618,8 @@ internal static class PostgresRoutineChecks
             $$ LANGUAGE plpgsql;
             """, "Quoted parameter");
 
-        // EXCEPTION 块仍不在子集内（异常码跨方言没有可移植映射）；CASE 语句已支持，见 CheckCaseStatement。
+        // EXCEPTION 块只有 Oracle / PostgreSQL 目标能保留语义；SQL Server 的 TRY/CATCH 不回滚，
+        // 拒绝原因见 CheckExceptionBlocks。这里顺带确认非 Oracle/PG 目标仍然被拦住。
         AssertRejected<Procedure>(DatabaseType.Postgres, DatabaseType.SqlServer, """
             CREATE OR REPLACE PROCEDURE p_ex(p_id integer) AS $$
             BEGIN
@@ -627,7 +629,7 @@ internal static class PostgresRoutineChecks
                 NULL;
             END;
             $$ LANGUAGE plpgsql;
-            """, "outside the converted subset");
+            """, "rolls back");
 
         AssertRejected<Function>(DatabaseType.Postgres, DatabaseType.SqlServer, """
             CREATE OR REPLACE FUNCTION f_bad(p_flag boolean) RETURNS integer AS $$
@@ -881,6 +883,136 @@ internal static class PostgresRoutineChecks
             "CREATE OR REPLACE VIEW v_ord AS SELECT id, name FROM acc ORDER BY id DESC;");
         Assert(postgres.Contains("ORDER BY \"id\" DESC", StringComparison.OrdinalIgnoreCase),
             "Oracle 源的 ORDER BY 不能把方向一起加引用符：" + postgres);
+    }
+
+    /// <summary>
+    /// PL/pgSQL 的 EXCEPTION 段只在例程最外层转换：Oracle 的 EXCEPTION 段语义相同，
+    /// 而 T-SQL 的 TRY/CATCH 不回滚、MySQL 的 HANDLER 必须声明在块首，一律拒绝。
+    /// </summary>
+    private static void CheckExceptionBlocks()
+    {
+        const string definition = """
+            CREATE OR REPLACE PROCEDURE public.p_try(p_id integer) AS $body$
+            BEGIN
+              DELETE FROM acc WHERE id = p_id;
+              INSERT INTO log(msg) VALUES ('ok');
+            EXCEPTION WHEN OTHERS THEN
+              INSERT INTO log(msg) VALUES ('failed');
+            END;
+            $body$ LANGUAGE plpgsql;
+            """;
+
+        string oracle = Translate<Procedure>(DatabaseType.Postgres, DatabaseType.Oracle, definition);
+
+        // Oracle 的异常段必须写在块的末尾：受保护语句在前，EXCEPTION 段在后。
+        Assert(Regex.IsMatch(oracle,
+                @"DELETE[\s\S]*INSERT INTO[\s\S]*EXCEPTION\s+WHEN OTHERS THEN[\s\S]*INSERT INTO",
+                RegexOptions.IgnoreCase),
+            "Oracle 必须先输出受保护语句、再输出 EXCEPTION 段：" + oracle);
+        Assert(Regex.IsMatch(oracle, @"WHEN OTHERS THEN\s+BEGIN", RegexOptions.IgnoreCase),
+            "Oracle 的处理器要放在 BEGIN ... END; 里：" + oracle);
+
+        string postgres = Translate<Procedure>(DatabaseType.Postgres, DatabaseType.Postgres, definition);
+        Assert(postgres.Contains("EXCEPTION WHEN OTHERS THEN", StringComparison.OrdinalIgnoreCase),
+            "PostgreSQL 目标应保留 EXCEPTION 段：" + postgres);
+
+        // 空处理器（NULL;）在两个目标里都要落成可执行的一条语句。
+        string emptyHandler = Translate<Procedure>(DatabaseType.Postgres, DatabaseType.Oracle, """
+            CREATE OR REPLACE PROCEDURE public.p_quiet(p_sql text) AS $body$
+            BEGIN
+              INSERT INTO log(msg) VALUES (p_sql);
+            EXCEPTION WHEN OTHERS THEN
+              NULL;
+            END;
+            $body$ LANGUAGE plpgsql;
+            """);
+        Assert(Regex.IsMatch(emptyHandler, @"WHEN OTHERS THEN\s+BEGIN\s+NULL;", RegexOptions.IgnoreCase),
+            "空处理器要补 NULL;，否则 Oracle 不允许空块：" + emptyHandler);
+
+        // 两条路径都返回的函数才能保留返回值契约。
+        string function = Translate<Function>(DatabaseType.Postgres, DatabaseType.Oracle, """
+            CREATE OR REPLACE FUNCTION public.f_safe(p_a varchar) RETURNS varchar AS $body$
+            DECLARE
+              v_r varchar(200);
+            BEGIN
+              v_r := p_a || '-x';
+              RETURN v_r;
+            EXCEPTION WHEN OTHERS THEN
+              RETURN 'error';
+            END;
+            $body$ LANGUAGE plpgsql;
+            """);
+        Assert(Regex.IsMatch(function, @"EXCEPTION\s+WHEN OTHERS THEN[\s\S]*RETURN 'error'", RegexOptions.IgnoreCase),
+            "处理器的 RETURN 不能丢：" + function);
+
+        AssertRejected<Procedure>(DatabaseType.Postgres, DatabaseType.SqlServer, definition, "rolls back");
+        AssertRejected<Procedure>(DatabaseType.Postgres, DatabaseType.MySql, definition, "first statement of a block");
+
+        // 常量条件不是标识符：以前 IF 1 = 1 会被整个加引用符，生成 IF "1 = 1" THEN。
+        string constantCondition = Translate<Procedure>(DatabaseType.Postgres, DatabaseType.Oracle, """
+            CREATE OR REPLACE PROCEDURE public.p_const() AS $body$
+            BEGIN
+              IF 1 = 1 THEN
+                INSERT INTO log(msg) VALUES ('x');
+              END IF;
+            EXCEPTION WHEN OTHERS THEN
+              INSERT INTO log(msg) VALUES ('y');
+            END;
+            $body$ LANGUAGE plpgsql;
+            """);
+        Assert(Regex.IsMatch(constantCondition, @"IF\s+1 = 1\s+THEN", RegexOptions.IgnoreCase),
+            "常量条件必须原样输出，不能被当成标识符：" + constantCondition);
+        Assert(!constantCondition.Contains("\"1 = 1\"", StringComparison.Ordinal),
+            "常量条件不能加引用符：" + constantCondition);
+
+        // 嵌套的异常块会改变处理器包住哪些语句，只能拒绝。
+        AssertRejected<Procedure>(DatabaseType.Postgres, DatabaseType.Oracle, """
+            CREATE OR REPLACE PROCEDURE public.p_nested(p_id integer) AS $body$
+            BEGIN
+              BEGIN
+                DELETE FROM acc WHERE id = p_id;
+              EXCEPTION WHEN OTHERS THEN
+                INSERT INTO log(msg) VALUES ('inner');
+              END;
+              INSERT INTO log(msg) VALUES ('after');
+            END;
+            $body$ LANGUAGE plpgsql;
+            """, "outermost");
+
+        // 具名条件需要跨方言的错误码映射。
+        AssertRejected<Procedure>(DatabaseType.Postgres, DatabaseType.Oracle, """
+            CREATE OR REPLACE PROCEDURE public.p_named(p_id integer) AS $body$
+            BEGIN
+              DELETE FROM acc WHERE id = p_id;
+            EXCEPTION WHEN unique_violation THEN
+              INSERT INTO log(msg) VALUES ('dup');
+            END;
+            $body$ LANGUAGE plpgsql;
+            """, "error-code mapping");
+
+        // PostgreSQL 要求 WHEN OTHERS 是最后一个处理器，转换器只接受单独一个。
+        AssertRejected<Procedure>(DatabaseType.Postgres, DatabaseType.Oracle, """
+            CREATE OR REPLACE PROCEDURE public.p_two() AS $body$
+            BEGIN
+              DELETE FROM acc;
+            EXCEPTION WHEN OTHERS THEN
+              INSERT INTO log(msg) VALUES ('a');
+              WHEN OTHERS THEN
+              INSERT INTO log(msg) VALUES ('b');
+            END;
+            $body$ LANGUAGE plpgsql;
+            """, "single WHEN OTHERS");
+
+        // 处理器不返回时函数会在异常路径上漏掉返回值。
+        AssertRejected<Function>(DatabaseType.Postgres, DatabaseType.Oracle, """
+            CREATE OR REPLACE FUNCTION public.f_n(p_a varchar) RETURNS varchar AS $body$
+            BEGIN
+              RETURN p_a;
+            EXCEPTION WHEN OTHERS THEN
+              INSERT INTO log(msg) VALUES ('x');
+            END;
+            $body$ LANGUAGE plpgsql;
+            """, "on every path");
     }
 
     private static string Translate<T>(DatabaseType sourceType, DatabaseType targetType, string definition,

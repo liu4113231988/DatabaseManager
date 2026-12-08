@@ -1660,9 +1660,20 @@ namespace SqlAnalyser.Core
         {
             TryCatchStatement statement = new TryCatchStatement();
 
-            var sqlClauses = node.sql_clauses();
+            Sql_clausesContext[] sqlClauses = node.sql_clauses();
 
-            foreach (var sc in sqlClauses)
+            if (sqlClauses.Length >= 2)
+            {
+                // 语法包把 TRY 块和 CATCH 块都放在 sql_clauses() 里（[0] 是 TRY，[1] 是 CATCH），
+                // 而 try_clauses() 又是 TRY 块本身。以前把整个 sql_clauses() 当作 TRY 体、
+                // 把 try_clauses() 当作 CATCH 体，两条语句序列就互换并重复了。
+                statement.TryStatements.AddRange(this.ParseSqlClause(sqlClauses[0]));
+                statement.CatchStatements.AddRange(this.ParseSqlClause(sqlClauses[1]));
+
+                return statement;
+            }
+
+            foreach (Sql_clausesContext sc in sqlClauses)
             {
                 statement.TryStatements.AddRange(this.ParseSqlClause(sc));
             }

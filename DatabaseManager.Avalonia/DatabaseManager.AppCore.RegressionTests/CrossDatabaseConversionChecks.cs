@@ -125,6 +125,17 @@ internal static class CrossDatabaseConversionChecks
             "CREATE OR REPLACE PROCEDURE public.probe() LANGUAGE plpgsql AS $$DECLARE i integer; BEGIN i := 1; END;$$;"));
         Has("non-fatal message", Translate<Procedure>(Postgres, SqlServer,
             "CREATE OR REPLACE PROCEDURE public.probe() LANGUAGE plpgsql AS $$BEGIN RAISE NOTICE 'text'; END;$$;", true));
+
+        // T-SQL 的 TRY / CATCH 两条语句序列曾被互换并重复：语法包把两个块都挂在 sql_clauses() 上，
+        // 解析器却把整个 sql_clauses() 当 TRY 体、把 try_clauses() 当 CATCH 体。
+        sql = Translate<Procedure>(SqlServer, DatabaseType.Oracle,
+            "CREATE PROCEDURE dbo.probe AS BEGIN BEGIN TRY DELETE FROM dbo.t; END TRY BEGIN CATCH INSERT INTO dbo.log(msg) VALUES ('x'); END CATCH END");
+        Check(sql.IndexOf("DELETE", StringComparison.OrdinalIgnoreCase) < sql.IndexOf("EXCEPTION", StringComparison.OrdinalIgnoreCase),
+            "The TRY body must be emitted before the exception section: " + sql);
+        Check(sql.Split("DELETE FROM", StringSplitOptions.None).Length == 2,
+            "The TRY body must appear exactly once: " + sql);
+        Check(sql.Split("INSERT INTO", StringSplitOptions.None).Length == 2,
+            "The CATCH body must appear exactly once: " + sql);
     }
 
     private static void Reject(string reason, Func<string> call)

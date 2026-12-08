@@ -1390,6 +1390,14 @@ namespace DatabaseConverter.Core
                 return false;
             }
 
+            // 表达式不是标识符：`IF 1 = 1 THEN`、`IF TRUE THEN` 的条件是整个表达式，
+            // 加引用符会变成 "1 = 1" / "TRUE" 这种非法写法。条件本身没有列名可加。
+            if (token.Type == TokenType.ColumnName && token.Children.Count == 0
+                && !Regex.IsMatch(token.Symbol, @"\A[\w$]+(\.[\w$]+)*\z"))
+            {
+                return false;
+            }
+
             return true;
         }
 

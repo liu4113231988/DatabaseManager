@@ -50,6 +50,7 @@ namespace DatabaseConverter.Core
         private static readonly string[] BlockEnd = { "END" };
         private static readonly string[] IfBranchEnd = { "ELSIF", "ELSEIF", "ELSE", "END" };
         private static readonly string[] CaseBranchEnd = { "WHEN", "ELSE", "END" };
+        private static readonly string[] ExceptionHandlerEnd = { "WHEN", "END" };
 
         public static void Prepare(RoutineScript routine, DatabaseType source, DatabaseType target, string definition)
         {
@@ -63,6 +64,14 @@ namespace DatabaseConverter.Core
                 && target is not (DatabaseType.Oracle or DatabaseType.Postgres)
                 && routine.Statements.Any(HasCursorForLoop))
                 throw new NotSupportedException("A FOR <record> IN <query> loop has no equivalent in the target: it needs one variable per selected column with its declared type. Rewrite the loop as an explicit cursor with typed variables, or convert it to PostgreSQL / Oracle.");
+
+            // MySQL 的 DECLARE ... HANDLER 必须出现在块的第一个语句位置，而生成器是按语句
+            // 原位置输出的：处理器会被放到受保护语句之后（实际还会被声明区重复输出一遍），
+            // 生成出来的例程既不能编译也不是原来的语义。任何来源的异常块都拒绝
+            // （PostgreSQL 源的正文要等解析完才看得见，那条在下面单独查）。
+            if (source != DatabaseType.Postgres && target == DatabaseType.MySql
+                && routine.Statements.Any(HasExceptionBlock))
+                throw new NotSupportedException("MySQL requires DECLARE ... HANDLER as the first statement of a block; the generator emits the handler in place, so the exception block cannot be reproduced. Rewrite the recovery as explicit checks, or convert to Oracle / PostgreSQL.");
 
             // MySQL 的例程生成器不输出参数默认值，静默丢弃会改变调用方的可选参数契约。
             if (target == DatabaseType.MySql && routine.Parameters.Any(parameter => parameter.DefaultValue != null))
@@ -172,6 +181,17 @@ namespace DatabaseConverter.Core
                 && routine.Statements.Any(HasCursorForLoop))
                 throw new NotSupportedException("A FOR <record> IN <query> loop has no equivalent in the target: it needs one variable per selected column with its declared type, and that type is not in the routine definition. Rewrite the loop as an explicit cursor with typed variables, or convert it to PostgreSQL / Oracle.");
 
+            // PL/pgSQL 的异常处理器会回滚被保护语句做的改动；SQL Server 的 TRY/CATCH 不会，
+            // 生成出来是"看起来能跑、出错后数据不一致"的脚本。Oracle 的 EXCEPTION 段语义相同。
+            if (routine.Statements.Any(HasExceptionBlock))
+            {
+                if (target == DatabaseType.SqlServer)
+                    throw new NotSupportedException("A PL/pgSQL EXCEPTION block rolls back the changes made by its guarded statements; SQL Server's TRY/CATCH does not roll back. Convert it to Oracle or PostgreSQL, or rewrite the recovery as explicit checks.");
+
+                if (target == DatabaseType.MySql)
+                    throw new NotSupportedException("MySQL requires DECLARE ... HANDLER as the first statement of a block; the generator emits the handler in place, so the exception block cannot be reproduced. Rewrite the recovery as explicit checks, or convert to Oracle / PostgreSQL.");
+            }
+
             if (routine.Type == RoutineType.FUNCTION)
             {
                 if (!EndsWithReturn(routine.Statements))
@@ -210,11 +230,16 @@ namespace DatabaseConverter.Core
         private static bool EndsWithReturn(Statement statement) => statement switch
         {
             ReturnStatement { Value: not null } => true,
+            // 抛出异常后不会继续往下走，函数不会带着未赋值的返回离开。
+            RaiseErrorStatement => true,
             IfStatement @if when @if.Items.Count > 0 && @if.Items[^1].Type == IfStatementType.ELSE =>
                 @if.Items.All(item => EndsWithReturn(item.Statements)),
             // CASE 语句只有带 ELSE 时才覆盖全部取值；否则没匹配到 WHEN 会继续往下执行。
             CaseStatement @case when @case.Items.Count > 0 && @case.Items[^1].Type == IfStatementType.ELSE =>
                 @case.Items.All(item => EndsWithReturn(item.Statements)),
+            // 异常块的两条出口都要返回：被保护语句正常走完，或者处理器接住异常。
+            TryCatchStatement handler => EndsWithReturn(handler.TryStatements)
+                                         && EndsWithReturn(handler.CatchStatements),
             _ => false
         };
 
@@ -249,6 +274,21 @@ namespace DatabaseConverter.Core
             TryCatchStatement handler => handler.TryStatements.Any(RaisesError) || handler.CatchStatements.Any(RaisesError),
             _ => false
         };
+
+        /// <summary>嵌套在任意分支里的 PL/pgSQL 异常块。</summary>
+        private static bool HasExceptionBlock(Statement statement)
+        {
+            if (statement is TryCatchStatement)
+                return true;
+
+            return statement switch
+            {
+                IfStatement @if => @if.Items.Any(item => item.Statements.Any(HasExceptionBlock)),
+                CaseStatement @case => @case.Items.Any(item => item.Statements.Any(HasExceptionBlock)),
+                WhileStatement @while => @while.Statements.Any(HasExceptionBlock),
+                _ => false
+            };
+        }
 
         /// <summary>嵌套在任意分支里的隐式记录循环（FOR rec IN SELECT ...）。</summary>
         private static bool HasCursorForLoop(Statement statement)
@@ -508,7 +548,20 @@ namespace DatabaseConverter.Core
                 }
 
                 if (word.Equals("EXCEPTION", StringComparison.OrdinalIgnoreCase))
-                    throw Unsupported("The 'EXCEPTION' block is outside the converted subset.");
+                {
+                    // 只有例程最外层的 BEGIN ... EXCEPTION ... END 能直接对上生成器的块结构：
+                    // 处理器会把整段输出成「受保护语句 + EXCEPTION 段」，嵌套块里这样做会把后面的
+                    // 兄弟语句卷进异常处理器。嵌套形态一律拒绝。
+                    if (terminators != null)
+                        throw Unsupported("An EXCEPTION section is only converted on the routine's outermost BEGIN ... END. A nested exception block changes which statements the handler wraps; move it to the top level or split the routine.");
+
+                    TryCatchStatement handler = ParsePlPgSqlException(routine, body, bodyStart, ref index, end, statements);
+
+                    statements.Clear();
+                    statements.Add(handler);
+
+                    continue;
+                }
 
                 if (word.Equals("DECLARE", StringComparison.OrdinalIgnoreCase))
                 {
@@ -535,6 +588,57 @@ namespace DatabaseConverter.Core
 
                 index = SkipOptionalSemicolon(body, statementEnd, end);
             }
+        }
+
+        /// <summary>
+        /// 只转换 <c>WHEN OTHERS THEN</c>：具名条件（<c>unique_violation</c>、<c>SQLSTATE 'xxxxx'</c>）
+        /// 需要跨方言的错误码映射，各目标对不上。处理器语句仍走同一个受限语句翻译。
+        /// </summary>
+        private static TryCatchStatement ParsePlPgSqlException(RoutineScript routine, string body, int bodyStart,
+            ref int index, int end, List<Statement> guarded)
+        {
+            index += "EXCEPTION".Length;
+
+            var handler = new TryCatchStatement();
+
+            handler.TryStatements.AddRange(guarded);
+
+            int handlers = 0;
+
+            while (true)
+            {
+                index = SkipTrivia(body, index);
+
+                if (index >= end || IsKeywordAt(body, index, "END"))
+                    break;
+
+                if (!IsKeywordAt(body, index, "WHEN"))
+                    throw Unsupported("The EXCEPTION section must consist of WHEN <condition> THEN <statements> handlers.");
+
+                int conditionStart = index + "WHEN".Length;
+                int thenIndex = FindKeyword(body, conditionStart, "THEN");
+
+                if (thenIndex < 0 || thenIndex >= end)
+                    throw Unsupported("A WHEN clause in the EXCEPTION section has no THEN.");
+
+                string condition = body.Substring(conditionStart, thenIndex - conditionStart).Trim();
+
+                if (!condition.Equals("OTHERS", StringComparison.OrdinalIgnoreCase))
+                    throw Unsupported($"The exception condition '{Shorten(condition)}' needs a cross-dialect error-code mapping (for example PostgreSQL unique_violation versus Oracle DUP_VAL_ON_INDEX); only WHEN OTHERS is converted.");
+
+                if (++handlers > 1)
+                    throw Unsupported("Only a single WHEN OTHERS handler is converted: PostgreSQL requires it to be the last handler and there is nothing left to add after it.");
+
+                index = thenIndex + "THEN".Length;
+
+                handler.CatchStatements.AddRange(
+                    ParsePlPgSqlBlock(routine, body, bodyStart, ref index, end, ExceptionHandlerEnd));
+            }
+
+            if (handlers == 0)
+                throw Unsupported("The EXCEPTION section has no WHEN handler.");
+
+            return handler;
         }
 
         private static IfStatement ParsePlPgSqlIf(RoutineScript routine, string body, int bodyStart, ref int index, int end)
@@ -1067,7 +1171,7 @@ namespace DatabaseConverter.Core
             int cursor = SkipTrivia(raw, 0);
 
             if (cursor >= raw.Length)
-                throw Unsupported("A bare RAISE re-raises the current exception; that only makes sense inside an EXCEPTION block, which is outside the converted subset.");
+                throw Unsupported("A bare RAISE re-raises the current exception. The statement carries no message of its own, so it is not converted yet; raise an explicit message instead.");
 
             string word = LeadingWordAt(raw, cursor);
 

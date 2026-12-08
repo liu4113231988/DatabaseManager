@@ -481,7 +481,10 @@ namespace SqlAnalyser.Core
             {
                 if (!(this.Option != null && this.Option.NotBuildDeclareStatement))
                 {
-                    this.AppendLine("DECLARE EXIT HANDLER FOR 1 #[REPLACE ERROR CODE HERE]");
+                    // 以前这里写的是 "DECLARE EXIT HANDLER FOR 1 #[REPLACE ERROR CODE HERE]"：
+                    // 占位符从来没被替换过，生成的脚本根本执行不了。SQLEXCEPTION 是 MySQL 里
+                    // 捕获一切错误码的写法，与 TRY/CATCH 的覆盖面一致（但不会回滚已执行的语句）。
+                    this.AppendLine("DECLARE EXIT HANDLER FOR SQLEXCEPTION");
                     this.AppendLine("BEGIN");
 
                     this.AppendChildStatements(tryCatch.CatchStatements, true);

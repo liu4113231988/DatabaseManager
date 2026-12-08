@@ -546,15 +546,27 @@ namespace SqlAnalyser.Core
             }
             else if (statement is TryCatchStatement tryCatch)
             {
+                // Oracle 的异常段写在块的末尾，并且保护的是同一块里它前面的语句。
+                // 以前先输出 EXCEPTION 段、再输出受保护语句，生成的 PL/SQL 根本不合法。
+                this.AppendChildStatements(tryCatch.TryStatements, true);
+
                 this.AppendLine("EXCEPTION");
                 this.AppendLine("WHEN OTHERS THEN");
                 this.AppendLine("BEGIN");
 
-                this.AppendChildStatements(tryCatch.CatchStatements, true);
+                if (tryCatch.CatchStatements.Count == 0)
+                {
+                    // PL/SQL 不允许空块，占位一条 NULL。
+                    this.IncreaseLevel();
+                    this.AppendLine("NULL;");
+                    this.DecreaseLevel();
+                }
+                else
+                {
+                    this.AppendChildStatements(tryCatch.CatchStatements, true);
+                }
 
                 this.AppendLine("END;");
-
-                this.AppendChildStatements(tryCatch.TryStatements, true);
             }
             else if (statement is ExceptionStatement exception)
             {

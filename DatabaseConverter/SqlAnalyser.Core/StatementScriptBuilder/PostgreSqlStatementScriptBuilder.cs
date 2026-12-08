@@ -547,7 +547,17 @@ namespace SqlAnalyser.Core
 
                 this.AppendLine("EXCEPTION WHEN OTHERS THEN");
 
-                this.AppendChildStatements(tryCatch.CatchStatements, true);
+                if (tryCatch.CatchStatements.Count == 0)
+                {
+                    // 空的处理器在 Oracle 里不合法，这里统一补一条 NULL;，两个目标都能执行。
+                    this.IncreaseLevel();
+                    this.AppendLine("NULL;");
+                    this.DecreaseLevel();
+                }
+                else
+                {
+                    this.AppendChildStatements(tryCatch.CatchStatements, true);
+                }
             }
             else if (statement is DeclareCursorStatement declareCursor)
             {

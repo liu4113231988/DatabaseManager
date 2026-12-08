@@ -49,10 +49,14 @@
 | `RAISE EXCEPTION '<字面量>'` | 支持。PG 保留 `RAISE EXCEPTION`，Oracle 输出 `RAISE_APPLICATION_ERROR(-20000, …)`，MySQL 输出 `SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT=…`，T-SQL 输出 `RAISERROR(…,16,1)`（severity 16 才会中断；生成器默认的 -1 既非法又只是警告）。消息字面量按原文保留，里面的参数名不会被改写成目标变量。 |
 | `RAISE EXCEPTION USING MESSAGE = <表达式>` | 支持，表达式作为消息值传给各目标（T-SQL 用 `RAISERROR(@msg,16,1)`）。其它 `USING` 选项（`ERRCODE` / `DETAIL` / `HINT` / `COLUMN`）没有跨方言对应物，拒绝。 |
 | 目标为 SQL Server 的**标量函数**里 `RAISE` | 拒绝：T-SQL 函数内不允许 `RAISERROR`（side-effecting operator），需把校验移到调用方或过程。Oracle / MySQL / PostgreSQL 的函数里正常转换。 |
-| `RAISE NOTICE` / `WARNING` / `INFO` / `LOG` / `DEBUG`、裸 `RAISE`、`RAISE EXCEPTION '<格式>', 参数`、`RAISE ... SQLSTATE` | 拒绝。前三类不中断且各目标呈现方式不同（PRINT / DBMS_OUTPUT / notice），格式参数（`%`）与错误码没有可移植语义。 |
+| `RAISE NOTICE` / `WARNING` / `INFO` / `LOG` / `DEBUG`、裸 `RAISE`、`RAISE EXCEPTION '<格式>', 参数`、`RAISE ... SQLSTATE` | 拒绝。前三类不中断且各目标呈现方式不同（PRINT / DBMS_OUTPUT / notice），格式参数（`%`）与错误码没有可移植语义；裸 `RAISE` 重抛当前异常，语句里没有消息，暂不转换。 |
+| `BEGIN ... EXCEPTION WHEN OTHERS THEN ... END`（例程最外层） | 目标为 Oracle / PostgreSQL 时支持：Oracle 输出「受保护语句 + `EXCEPTION WHEN OTHERS THEN` + 处理器」，PostgreSQL 输出 `EXCEPTION WHEN OTHERS THEN` 段。两者都在异常时回滚被保护语句的改动，与原语义一致。空处理器补一条 `NULL;`（Oracle 不允许空块）。 |
+| 目标为 SQL Server / MySQL 的异常块 | 拒绝。T-SQL 的 `TRY/CATCH` 不会回滚被保护语句的改动（生成出来是"出错后数据不一致"的脚本）；MySQL 的 `DECLARE ... HANDLER` 必须声明在块首，生成器按原位置输出会放错位置。 |
+| 嵌套的异常块、具名条件（`WHEN unique_violation` / `SQLSTATE 'xxxxx'`）、多个处理器 | 拒绝。嵌套块会改变处理器包住哪些语句；具名条件需要跨方言错误码映射（PG `unique_violation` ↔ Oracle `DUP_VAL_ON_INDEX`），PostgreSQL 还要求 `WHEN OTHERS` 是最后一个处理器。 |
+| 函数在 `EXCEPTION` 块里 `RETURN` | 仅当被保护语句与处理器两条路径都以 `RETURN`（或 `RAISE`）结束时才转换，否则拒绝。 |
 | 正文表达式里的 `a \|\| b`（拼接） | 支持。目标为 SQL Server 时换成 `+`（`\|\|` 在 T-SQL 里是语法错误）；目标为 MySQL 时改写成 `CONCAT(a, b, …)`（MySQL 里 `\|\|` 是逻辑或，会静默改变语义）；目标是 Oracle / PostgreSQL 时原样保留。字符串字面量里的 `\|\|` 是普通文本，不改写。 |
 | 正文表达式里的 `::` 后置转换 | 拒绝并提示改写为 `CAST(<表达式> AS <类型>)`。目标为 PostgreSQL 时保留原生写法。各目标的 `CAST` 目标类型表不同（MySQL 只接受 `SIGNED`/`CHAR`/`DECIMAL` 等，Oracle 的 `VARCHAR2` 需要长度），自动改写无法保证可执行。 |
-| `FOR <变量> IN SELECT ... LOOP` / `EXCEPTION` / `RETURN QUERY` / `PERFORM` / 游标 / 动态 SQL | 拒绝并给出具体语句位置，需人工改写（游标 FOR 需要结果行类型，异常块需要异常码跨方言映射与 MySQL `HANDLER` 的声明位置约束）。 |
+| `RETURN QUERY` / `PERFORM` / 游标变量（`DECLARE ... CURSOR` + `FETCH`） / 动态 SQL（`EXECUTE`） / `GET DIAGNOSTICS` | 拒绝并给出具体语句位置，需人工改写。 |
 | `IMMUTABLE` / `STABLE` / `STRICT` / `SECURITY DEFINER` / `PARALLEL` / `COST` / `ROWS` 等属性 | 拒绝：目标库没有对应声明，静默丢弃会改变函数的可用范围。 |
 
 ## 触发器
