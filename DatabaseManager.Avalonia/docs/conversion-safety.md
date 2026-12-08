@@ -75,3 +75,22 @@
 - `ROWNUM`、`CONNECT BY` 在目标库没有等价语义，转换会被拒绝并提示改用 `LIMIT/OFFSET`、`ROW_NUMBER()` 或递归 CTE。
 - 触发器中对 `:NEW` / `:OLD` 的赋值可正常解析（此前会抛出 `Sequence contains no elements`）。
 - 仅数据转换到已有表时，先核对目标列的实际类型；宽度、精度等不一致时，应先对齐目标结构。对较复杂的目标结构，请用隔离数据库重新回放，也不要以 DDL 创建成功代替对象行为验收。
+
+
+### PostgreSQL 已有时间列
+
+复制前从 PostgreSQL 读取真实的小数秒精度。若目标列的时间类型及有无时区语义相同，
+且小数秒精度不低于所需精度，可直接写入（例如 timestamp(3) 写入 timestamp(6)）。
+真实的 timestamp(0) 不会被自动修改或放行；根据业务需要手动扩列或重建目标表后再复制。
+扩列不能恢复已在目标库中丢失的小数秒。
+
+回归程序可通过 DBM_TEST_POSTGRES_CONNECTION 指向隔离测试库，实测 catalog 读取及毫秒写入。
+
+
+### 列映射与复制
+
+- 写入前按已映射的 Schema、表名和精确列名匹配，不回退到其他 Schema 的同名表。引用标识符保留大小写。目标缺列、映射冲突、目标必填列缺少来源或默认值、把普通源列写入生成列，均报出对象名。
+- “仅数据”使用已有目标表的真实属性。“不重复创建”只从建表脚本剔除目标已存在的表，不从源端读取计划中删除相同的表或列。普通 INSERT 配对的列名和值使用相同的目标列顺序；批量方式只传已映射的可写列。校验缺列不会只比较交集后报告成功。
+- PostgreSQL 已有 IDENTITY ALWAYS 的普通 INSERT 用 OVERRIDING SYSTEM VALUE 保留源键值；生成列由目标计算。对无默认值、无源映射的目标新增必填列，须调整结构后再复制。
+- 对照测试包含 SQLite 列重排、缺列以及 PostgreSQL 跨 Schema 同名表、表名重映射、大小写不同列、普通及批量复制、生成列和 identity。SQL Server/MySQL/Oracle 等其余引擎走相同映射逻辑，并覆盖配置和脚本回归，不等于所有引擎均做了真实实例联调。
+- SQL Server 目标若要保留 identity，选批量复制（显式保留源键）；普通 INSERT/脚本模式会拒绝静默重生成。Oracle 新建 BY DEFAULT identity 不再丢弃源键；已有 GENERATED ALWAYS identity 会在预检明确提示，不自动修改原表。

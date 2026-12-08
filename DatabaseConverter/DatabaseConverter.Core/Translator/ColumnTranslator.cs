@@ -112,8 +112,28 @@ namespace DatabaseConverter.Core
         {
             string expectedType = this.targetDbInterpreter.ParseDataType(expected);
             string actualType = this.targetDbInterpreter.ParseDataType(actual);
-            if (!string.Equals(expectedType, actualType, StringComparison.OrdinalIgnoreCase))
-                throw new NotSupportedException($"{expected.Schema}.{expected.TableName}.{expected.Name}: expected {expectedType}, but the existing target column uses {actualType}. Explicitly reconcile the target schema before copying data.");
+            if (string.Equals(expectedType, actualType, StringComparison.OrdinalIgnoreCase))
+                return;
+
+            // Extra fractional-second capacity is lossless, but never narrow precision,
+            // change time zone semantics, or treat a different kind as interchangeable.
+            if (this.targetDbType == DatabaseType.Postgres && expectedType != null && actualType != null)
+            {
+                const string pattern = @"^(time|timestamp)\(([0-6])\) (with|without) time zone$";
+                var wanted = Regex.Match(expectedType, pattern, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+                var found = Regex.Match(actualType, pattern, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+                if (wanted.Success && found.Success &&
+                    string.Equals(wanted.Groups[1].Value, found.Groups[1].Value, StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals(wanted.Groups[3].Value, found.Groups[3].Value, StringComparison.OrdinalIgnoreCase))
+                {
+                    if (found.Groups[2].Value[0] >= wanted.Groups[2].Value[0])
+                        return;
+
+                    throw new NotSupportedException($"{expected.Schema}.{expected.TableName}.{expected.Name}: expected {expectedType}, but the existing target column uses {actualType}. Copying would lose fractional seconds. Explicitly widen the target column before copying data.");
+                }
+            }
+
+            throw new NotSupportedException($"{expected.Schema}.{expected.TableName}.{expected.Name}: expected {expectedType}, but the existing target column uses {actualType}. Explicitly reconcile the target schema before copying data.");
         }
 
         public void ConvertDefaultValue(TableColumn column)
@@ -657,7 +677,7 @@ namespace DatabaseConverter.Core
             return computeExp;
         }
 
-        private async void CheckComputeExpression()
+        private void CheckComputeExpression()
         {
             IEnumerable<Function> customFunctions = this.SourceSchemaInfo?.Functions;
 
@@ -673,12 +693,13 @@ namespace DatabaseConverter.Core
                         }
 
                         column.ComputeExp = null;
+                        column.IsGeneratedAlways = false;
                         continue;
                     }
 
                     bool setToNull = false;
 
-                    var tableColumns = this.columns.Where(item => item.TableName == column.TableName);
+                    var tableColumns = this.columns.Where(item => item.Schema == column.Schema && item.TableName == column.TableName);
 
                     bool isReferToSpecialDataType = tableColumns.Any(item => item.Name != column.Name
                                             && DataTypeHelper.IsSpecialDataType(item.DataType)
@@ -693,7 +714,7 @@ namespace DatabaseConverter.Core
                     {
                         if (customFunctions == null || customFunctions.Count() == 0)
                         {
-                            customFunctions = await this.sourceDbInterpreter.GetFunctionsAsync();
+                            customFunctions = this.sourceDbInterpreter.GetFunctionsAsync().GetAwaiter().GetResult();
                         }
 
                         if (customFunctions != null)
@@ -709,6 +730,7 @@ namespace DatabaseConverter.Core
                     {
                         column.ScriptComment = " AS " + column.ComputeExp;
                         column.ComputeExp = null;
+                        column.IsGeneratedAlways = false;
                     }
                 }
             }

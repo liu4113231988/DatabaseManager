@@ -770,7 +770,8 @@ namespace DatabaseInterpreter.Core
             string sql,
             CancellationToken cancellationToken,
             bool ignoreSchema = false,
-            int? commandTimeoutSeconds = null)
+            int? commandTimeoutSeconds = null,
+            bool preserveIdentifierCase = false)
         {
             if (this.DatabaseType == DatabaseType.Oracle)
             {
@@ -800,7 +801,7 @@ namespace DatabaseInterpreter.Core
 
             // Explicit reader mapping avoids DataTable.Load's reflection-based expression columns under Native AOT.
             // The table has no constraints, so the ignoreSchema merge behavior is preserved.
-            DataTableHelper.LoadFromReader(table, reader);
+            DataTableHelper.LoadFromReader(table, reader, preserveIdentifierCase);
 
             return table;
         }
@@ -955,11 +956,12 @@ namespace DatabaseInterpreter.Core
 
             string pagedSql = this.GetSqlForPagination(quotedTableName, strColumnNames, orderColumns, whereClause, pageNumber, pageSize);
 
-            DataTable dt = await this.GetDataTableAsync(connection, pagedSql, cancellationToken);
+            DataTable dt = await this.GetDataTableAsync(connection, pagedSql, cancellationToken, preserveIdentifierCase: true);
 
             var dtColumns = dt.Columns.OfType<DataColumn>();
 
-            if (dtColumns.Any(item => item.ColumnName == RowNumberColumnName))
+            if (dtColumns.Any(item => item.ColumnName == RowNumberColumnName)
+                && !columns.Any(item => item.Name == RowNumberColumnName))
             {
                 dt.Columns.Remove(RowNumberColumnName);
             }
@@ -1057,7 +1059,7 @@ namespace DatabaseInterpreter.Core
                     DataColumn column = dataTable.Columns[i];
                     string columnName = column.ColumnName;
 
-                    if (columnName == DbInterpreter.RowNumberColumnName)
+                    if (columnName == DbInterpreter.RowNumberColumnName && !columns.Any(item => item.Name == columnName))
                     {
                         continue;
                     }
@@ -1083,7 +1085,7 @@ namespace DatabaseInterpreter.Core
                             }
                         }
                     }
-                    else if (value is PgGeom.Geometry pg && tableColumn.DataType == "geography")
+                    else if (value is PgGeom.Geometry pg && tableColumn?.DataType == "geography")
                     {
                         pg.UserData = new PostgresGeometryCustomInfo() { IsGeography = true };
                     }
@@ -1111,7 +1113,8 @@ namespace DatabaseInterpreter.Core
         protected virtual void SubscribeInfoMessage(DbCommand dbCommand) { }
         public string GetQuotedDbObjectNameWithSchema(DatabaseObject obj)
         {
-            if (this.DatabaseType is DatabaseType.SqlServer or DatabaseType.Postgres or DatabaseType.KingbaseES)
+            if (this.DatabaseType is DatabaseType.SqlServer or DatabaseType.Postgres or DatabaseType.KingbaseES
+                || (obj is Table && this.DatabaseType is (DatabaseType.MySql or DatabaseType.Oracle)))
             {
                 if (!string.IsNullOrEmpty(obj.Schema))
                 {
@@ -1119,7 +1122,7 @@ namespace DatabaseInterpreter.Core
                 }
                 else
                 {
-                    return obj.Name;
+                    return this.GetString(obj.Name, true);
                 }
             }
 

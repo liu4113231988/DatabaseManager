@@ -414,6 +414,8 @@ namespace DatabaseInterpreter.Core
 
             string userGeneratedCondition = isLowDbVersion ? "" : " AND C.USER_GENERATED='YES'";
             string identityColumn = isLowDbVersion ? "0" : "CASE C.IDENTITY_COLUMN  WHEN 'YES' THEN 1 ELSE 0 END";
+            string identityJoin = isLowDbVersion ? "" : "LEFT JOIN ALL_TAB_IDENTITY_COLS IC ON IC.OWNER=C.OWNER AND IC.TABLE_NAME=C.TABLE_NAME AND IC.COLUMN_NAME=C.COLUMN_NAME";
+            string generatedAlways = isLowDbVersion ? "0" : "CASE WHEN IC.GENERATION_TYPE='ALWAYS' THEN 1 ELSE 0 END";
 
             string commentColumn = isSimpleMode ? "" : @", CC.COMMENTS AS ""Comment""";
             string commentClause = isSimpleMode ? "" : "LEFT JOIN USER_COL_COMMENTS CC ON C.TABLE_NAME=CC.TABLE_NAME AND C.COLUMN_NAME=CC.COLUMN_NAME";
@@ -425,13 +427,14 @@ namespace DatabaseInterpreter.Core
             sb.Append($@"SELECT C.OWNER AS ""Schema"", C.TABLE_NAME AS ""TableName"",C.COLUMN_NAME AS ""Name"",DATA_TYPE AS ""DataType"",C.DATA_TYPE_OWNER AS ""DataTypeSchema"",
                  CASE NULLABLE WHEN 'Y' THEN 1 ELSE 0 END AS ""IsNullable"", DATA_LENGTH AS ""MaxLength"",
                  DATA_PRECISION AS ""Precision"",DATA_SCALE AS ""Scale"", COLUMN_ID AS ""Order""{commentColumn},
-                 {identityColumn} AS ""IsIdentity"",
+                 {identityColumn} AS ""IsIdentity"", {generatedAlways} AS ""IsGeneratedAlways"",
                  CASE WHEN C.VIRTUAL_COLUMN='YES' THEN NULL ELSE DATA_DEFAULT END AS ""DefaultValue"",
                  CASE WHEN C.VIRTUAL_COLUMN='YES' THEN DATA_DEFAULT ELSE NULL END AS ""ComputeExp"",
                  CASE WHEN TP.TYPE_NAME IS NULL THEN 0 ELSE 1 END AS ""IsUserDefined""
                  FROM ALL_TAB_COLS C
                  {joinTable}
-                 LEFT JOIN ALL_TYPES TP ON C.OWNER=TP.OWNER AND C.DATA_TYPE=TP.TYPE_NAME
+                 {identityJoin}
+                 LEFT JOIN ALL_TYPES TP ON C.DATA_TYPE_OWNER=TP.OWNER AND C.DATA_TYPE=TP.TYPE_NAME
                  {commentClause}
                  WHERE UPPER(C.OWNER)=UPPER('{this.GetSchemaBySchemaFilter(filter)}') AND C.HIDDEN_COLUMN='NO'{userGeneratedCondition}");
 
@@ -1047,7 +1050,7 @@ FROM USER_IND_PARTITIONS WHERE INDEX_NAME IN({indexNames})";
                 using (var bulkCopy = new OracleBulkCopy(conn))
                 {
                     bulkCopy.BatchSize = dataTable.Rows.Count;
-                    bulkCopy.DestinationTableName = this.GetQuotedString(bulkCopyInfo.DestinationTableName);
+                    bulkCopy.DestinationTableName = this.GetQuotedDbObjectNameWithSchema(bulkCopyInfo.DestinationTableSchema, bulkCopyInfo.DestinationTableName);
                     bulkCopy.BulkCopyTimeout = bulkCopyInfo.Timeout.HasValue ? bulkCopyInfo.Timeout.Value : Setting.CommandTimeout;
 
                     foreach (DataColumn column in dataTable.Columns)
@@ -1063,7 +1066,7 @@ FROM USER_IND_PARTITIONS WHERE INDEX_NAME IN({indexNames})";
                 using (var bulkCopy = new OracleBulkCopyCustom(conn, bulkCopyInfo.Transaction as OracleTransaction))
                 {
                     bulkCopy.BatchSize = dataTable.Rows.Count;
-                    bulkCopy.DestinationTableName = this.GetQuotedString(bulkCopyInfo.DestinationTableName);
+                    bulkCopy.DestinationTableName = this.GetQuotedDbObjectNameWithSchema(bulkCopyInfo.DestinationTableSchema, bulkCopyInfo.DestinationTableName);
                     bulkCopy.BulkCopyTimeout = bulkCopyInfo.Timeout.HasValue ? bulkCopyInfo.Timeout.Value : Setting.CommandTimeout; ;
                     bulkCopy.ColumnNameNeedQuoted = this.DbObjectNameMode == DbObjectNameMode.WithQuotation;
                     bulkCopy.DetectDateTimeTypeByValues = bulkCopyInfo.DetectDateTimeTypeByValues;

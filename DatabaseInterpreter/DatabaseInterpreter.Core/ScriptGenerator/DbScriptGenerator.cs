@@ -279,6 +279,9 @@ namespace DatabaseInterpreter.Core
 
         public virtual Dictionary<string, object> AppendDataScripts(StringBuilder sb, Table table, IEnumerable<TableColumn> columns, Dictionary<long, List<Dictionary<string, object>>> dictPagedData)
         {
+            // Column names are emitted in target ordinal order. Values must use the identical
+            // order, even if the source table defined the same names in a different order.
+            columns = columns.OrderBy(column => column.Order).ToList();
             Dictionary<string, object> parameters = new Dictionary<string, object>();
 
             bool appendString = this.option.ScriptOutputMode.HasFlag(GenerateScriptOutputMode.WriteToString);
@@ -333,7 +336,10 @@ namespace DatabaseInterpreter.Core
 
                 string tableName = this.GetQuotedFullTableName(table);
                 string columnNames = this.GetQuotedColumnNames(columns.Where(item => !excludeColumnNames.Contains(item.Name)));
-                string insert = !canBatchInsert ? "" : $"{this.GetBatchInsertPrefix()} {tableName}({this.GetQuotedColumnNames(columns.Where(item => !excludeColumnNames.Contains(item.Name)))})VALUES";
+                string identityClause = this.databaseType == DatabaseType.Postgres &&
+                    columns.Any(c => c.IsIdentity && c.IsGeneratedAlways && !excludeColumnNames.Contains(c.Name))
+                    ? " OVERRIDING SYSTEM VALUE" : "";
+                string insert = !canBatchInsert ? "" : $"{this.GetBatchInsertPrefix()} {tableName}({columnNames}){identityClause} VALUES";
 
                 if (appendString)
                 {
@@ -442,14 +448,10 @@ namespace DatabaseInterpreter.Core
             {
                 string columnName = column.Name;
 
-                if (!row.ContainsKey(columnName))
-                {
-                    continue;
-                }
-
                 if (!excludeColumnNames.Contains(column.Name))
                 {
-                    object value = row[columnName];
+                    if (!row.TryGetValue(columnName, out object value))
+                        throw new InvalidOperationException($"No source value was read for target column {column.Schema}.{column.TableName}.{columnName}.");
                     object parsedValue = this.ParseValue(column, value);
                     bool isBitArray = row[column.Name]?.GetType() == typeof(BitArray);
                     bool isBytes = ValueHelper.IsBytes(parsedValue) || isBitArray;

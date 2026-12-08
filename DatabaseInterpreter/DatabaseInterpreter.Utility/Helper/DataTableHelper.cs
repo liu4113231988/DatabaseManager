@@ -59,7 +59,7 @@ namespace DatabaseInterpreter.Utility
 
         [UnconditionalSuppressMessage("Trimming", "IL2072",
             Justification = "Reader field types come from statically referenced database providers and framework primitives; their public metadata is preserved in the native AOT graph.")]
-        public static void LoadFromReader(DataTable table, IDataReader reader)
+        public static void LoadFromReader(DataTable table, IDataReader reader, bool preserveIdentifierCase = false)
         {
             if (table == null || reader == null)
             {
@@ -67,7 +67,9 @@ namespace DatabaseInterpreter.Utility
             }
 
             int fieldCount = reader.FieldCount;
-            var columnNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            // Migration queries project named database columns; case-distinct identifiers
+            // such as PostgreSQL "Code" and "code" must retain their original spelling.
+            var columnNames = new HashSet<string>(preserveIdentifierCase ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase);
 
             for (int i = 0; i < fieldCount; i++)
             {
