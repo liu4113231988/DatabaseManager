@@ -2587,6 +2587,17 @@ https://github.com/liu4113231988/DatabaseManager
         if (sender is not DataGrid grid || grid.DataContext is not QueryTabViewModel tab)
             return;
 
+        // 右键不会改变 DataGrid 的选中（与对象树右键同理，见 TabHeader_ContextRequested 的注释）。
+        // 右键未选中的行时先把该行置为当前选中，否则"复制选中行"会作用于上一次的旧选择；
+        // 右键的行已在选中集合（含 Ctrl 多选）中时保留整组选择不动。
+        if (e.Source is Visual source
+            && source.GetVisualAncestors().OfType<DataGridRow>().FirstOrDefault() is { } clickedRow
+            && clickedRow.DataContext is QueryResultRow clickedItem
+            && !grid.SelectedItems.Contains(clickedItem))
+        {
+            grid.SelectedIndex = clickedRow.GetIndex();
+        }
+
         // 显式打开菜单（与对象树/标签头一致）：ContextMenu 在事件处理期间才构建，
         // 若仅赋值 grid.ContextMenu 依赖框架自动打开，首次右键可能不弹出。
         var menu = new ContextMenu();

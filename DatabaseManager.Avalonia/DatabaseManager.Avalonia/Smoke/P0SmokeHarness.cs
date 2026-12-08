@@ -367,14 +367,14 @@ public static class P0SmokeHarness
             await query.CloseConnectionAsync(item.Name);
             Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
         }
-        async Task Capture(Window window, string name, Action? arrange = null, Func<Task>? verify = null)
+        async Task Capture(Window window, string name, Action? arrange = null, Func<Task>? verify = null, bool keepOpen = false)
         {
             window.Show(); await Task.Delay(200); arrange?.Invoke(); await Task.Delay(200);
             if (verify is not null) await verify();
             using var bitmap = new RenderTargetBitmap(new global::Avalonia.PixelSize((int)window.Bounds.Width, (int)window.Bounds.Height), new global::Avalonia.Vector(96,96));
             bitmap.Render(window);
             bitmap.Save(Path.Combine(output, name + ".png"), new PngBitmapEncoderOptions());
-            window.Close();
+            if (!keepOpen) window.Close();
         }
 
         // 结果区回归：多个结果集时标签条必须排成一行，单元格文字必须垂直居中（两者都曾是实际缺陷）。
@@ -388,19 +388,27 @@ public static class P0SmokeHarness
             var shell = new MainWindow { DataContext = resultVm };
             var content = shell.Content;
             shell.Content = null;
-            var window = new Window { DataContext = resultVm, Content = content, Width = 1200, Height = 900 };
+            var window = new Window { DataContext = resultVm, Content = content, Width = 1200, Height = 900,
+                Title = "结果区点击验证" };
+            var queryTab = resultVm.OpenSqlInNewTab(item.Name, "SELECT * FROM sample; SELECT * FROM sample; SELECT * FROM sample;", item.Database)
+                ?? throw new InvalidOperationException("The result area fixture could not open a query tab for the test connection.");
+            await queryTab.ExecuteAsync();
+            await Task.Delay(300);
+            if (queryTab.ResultSnapshots.Count != 3)
+                throw new InvalidOperationException($"The result area fixture must produce three result sets, got {queryTab.ResultSnapshots.Count}: {queryTab.StatusMessage}");
+
+            // 网格引用在 verify 内赋值（需等窗口 Show 后 DataTemplate 物化），pause 分支随后使用。
+            DataGrid? grid = null;
             await Capture(window, "result-tabs", null, async () =>
             {
-                var queryTab = resultVm.OpenSqlInNewTab(item.Name, "SELECT * FROM sample; SELECT * FROM sample; SELECT * FROM sample;", item.Database)
-                    ?? throw new InvalidOperationException("The result area fixture could not open a query tab for the test connection.");
-                await queryTab.ExecuteAsync();
-                await Task.Delay(300);
-                if (queryTab.ResultSnapshots.Count != 3)
-                    throw new InvalidOperationException($"The result area fixture must produce three result sets, got {queryTab.ResultSnapshots.Count}: {queryTab.StatusMessage}");
-
-                // 窗口内容已从 shell 剥离，MainWindow 的列监听找不到网格；这里直接按共享助手重建列。
-                var grid = window.GetVisualDescendants().OfType<DataGrid>().FirstOrDefault(g => g.Name == "QueryResultGrid")
-                    ?? throw new InvalidOperationException($"Result grid not found ({window.GetVisualDescendants().OfType<DataGrid>().Count()} grids rendered).");
+                // 查询标签的 DataTemplate 物化是异步的，轮询等待网格出现。
+                for (int attempt = 0; attempt < 30 && grid is null; attempt++)
+                {
+                    await Task.Delay(100);
+                    grid = window.GetVisualDescendants().OfType<DataGrid>().FirstOrDefault(g => g.Name == "QueryResultGrid");
+                }
+                if (grid is null)
+                    throw new InvalidOperationException($"Result grid not found ({window.GetVisualDescendants().OfType<DataGrid>().Count()} grids rendered).");
                 Controls.ResultGridHelper.RebuildColumns(grid, queryTab);
                 await Task.Delay(300);
 
@@ -421,7 +429,75 @@ public static class P0SmokeHarness
                 var center = body.TranslatePoint(new Point(0, body.Bounds.Height / 2), cell)?.Y;
                 if (center is null || Math.Abs(center.Value - cell.Bounds.Height / 2) > 2)
                     throw new InvalidOperationException("Result cell text must be vertically centered inside its row.");
-            });
+
+                // 模拟真实点击（可编辑单元格内容是 TextBox）：按下事件必须仍能选中所在行。
+                Click(body);
+                if (grid.SelectedItem is not QueryResultRow)
+                    throw new InvalidOperationException("Clicking an editable result cell must select its row.");
+
+                // 只读结果（无主键列）：点击 TextBlock 单元格也必须选中所在行，Ctrl+点击第二行必须保留两行选中（多选）。
+                grid.SelectedItem = null;
+                await query.ExecuteAsync(item.Name, "CREATE TABLE rows2(name TEXT); INSERT INTO rows2 VALUES('行一'),('行二'),('行三');");
+                queryTab.SqlText = "SELECT * FROM rows2; SELECT * FROM rows2; SELECT * FROM rows2;";
+                await queryTab.ExecuteAsync();
+                Controls.ResultGridHelper.RebuildColumns(grid, queryTab);
+                await Task.Delay(300);
+                var readOnlyCells = grid.GetVisualDescendants().OfType<DataGridCell>().Where(c => c.IsEffectivelyVisible).ToArray();
+                var readOnlyCell = readOnlyCells.FirstOrDefault(c => c.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text?.Length > 0))
+                    ?? throw new InvalidOperationException($"No realized read-only result cell (cells={readOnlyCells.Length}).");
+                Click(readOnlyCell.GetVisualDescendants().OfType<TextBlock>().First(t => t.Text?.Length > 0));
+                if (grid.SelectedItem is not QueryResultRow)
+                    throw new InvalidOperationException("Clicking a read-only result cell must select its row.");
+
+                var dataRows = grid.GetVisualDescendants().OfType<DataGridRow>()
+                    .Where(r => r.IsEffectivelyVisible).OrderBy(r => r.Bounds.Y).ToList();
+                if (dataRows.Count < 2)
+                    throw new InvalidOperationException($"Multi-select probe needs two realized rows (got {dataRows.Count}).");
+                var secondRowCell = dataRows[1].GetVisualDescendants().OfType<TextBlock>().FirstOrDefault(t => t.Text?.Length > 0)
+                    ?? (Control)dataRows[1];
+                Click(secondRowCell, ctrl: true);
+                if (grid.SelectedItems.Count != 2)
+                    throw new InvalidOperationException($"Ctrl+click must keep both rows selected, got {grid.SelectedItems.Count} (multi-select).");
+                // 右键选中的行为由真实点击验证（--pause 模式），事件模拟无法触发框架的 ContextRequested 管线。
+
+                // 选中行必须可见：选中背景不能被行状态背景覆盖（依赖主题 :selected 触发器生效）。
+                var selectedCell = grid.GetVisualDescendants().OfType<DataGridCell>()
+                    .FirstOrDefault(c => c.IsEffectivelyVisible && c.Classes.Contains(":selected"));
+                if (selectedCell is null)
+                    throw new InvalidOperationException("The clicked cell must be in the selected visual state.");
+            }, keepOpen: Program.SmokeArgs.Contains("--pause"));
+
+            if (Program.SmokeArgs.Contains("--pause"))
+            {
+                // 真实鼠标点击验证：准备多行只读结果供外部脚本点击（多行才能验证 Ctrl 多选）。
+                File.WriteAllText(Path.Combine(output, "pause-started.txt"), $"started {DateTime.Now:HH:mm:ss}");
+                if (grid is null)
+                    throw new InvalidOperationException("Result grid was not realized; cannot prepare click fixture.");
+                await query.ExecuteAsync(item.Name, "CREATE TABLE rows3(id INTEGER PRIMARY KEY, name TEXT); INSERT INTO rows3 VALUES(1,'行一'),(2,'行二'),(3,'行三');");
+                queryTab.SqlText = "SELECT * FROM rows3; SELECT * FROM rows3; SELECT * FROM rows3;";
+                await queryTab.ExecuteAsync();
+                Controls.ResultGridHelper.RebuildColumns(grid, queryTab);
+                grid.SelectedItem = null;
+                await Task.Delay(500);
+                File.WriteAllText(Path.Combine(output, "pause-done.txt"), $"done {DateTime.Now:HH:mm:ss} status={queryTab.StatusMessage}");
+            }
+
+            void Click(Control target, bool ctrl = false)
+            {
+                var modifiers = ctrl
+                    ? global::Avalonia.Input.RawInputModifiers.LeftMouseButton | global::Avalonia.Input.RawInputModifiers.Control
+                    : global::Avalonia.Input.RawInputModifiers.LeftMouseButton;
+                var pointer = new global::Avalonia.Input.Pointer(global::Avalonia.Input.Pointer.GetNextFreeId(), global::Avalonia.Input.PointerType.Mouse, true);
+                var position = target.TranslatePoint(new Point(4, 4), window) ?? new Point(4, 4);
+                target.RaiseEvent(new global::Avalonia.Input.PointerPressedEventArgs(
+                    target, pointer, window, position, 0,
+                    new global::Avalonia.Input.PointerPointProperties(modifiers, global::Avalonia.Input.PointerUpdateKind.LeftButtonPressed),
+                    ctrl ? global::Avalonia.Input.KeyModifiers.Control : global::Avalonia.Input.KeyModifiers.None, 1));
+                target.RaiseEvent(new global::Avalonia.Input.PointerReleasedEventArgs(
+                    target, pointer, window, position, 0,
+                    new global::Avalonia.Input.PointerPointProperties(modifiers, global::Avalonia.Input.PointerUpdateKind.LeftButtonReleased),
+                    ctrl ? global::Avalonia.Input.KeyModifiers.Control : global::Avalonia.Input.KeyModifiers.None, global::Avalonia.Input.MouseButton.Left));
+            }
         }
     }
     private static async Task VerifySqlServerLoginMetadataAsync()

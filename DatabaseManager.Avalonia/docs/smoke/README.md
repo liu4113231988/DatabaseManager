@@ -1,5 +1,15 @@
 # 冒烟测试截图索引
 
+## 2026-12-08 结果区行选择（单行 / Ctrl 多选 / 右键）
+
+- 结果网格此前 `SelectionMode` 为默认 Single：Ctrl / Shift 点击无法多选，`复制选中行` 也只能拿到一行。主窗口结果网格与浮动结果窗口均改为 `SelectionMode="Extended"`。
+- 右键不会改变 DataGrid 选中（与对象树右键同类问题）：`QueryResultGrid_ContextRequested` 现在先把右键命中的未选中行置为当前选中（该行已在选中集合中时保留整组多选不动），`复制选中行` 不再作用于上一次的旧选择。
+- 行状态着色样式改为 `DataGridCell:not(:selected)`，新增/修改/删除行的状态底色不再盖住选中高亮。
+- `result-tabs` 夹具扩展为选择回归：真实路径断言单击选中（可编辑 TextBox 单元格与只读 TextBlock 单元格）、Ctrl+单击保持两行选中、选中单元格带 `:selected` 视觉态；`--pause` 参数保留冒烟窗口供真实鼠标点击抽验（本次用真实输入验证了单击选中、Ctrl+click 双行选中与右键选中，均通过）。
+- 本轮 Release 解决方案构建、完整回归（`All regression checks passed.`）与 Windows `--smoke --p0` 均通过。
+
+![结果区：多行选中](result-tabs.png)
+
 ## 2026-12-08 结果区单元格垂直居中与结果标签单行排布
 
 - 查询结果网格的文字此前贴着 24px 行的上沿（Semi 主题默认顶对齐 + 模板列 TextBlock 拉伸）。全局 `DataGridCell` 样式改为 `VerticalContentAlignment=Center`，共享列助手 `ResultGridHelper` 的 TextBlock 与行内编辑 TextBox 一并垂直居中（TextBox 收回 MinHeight/Padding，避免在 24px 行内被裁切）。

@@ -26,7 +26,7 @@
                 <!-- 结果网格（与主窗口共享同一查询标签的行/列，实时同步） -->
                 <DataGrid Grid.Row="1" x:Name="FloatingGrid" ItemsSource="{Binding Rows}"
                           AutoGenerateColumns="False" GridLinesVisibility="All" CanUserResizeColumns="True"
-                          CanUserSortColumns="False" FontSize="11"
+                          CanUserSortColumns="False" SelectionMode="Extended" FontSize="11"
                           AttachedToVisualTree="FloatingGrid_AttachedToVisualTree" />
 
                 <!-- 分页 -->

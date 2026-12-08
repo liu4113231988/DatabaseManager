@@ -670,6 +670,7 @@
                                     <DataGrid Grid.Row="2" ItemsSource="{Binding Rows}"
                                               IsVisible="{Binding HasResult}"
                                               AutoGenerateColumns="False"
+                                              SelectionMode="Extended"
                                               GridLinesVisibility="All"
                                               CanUserResizeColumns="True"
                                               CanUserSortColumns="True"
@@ -678,9 +679,10 @@
                                               FontSize="11"
                                               AttachedToVisualTree="QueryResultGrid_AttachedToVisualTree"
                                               Margin="2" x:Name="QueryResultGrid">
-                                        <!-- 行状态着色：新增=浅绿、修改=浅黄、删除=浅红（单元格背景随行状态实时更新） -->
+                                        <!-- 行状态着色：新增=浅绿、修改=浅黄、删除=浅红（单元格背景随行状态实时更新）；
+                                             非选中态才应用状态色，否则选中行的蓝色高亮会被状态色盖住。 -->
                                         <DataGrid.Styles>
-                                            <Style Selector="DataGridCell" x:DataType="models:QueryResultRow">
+                                            <Style Selector="DataGridCell:not(:selected)" x:DataType="models:QueryResultRow">
                                                 <Setter Property="Background"
                                                         Value="{CompiledBinding State, Converter={StaticResource RowStateToBrushConverter}}" />
                                             </Style>

@@ -91,7 +91,9 @@ public partial class App : Application
             }
             finally
             {
-                try { desktop.Shutdown(Environment.ExitCode); } catch { /* ignore */ }
+                // --pause：保留窗口供真实鼠标点击验证（配合 --smoke --p0），窗口关闭后应用自然退出。
+                if (!Program.SmokeArgs.Contains("--pause"))
+                    try { desktop.Shutdown(Environment.ExitCode); } catch { /* ignore */ }
             }
         }
     }
