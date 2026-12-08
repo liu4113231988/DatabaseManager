@@ -89,7 +89,7 @@ namespace DatabaseInterpreter.Core
 
         private string GetSqlForTables(SchemaInfoFilter filter = null)
         {
-            return this.GetSqlForTableViews(DatabaseObjectType.Table, filter);
+            return this.GetSqlForTableViews(DatabaseObjectType.Table, filter, includeDefinition: !this.IsObjectFectchSimpleMode());
         }
 
         private string GetSqlForTableViews(DatabaseObjectType dbObjectType, SchemaInfoFilter filter = null, bool includeDefinition = false)

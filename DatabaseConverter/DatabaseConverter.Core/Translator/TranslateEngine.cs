@@ -25,6 +25,7 @@ namespace DatabaseConverter.Core
         
         public List<TranslateResult> TranslateResults { get; private set; } = new List<TranslateResult>();
 
+        internal ConversionFailureContext FailureContext { get; set; }
         public bool ContinueWhenErrorOccurs { get; set; }
         public int ScriptFailureCount { get; private set; }
 
@@ -126,6 +127,7 @@ namespace DatabaseConverter.Core
         {
             ScriptTranslator<T> translator = new ScriptTranslator<T>(sourceInterpreter, this.targetInterpreter, dbObjects) { ContinueWhenErrorOccurs = this.ContinueWhenErrorOccurs };
             translator.Option = this.option;
+            translator.FailureContext = this.FailureContext;
             translator.UserDefinedTypes = this.UserDefinedTypes;      
             translator.Subscribe(this.observer);
 

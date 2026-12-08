@@ -763,6 +763,15 @@ namespace DatabaseConverter.Core
             }
         }
 
+        protected void FeedbackSourceDiagnostic(string diagnostic)
+        {
+            // Keep source DDL verbatim and only in the specific conversion's output.
+            this.observer?.OnNext(new FeedbackInfo
+            {
+                Owner = this, InfoType = FeedbackInfoType.Error, IgnoreError = true, Message = diagnostic,
+            });
+        }
+
         public void FeedbackInfo(string message)
         {
             this.Feedback(FeedbackInfoType.Info, message);

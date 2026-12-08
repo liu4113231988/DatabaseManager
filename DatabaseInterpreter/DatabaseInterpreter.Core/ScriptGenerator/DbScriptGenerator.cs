@@ -27,6 +27,9 @@ namespace DatabaseInterpreter.Core
         protected DatabaseType databaseType;
         protected string scriptsDelimiter;
 
+        // Set while generating table DDL or reading table data, retained on failure.
+        public Table CurrentTable { get; private set; }
+
         public DbScriptGenerator(DbInterpreter dbInterpreter)
         {
             this.dbInterpreter = dbInterpreter;
@@ -37,6 +40,18 @@ namespace DatabaseInterpreter.Core
 
         #region Schema Scripts
         public abstract ScriptBuilder GenerateSchemaScripts(SchemaInfo schemaInfo, bool overwrite = true);
+
+        protected void AppendTableScripts(ScriptBuilder builder, Table table, IEnumerable<TableColumn> columns,
+            TablePrimaryKey primaryKey, IEnumerable<TableForeignKey> foreignKeys, IEnumerable<TableIndex> indexes,
+            IEnumerable<TableConstraint> constraints)
+        {
+            this.CurrentTable = table;
+            var generated = this.CreateTable(table, columns, primaryKey, foreignKeys, indexes, constraints);
+            foreach (var statement in generated.Scripts)
+                statement.DbObject = table;
+            builder.AppendRange(generated.Scripts);
+            this.CurrentTable = null;
+        }
 
         protected virtual List<Script> GenerateScriptDbObjectScripts<T>(List<T> dbObjects)
             where T : ScriptDbObject
@@ -53,7 +68,7 @@ namespace DatabaseInterpreter.Core
 
                 string definition = dbObject.Definition.Trim();
 
-                scripts.Add(new CreateDbObjectScript<T>(definition));
+                scripts.Add(new CreateDbObjectScript<T>(definition) { DbObject = dbObject });
 
                 bool hasAppendNewLine = false;
 
@@ -90,6 +105,7 @@ namespace DatabaseInterpreter.Core
         #region Data Scripts
         public virtual async Task<string> GenerateDataScriptsAsync(SchemaInfo schemaInfo)
         {
+            this.CurrentTable = null;
             StringBuilder sb = new StringBuilder();
 
             if (this.option.ScriptOutputMode.HasFlag(GenerateScriptOutputMode.WriteToFile))
@@ -104,6 +120,7 @@ namespace DatabaseInterpreter.Core
 
                 foreach (Table table in schemaInfo.Tables)
                 {
+                    this.CurrentTable = table;
                     count++;
 
                     string strTableCount = $"({count}/{tableCount})";
@@ -274,6 +291,7 @@ namespace DatabaseInterpreter.Core
                 sb.Append($"{this.GetQuotedString(columnName)} IN ({string.Join(",", values)})");
             }
 
+            this.CurrentTable = null;
             return sb.ToString();
         }
 

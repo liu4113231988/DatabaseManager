@@ -20,6 +20,7 @@ namespace DatabaseConverter.Core
         private ScriptBuildFactory scriptBuildFactory;
         public bool AutoMakeupSchemaName { get; set; } = true;
         public bool IsCommonScript { get; set; }
+        internal ConversionFailureContext FailureContext { get; set; }
         public int FailureCount { get; private set; }
 
 
@@ -170,11 +171,15 @@ namespace DatabaseConverter.Core
             {
                 dbObj.Definition = original; // Diagnostic only. Failed definitions never reach execution.
                 result.Error = ex;
+                var context = this.FailureContext ?? new ConversionFailureContext(this.sourceDbInterpreter, null);
+                var sourceObject = this.FailureContext == null ? dbObj : context.FindSource(dbObj);
+                if (sourceObject != null)
+                    this.FeedbackSourceDiagnostic(context.Format(sourceObject, this.FailureContext == null ? original : null));
                 var error = new ScriptConvertException<T>(ex)
                 {
                     SourceServer = this.sourceDbInterpreter.ConnectionInfo.Server,
                     SourceDatabase = this.sourceDbInterpreter.ConnectionInfo.Database,
-                    SourceObject = dbObj.Name,
+                    SourceObject = string.IsNullOrEmpty(sourceObject?.Name) ? null : this.sourceDbInterpreter.GetQuotedDbObjectNameWithSchema(sourceObject.Schema, sourceObject.Name),
                     TargetServer = this.targetDbInterpreter.ConnectionInfo.Server,
                     TargetDatabase = this.targetDbInterpreter.ConnectionInfo.Database,
                     TargetObject = dbObj.Name

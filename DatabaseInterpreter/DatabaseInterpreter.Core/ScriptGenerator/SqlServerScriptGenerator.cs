@@ -56,9 +56,7 @@ namespace DatabaseInterpreter.Core
                 IEnumerable<TableIndex> indexes = schemaInfo.TableIndexes.Where(item => item.Schema == table.Schema && item.TableName == table.Name).OrderBy(item => item.Order);
                 IEnumerable<TableConstraint> constraints = schemaInfo.TableConstraints.Where(item => item.Schema == table.Schema && item.TableName == table.Name);
 
-                ScriptBuilder sbTable = this.CreateTable(table, columns, primaryKey, foreignKeys, indexes, constraints);
-
-                sb.AppendRange(sbTable.Scripts);
+                this.AppendTableScripts(sb, table, columns, primaryKey, foreignKeys, indexes, constraints);
 
                 this.FeedbackInfo(OperationState.End, table);
             }
