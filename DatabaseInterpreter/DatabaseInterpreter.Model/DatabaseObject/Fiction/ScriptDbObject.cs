@@ -3,5 +3,6 @@
     public class ScriptDbObject : DatabaseObject
     {
         public string Definition { get; set; }
+        public string IdentitySignature { get; set; }
     }
 }

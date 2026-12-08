@@ -17,7 +17,7 @@ namespace DatabaseInterpreter.Core
                 {
                     if (!string.IsNullOrEmpty(dbObjects[i].Definition))
                     {
-                        Regex nameRegex = new Regex($"\\b({dbObjects[j].Name})\\b", RegexOptions.IgnoreCase);
+                        Regex nameRegex = new Regex($"\\b({Regex.Escape(dbObjects[j].Name)})\\b", RegexOptions.IgnoreCase);
 
                         if (nameRegex.IsMatch(dbObjects[i].Definition))
                         {

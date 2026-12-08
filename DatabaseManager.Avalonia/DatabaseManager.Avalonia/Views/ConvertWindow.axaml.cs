@@ -52,6 +52,7 @@ public partial class ConvertWindow : Window
     protected override void OnClosed(EventArgs e)
     {
         _vm?.CancelConnectionRefresh();
+        _vm?.LoadSourceObjectsCommand.Cancel();
         base.OnClosed(e);
 
         ComboSource.SelectionChanged -= ComboSource_SelectionChanged;
@@ -86,11 +87,11 @@ public partial class ConvertWindow : Window
     {
         if (e.PropertyName == nameof(ConvertViewModel.IsConverting) && _vm is { IsConverting: true })
         {
-            MainTabs.SelectedIndex = 1;
+            MainTabs.SelectedItem = LogTab;
         }
         else if (e.PropertyName == nameof(ConvertViewModel.HasPreview) && _vm is { HasPreview: true })
         {
-            MainTabs.SelectedIndex = 0;
+            MainTabs.SelectedItem = PreviewTab;
         }
     }
 
@@ -98,7 +99,7 @@ public partial class ConvertWindow : Window
     {
         // XAML 初始化阶段也可能触发选择变更，此时控件字段尚未赋值，不能访问 MainTabs。
         // 切换到“转换日志”页时，直接定位到最新日志。
-        if (ReferenceEquals(sender, e.Source) && sender is TabControl { SelectedIndex: 1 })
+        if (ReferenceEquals(sender, e.Source) && sender is TabControl tabs && LogTab is not null && tabs.SelectedItem == LogTab)
         {
             ScrollLogsToEnd();
         }
@@ -106,14 +107,14 @@ public partial class ConvertWindow : Window
 
     private void ScrollLogsToEnd()
     {
-        if (_logScrollPending || _vm is null || _vm.Logs.Count == 0 || MainTabs?.SelectedIndex != 1)
+        if (_logScrollPending || _vm is null || _vm.Logs.Count == 0 || MainTabs?.SelectedItem != LogTab)
             return;
 
         _logScrollPending = true;
         Dispatcher.UIThread.Post(() =>
         {
             _logScrollPending = false;
-            if (IsVisible && MainTabs.SelectedIndex == 1 &&
+            if (IsVisible && MainTabs.SelectedItem == LogTab &&
                 !LogEditor.IsKeyboardFocusWithin && LogEditor.SelectionLength == 0)
             {
                 LogEditor.ScrollToEnd();

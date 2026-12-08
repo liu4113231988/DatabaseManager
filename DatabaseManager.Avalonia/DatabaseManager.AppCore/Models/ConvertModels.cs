@@ -36,6 +36,9 @@ public class ConvertOptions
 
     /// <summary>Schema 映射（源 Schema → 目标 Schema）。</summary>
     public List<SchemaMappingInfo> SchemaMappings { get; set; } = new();
+
+    /// <summary>源对象白名单。未设置时沿用原转换范围。</summary>
+    public ConvertObjectSelection? ObjectSelection { get; set; }
 }
 
 /// <summary>转换后校验模式。</summary>

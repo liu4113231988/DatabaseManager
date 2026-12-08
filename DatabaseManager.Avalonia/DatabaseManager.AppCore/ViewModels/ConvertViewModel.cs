@@ -93,6 +93,7 @@ public partial class ConvertViewModel : ToolViewModelBase
             new ConvertModeOption(ConvertMode.SchemaAndData, "结构 + 数据"),
         };
 
+        foreach (var kind in ObjectKinds) kind.PropertyChanged += ObjectSelectionChanged;
         SelectedMode = Modes.Last();
     }
 
@@ -114,8 +115,11 @@ public partial class ConvertViewModel : ToolViewModelBase
 
     partial void OnSourceConnectionChanged(ConnectionItem? oldValue, ConnectionItem? newValue)
     {
-        if (oldValue?.Id != newValue?.Id || oldValue?.Description != newValue?.Description)
+        if (!ReferenceEquals(oldValue, newValue))
+        {
+            ResetObjectCatalog();
             ResetSchemaMappings();
+        }
     }
 
     partial void OnTargetConnectionChanged(ConnectionItem? oldValue, ConnectionItem? newValue)
@@ -233,7 +237,13 @@ public partial class ConvertViewModel : ToolViewModelBase
             return;
         }
 
-        if (!ValidateSchemaMappings())
+        if (IsBusy) return;
+        if (IsDataOnly)
+        {
+            StatusMessage = "仅数据模式不生成结构预览。";
+            return;
+        }
+        if (!ValidateSchemaMappings() || !ValidateObjectScope())
             return;
 
         IsBusy = true;
@@ -273,7 +283,7 @@ public partial class ConvertViewModel : ToolViewModelBase
             _previewCompleted = true;
             HasPreview = true;
             StatusMessage = PreviewTables.Count == 0
-                ? "预览生成完成，但源库未包含任何可转换的表/视图对象。"
+                ? "已生成所选对象的结构预览；此范围没有表列可编辑。"
                 : result.Message;
             AppendLog(StatusMessage);
         }
@@ -357,6 +367,7 @@ public partial class ConvertViewModel : ToolViewModelBase
     private void CancelExecute()
     {
         CancelConnectionRefresh();
+        LoadSourceObjectsCommand.Cancel();
         if (_currentRun is not { State: TaskRunState.Running } run)
         {
             return;
@@ -366,7 +377,11 @@ public partial class ConvertViewModel : ToolViewModelBase
         _taskCenter.Cancel(run.Id);
     }
 
-    protected override void OnBusyChanged() => CancelExecuteCommand.NotifyCanExecuteChanged();
+    protected override void OnBusyChanged()
+    {
+        CancelExecuteCommand.NotifyCanExecuteChanged();
+        OnPropertyChanged(nameof(CanPreviewSchema));
+    }
 
     /// <summary>执行转换（若勾选预览，则先执行预览 → 编辑 → 确认后再转换）。</summary>
     [RelayCommand]
@@ -384,7 +399,7 @@ public partial class ConvertViewModel : ToolViewModelBase
             return;
         }
 
-        if (!ValidateSchemaMappings())
+        if (IsBusy || !ValidateSchemaMappings() || !ValidateObjectScope())
             return;
 
         InvalidatePreviewIfMappingsChanged();
@@ -405,18 +420,16 @@ public partial class ConvertViewModel : ToolViewModelBase
         var targetDescription = TargetConnection.Description;
         var modeName = SelectedMode.DisplayName;
 
+        var options = BuildOptions();
+        options.NeedPreview = false;
+        var editedSchema = mode == ConvertMode.Data ? null : BuildEditedTargetSchema();
+
         // 经任务中心登记：窗口中途关闭后任务仍可观测/取消。
         IsConverting = true;
         _currentRun = _taskCenter.Run($"转换 {sourceDescription} → {targetDescription}（{modeName}）", "转换", async (run, ct) =>
         {
             try
             {
-                var options = BuildOptions();
-                options.NeedPreview = false;
-
-                // 若已生成预览并编辑，则基于编辑后的目标 Schema 执行转换。
-                var editedSchema = mode == ConvertMode.Data ? null : BuildEditedTargetSchema();
-
                 // 转换过程反馈在后台线程触发：Progress 封送回 UI 线程实时刷入 Logs，
                 // 同时经 run.Report 封送进任务中心的任务日志。
                 IProgress<string> logProgress = new Progress<string>(AppendLog);
@@ -486,6 +499,7 @@ public partial class ConvertViewModel : ToolViewModelBase
             CreateSchemaIfNotExists = CreateSchemaIfNotExists,
             VerifyMode = VerifyAfterConvert ? ConvertVerifyMode.Checksum : ConvertVerifyMode.None,
             NeedPreview = NeedPreview,
+            ObjectSelection = CaptureObjectSelection(),
             SchemaMappings = GetSchemaMappings(),
         };
     }
