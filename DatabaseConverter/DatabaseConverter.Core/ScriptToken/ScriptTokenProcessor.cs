@@ -23,6 +23,7 @@ namespace DatabaseConverter.Core
         private List<string> charTokenSymbols = new List<string>();
         private List<TokenInfo> tokensWithConcatChars = new List<TokenInfo>();
         private readonly HashSet<TokenInfo> loopIteratorTokens = new HashSet<TokenInfo>(ReferenceEqualityComparer.Instance);
+        private readonly HashSet<string> cursorRecordNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         private IEnumerable<string> sourceFunctions;
         private IEnumerable<string> targetFunctions;
         public CommonScript Script { get; set; }
@@ -185,6 +186,13 @@ namespace DatabaseConverter.Core
                             this.targetDbType == DatabaseType.SqlServer ? "@" + name : name);
                     }
                 }
+
+                // FOR rec IN SELECT ... 的记录变量是隐式声明的：正文里的 rec.col 只能改字段，
+                // 记录名本身要保持裸名字。
+                foreach (string recordName in GetCursorRecordNames(routineScript.Statements))
+                {
+                    this.cursorRecordNames.Add(recordName);
+                }
             }
 
             this.ProcessFunctions();
@@ -207,6 +215,22 @@ namespace DatabaseConverter.Core
                     if (this.loopIteratorTokens.Contains(token))
                     {
                         // 迭代变量的裸名字由生成器补齐目标写法（T-SQL 的 @），这里既不改名也不加引用符。
+                        continue;
+                    }
+
+                    if ((token.Type == TokenType.TableName || token.Type == TokenType.TableAlias)
+                        && this.cursorRecordNames.Contains(token.Symbol))
+                    {
+                        // 游标 FOR 的记录变量：rec.col 里的 rec 不是表也不是别名，加引用符会找不到对象。
+                        continue;
+                    }
+
+                    if (token.Type == TokenType.OrderBy)
+                    {
+                        // 排序键带着 ASC/DESC（甚至 NULLS FIRST）后缀，整体加引用符会变成
+                        // ORDER BY "id DESC"。这里只给排序键里的标识符加引用符，方向关键字原样保留。
+                        token.Symbol = this.QuoteOrderByKey(token.Symbol);
+
                         continue;
                     }
 
@@ -299,6 +323,7 @@ namespace DatabaseConverter.Core
                     // 其内部仍带着源方言引用符（例如 MySQL 的反引号），必须在输出前统一替换。
                     token.Symbol = this.ReplaceEmbeddedQuotationChars(token.Symbol);
                     token.Symbol = this.ReplaceBareFunction(token.Symbol);
+                    token.Symbol = this.UnquoteCursorRecordQualifier(token.Symbol);
                 }
             }
 
@@ -378,6 +403,146 @@ namespace DatabaseConverter.Core
                         }
 
                         foreach (TokenInfo nested in GetLoopIteratorTokens(handler.CatchStatements))
+                        {
+                            yield return nested;
+                        }
+
+                        break;
+                }
+            }
+        }
+
+        /// <summary>
+        /// 排序键（可选方向的）标识符加引用符：<c>a.id DESC</c> → <c>"a"."id" DESC</c>。
+        /// 表达式型的排序键（函数调用、算术）保持原样，只有直接标识符才能安全地逐段加引用符。
+        /// </summary>
+        private string QuoteOrderByKey(string symbol)
+        {
+            if (string.IsNullOrEmpty(symbol))
+                return symbol;
+
+            string text = this.ReplaceEmbeddedQuotationChars(symbol);
+
+            var tails = new List<string>();
+
+            while (true)
+            {
+                Match suffix = OrderByDirectionSuffix.Match(text);
+
+                if (!suffix.Success)
+                    break;
+
+                tails.Insert(0, suffix.Value.Trim());
+                text = text.Substring(0, suffix.Index).TrimEnd();
+            }
+
+            var quoted = new List<string>();
+            string[] parts = text.Split('.');
+
+            for (int i = 0; i < parts.Length; i++)
+            {
+                string name = parts[i].Trim().Trim('"', '`', '[', ']');
+
+                if (name.Length == 0 || !Regex.IsMatch(name, @"\A[A-Za-z_][A-Za-z0-9_$]*\z"))
+                {
+                    return this.ReplaceEmbeddedQuotationChars(symbol);
+                }
+
+                // 限定符（表名 / 别名）在 FROM 里是不带引用符的，这里也必须保持一致，
+                // 否则 Oracle 的 "a" 与别名 a（折叠成 A）对不上。只有列名加引用符。
+                quoted.Add(i == parts.Length - 1 ? this.GetNewQuotedString(name) : name);
+            }
+
+            string result = string.Join(".", quoted);
+
+            return tails.Count == 0 ? result : result + " " + string.Join(" ", tails);
+        }
+
+        private static readonly Regex OrderByDirectionSuffix = new Regex(
+            @"\s+(?:ASC|DESC|USING\s+\S+|NULLS\s+(?:FIRST|LAST))\s*\z",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+        /// <summary>
+        /// 游标 FOR 的记录变量是隐式声明的，不在目标库的对象命名空间里：
+        /// 引用符会把它变成另一个标识符（Oracle 的 "r" 找不到记录），
+        /// 因此 <c>"r".amount</c> 必须还原成 <c>r.amount</c>。字段部分保留引用符。
+        /// </summary>
+        private string UnquoteCursorRecordQualifier(string symbol)
+        {
+            if (string.IsNullOrEmpty(symbol) || this.cursorRecordNames.Count == 0)
+            {
+                return symbol;
+            }
+
+            char? left = this.TargetDbInterpreter.QuotationLeftChar;
+
+            foreach (string recordName in this.cursorRecordNames)
+            {
+                if (left.HasValue)
+                {
+                    char right = this.TargetDbInterpreter.QuotationRightChar ?? left.Value;
+
+                    symbol = symbol.Replace($"{left}{recordName}{right}.", recordName + ".",
+                        StringComparison.OrdinalIgnoreCase);
+                }
+
+                symbol = symbol.Replace($"[{recordName}].", recordName + ".", StringComparison.OrdinalIgnoreCase);
+                symbol = symbol.Replace($"`{recordName}`.", recordName + ".", StringComparison.OrdinalIgnoreCase);
+            }
+
+            return symbol;
+        }
+
+        /// <summary>
+        /// 递归收集隐式游标循环（FOR rec IN SELECT ...）的记录变量名。这些名字在目标库里是
+        /// 隐式声明的记录，不是表或别名，加引用符会变成另一个标识符（Oracle 的 "r" 找不到记录）。
+        /// </summary>
+        private static IEnumerable<string> GetCursorRecordNames(IEnumerable<Statement> statements)
+        {
+            foreach (Statement statement in statements)
+            {
+                switch (statement)
+                {
+                    case LoopStatement loop:
+                        if (loop.LoopCursorInfo?.SelectStatement != null
+                            && !string.IsNullOrEmpty(loop.LoopCursorInfo.IteratorName?.Symbol))
+                        {
+                            yield return loop.LoopCursorInfo.IteratorName.Symbol;
+                        }
+
+                        foreach (string nested in GetCursorRecordNames(loop.Statements))
+                        {
+                            yield return nested;
+                        }
+
+                        break;
+
+                    case WhileStatement @while:
+                        foreach (string nested in GetCursorRecordNames(@while.Statements))
+                        {
+                            yield return nested;
+                        }
+
+                        break;
+
+                    case IfStatement @if:
+                        foreach (IfStatementItem item in @if.Items)
+                        {
+                            foreach (string nested in GetCursorRecordNames(item.Statements))
+                            {
+                                yield return nested;
+                            }
+                        }
+
+                        break;
+
+                    case TryCatchStatement handler:
+                        foreach (string nested in GetCursorRecordNames(handler.TryStatements))
+                        {
+                            yield return nested;
+                        }
+
+                        foreach (string nested in GetCursorRecordNames(handler.CatchStatements))
                         {
                             yield return nested;
                         }

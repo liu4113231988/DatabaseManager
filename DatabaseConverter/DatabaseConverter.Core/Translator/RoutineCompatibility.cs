@@ -56,6 +56,14 @@ namespace DatabaseConverter.Core
             if (target == DatabaseType.Sqlite)
                 throw new NotSupportedException("SQLite does not support SQL-defined functions or stored procedures.");
 
+            // 隐式记录循环只有 Oracle / PostgreSQL 有等价写法。PostgreSQL 源的正文要等解析完
+            // 正文才知道有没有这种循环，那条检查在 TranslatePortablePostgresRoutine 里；
+            // 其他源（Oracle / MySQL / SQL Server）在这里就能判断。
+            if (source != DatabaseType.Postgres
+                && target is not (DatabaseType.Oracle or DatabaseType.Postgres)
+                && routine.Statements.Any(HasCursorForLoop))
+                throw new NotSupportedException("A FOR <record> IN <query> loop has no equivalent in the target: it needs one variable per selected column with its declared type. Rewrite the loop as an explicit cursor with typed variables, or convert it to PostgreSQL / Oracle.");
+
             // MySQL 的例程生成器不输出参数默认值，静默丢弃会改变调用方的可选参数契约。
             if (target == DatabaseType.MySql && routine.Parameters.Any(parameter => parameter.DefaultValue != null))
                 throw new NotSupportedException("The MySQL generator cannot keep parameter default values; make the default explicit at every call site or use a target that supports it.");
@@ -157,6 +165,13 @@ namespace DatabaseConverter.Core
             if (target != DatabaseType.SqlServer && routine.Statements.Any(HasSelectInto))
                 throw Unsupported("SELECT ... INTO <variable> only converts to SQL Server; the other targets render INTO as a table name. Rewrite it as a scalar subquery assignment.");
 
+            // 隐式记录循环（FOR rec IN SELECT ...）只有 PostgreSQL / Oracle 有等价写法：
+            // T-SQL 与 MySQL 必须按结果列逐个声明带类型的变量，而列类型不在例程定义里，
+            // 得先读源库元数据 —— 没有把握就不生成。
+            if (target is DatabaseType.SqlServer or DatabaseType.MySql
+                && routine.Statements.Any(HasCursorForLoop))
+                throw new NotSupportedException("A FOR <record> IN <query> loop has no equivalent in the target: it needs one variable per selected column with its declared type, and that type is not in the routine definition. Rewrite the loop as an explicit cursor with typed variables, or convert it to PostgreSQL / Oracle.");
+
             if (routine.Type == RoutineType.FUNCTION)
             {
                 if (!EndsWithReturn(routine.Statements))
@@ -234,6 +249,24 @@ namespace DatabaseConverter.Core
             TryCatchStatement handler => handler.TryStatements.Any(RaisesError) || handler.CatchStatements.Any(RaisesError),
             _ => false
         };
+
+        /// <summary>嵌套在任意分支里的隐式记录循环（FOR rec IN SELECT ...）。</summary>
+        private static bool HasCursorForLoop(Statement statement)
+        {
+            // LoopStatement 是 WhileStatement 的子类，整数区间 FOR 与 WHILE 在这里都不能命中。
+            if (statement is LoopStatement { LoopCursorInfo.IsIntegerIterate: false })
+                return true;
+
+            return statement switch
+            {
+                IfStatement @if => @if.Items.Any(item => item.Statements.Any(HasCursorForLoop)),
+                CaseStatement @case => @case.Items.Any(item => item.Statements.Any(HasCursorForLoop)),
+                WhileStatement @while => @while.Statements.Any(HasCursorForLoop),
+                TryCatchStatement handler => handler.TryStatements.Any(HasCursorForLoop)
+                                              || handler.CatchStatements.Any(HasCursorForLoop),
+                _ => false
+            };
+        }
 
         #region definition text
 
@@ -616,8 +649,9 @@ namespace DatabaseConverter.Core
         }
 
         /// <summary>
-        /// 只转换 `FOR i IN [REVERSE] a..b LOOP`：整数区间在四个目标里都有等价写法（展开成 WHILE）。
-        /// `FOR rec IN SELECT ...` 需要游标与结果行类型，仍然拒绝。
+        /// 支持 `FOR i IN [REVERSE] a..b LOOP`（整数区间）与 `FOR rec IN SELECT ... LOOP`
+        /// （隐式游标）。前者在四个目标里都能展开成 WHILE；后者只有 PostgreSQL / Oracle
+        /// 有等价的隐式记录循环，其余目标需要按列声明带类型的变量，见 Prepare 的拒绝分支。
         /// </summary>
         private static LoopStatement ParsePlPgSqlFor(RoutineScript routine, string body, int bodyStart,
             ref int index, int end)
@@ -634,7 +668,7 @@ namespace DatabaseConverter.Core
             index = SkipTrivia(body, index + iterator.Length);
 
             if (!IsKeywordAt(body, index, "IN"))
-                throw Unsupported("The FOR statement must use the FOR <variable> IN <range> LOOP form.");
+                throw Unsupported("The FOR statement must use the FOR <variable> IN <range or query> LOOP form.");
 
             // 迭代变量在目标库会被展开成显式声明（T-SQL / MySQL），与已有变量同名会重复声明。
             if (routine.Parameters.Any(parameter =>
@@ -647,25 +681,35 @@ namespace DatabaseConverter.Core
 
             index = SkipTrivia(body, index + "IN".Length);
 
+            if (IsKeywordAt(body, index, "EXECUTE"))
+                throw Unsupported("FOR ... IN EXECUTE <dynamic SQL> is outside the converted subset: the query text is built at run time and cannot be translated.");
+
             bool isReverse = IsKeywordAt(body, index, "REVERSE");
 
             if (isReverse)
                 index = SkipTrivia(body, index + "REVERSE".Length);
 
             int rangeIndex = FindRangeOperator(body, index, end);
-
-            if (rangeIndex < 0)
-                throw Unsupported("A FOR ... IN <query> LOOP needs a cursor and a result row type; only integer ranges are converted.");
-
-            int loopIndex = FindKeyword(body, rangeIndex + 2, "LOOP");
+            int loopIndex = FindKeyword(body, rangeIndex < 0 ? index : rangeIndex + 2, "LOOP");
 
             if (loopIndex < 0 || loopIndex >= end)
                 throw Unsupported("The FOR statement has no LOOP clause.");
 
-            var statement = new LoopStatement
+            var statement = new LoopStatement { Type = LoopType.FOR };
+
+            if (rangeIndex < 0)
             {
-                Type = LoopType.FOR,
-                LoopCursorInfo = new LoopCursorInfo
+                statement.LoopCursorInfo = new LoopCursorInfo
+                {
+                    // 隐式游标：记录变量名保持裸名字，Oracle / PostgreSQL 的 FOR 会隐式声明它。
+                    IteratorName = new TokenInfo(iterator) { Type = TokenType.VariableName },
+                    IsIntegerIterate = false,
+                    SelectStatement = ReadCursorForQuery(routine, body, index, loopIndex, bodyStart, iterator)
+                };
+            }
+            else
+            {
+                statement.LoopCursorInfo = new LoopCursorInfo
                 {
                     // 迭代变量保持不带目标前缀的裸名字：T-SQL 生成器会自己加 @，
                     // 这里若先改成 @i 就会生成 @@i。
@@ -675,8 +719,8 @@ namespace DatabaseConverter.Core
                     StartValue = TranslateExpression(routine, body.Substring(index, rangeIndex - index), bodyStart + index),
                     StopValue = TranslateExpression(routine, body.Substring(rangeIndex + 2, loopIndex - rangeIndex - 2),
                         bodyStart + rangeIndex + 2)
-                }
-            };
+                };
+            }
 
             index = loopIndex + "LOOP".Length;
 
@@ -693,6 +737,44 @@ namespace DatabaseConverter.Core
             index = SkipOptionalSemicolon(body, index + "LOOP".Length, end);
 
             return statement;
+        }
+
+        /// <summary>
+        /// `FOR rec IN SELECT ... LOOP` 的查询部分：必须是单条 SELECT，
+        /// 且每一列都能在隐式记录里有确定的名字（裸列或显式别名），
+        /// 否则正文里的 `rec.字段` 在目标库没法对应。
+        /// </summary>
+        private static SelectStatement ReadCursorForQuery(RoutineScript routine, string body, int start, int loopIndex,
+            int bodyStart, string iterator)
+        {
+            string query = body.Substring(start, loopIndex - start);
+            string leading = LeadingWordAt(body, start);
+
+            if (!leading.Equals("SELECT", StringComparison.OrdinalIgnoreCase)
+                && !leading.Equals("WITH", StringComparison.OrdinalIgnoreCase))
+                throw Unsupported("Only FOR ... IN SELECT ... LOOP is converted; a FOR over a cursor variable needs the cursor's declared result type.");
+
+            List<Statement> statements = ParseSqlStatements(routine, query, bodyStart + start);
+            SelectStatement select = statements.Count == 1 ? statements[0] as SelectStatement : null;
+
+            if (select == null || select.Columns.Count == 0)
+                throw Unsupported("The FOR query must be a single SELECT statement with an explicit column list.");
+
+
+            foreach (ColumnName column in select.Columns)
+            {
+                if (column.Symbol == "*")
+                    throw Unsupported("FOR rec IN SELECT * FROM ... cannot be converted: the record fields depend on the table's column names and order. List the columns explicitly.");
+
+                if (column.Alias != null)
+                    continue;
+
+                // 表达式列没有名字，正文里的 rec.<字段> 无从对应（Oracle 会拒绝无名成员）。
+                if (!Regex.IsMatch(column.Symbol ?? "", @"\A[A-Za-z_][A-Za-z0-9_$]*(?:\.[A-Za-z_][A-Za-z0-9_$]*)?\z"))
+                    throw Unsupported($"The FOR query column '{Shorten(column.Symbol)}' has no name; add an explicit alias so '{iterator}.<column>' resolves in the target.");
+            }
+
+            return select;
         }
 
         private static LoopStatement ParsePlPgSqlLoop(RoutineScript routine, string body, int bodyStart,

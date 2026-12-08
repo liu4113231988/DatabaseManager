@@ -39,6 +39,8 @@
 | 函数在 `IF` 分支里 `RETURN` | 仅当 `IF` 带 `ELSE` 且每个分支都以 `RETURN` 结束时，才认为整条 `IF` 覆盖了返回路径；否则拒绝，避免生成可能没有返回值的函数。 |
 | `WHILE <条件> LOOP ... END LOOP` | 支持。条件按目标变量改写；T-SQL 输出 `WHILE ... BEGIN ... END`，MySQL 输出 `WHILE ... DO ... END WHILE`，Oracle / PostgreSQL 输出 `WHILE ... LOOP ... END LOOP`。 |
 | `FOR <变量> IN [REVERSE] a..b LOOP` | 支持整数区间。Oracle 保留原生 `FOR ... IN REVERSE a..b LOOP`；T-SQL / MySQL / PostgreSQL 展开成 `WHILE` 加显式迭代变量声明与自增步进（迭代变量不能与已有参数或变量同名，否则拒绝）。 |
+| `FOR <记录> IN SELECT ... LOOP`（隐式游标） | 仅目标为 Oracle / PostgreSQL 时转换：Oracle 输出 `FOR r IN (SELECT ...) LOOP`，PostgreSQL 输出 `FOR r IN SELECT ... LOOP`，正文 `r.col` 里的记录名保持裸名字（加引用符会找不到隐式记录），字段名按目标加引用符。目标为 T-SQL / MySQL 时拒绝：它们没有隐式记录循环，必须按结果列逐个声明带类型的变量，而列类型不在例程定义里。`SELECT *`、没有别名的表达式列、`FOR ... IN EXECUTE` 一律拒绝（记录字段无从对应）。 |
+| `SELECT` 的 `ORDER BY` | 保留。PostgreSQL 源以前被解析器静默丢弃（行序变成未定义），现在按排序项保留 `ASC`/`DESC`/`NULLS FIRST\|LAST`/`USING`；只给列名加引用符，限定符（表别名）与方向关键字保持裸文本，避免生成 `ORDER BY "id DESC"` 这种非法写法。表达式型排序键（函数调用、算术）原样输出。 |
 | 裸 `LOOP ... END LOOP` + `EXIT` / `EXIT WHEN <条件>` | 支持。T-SQL 生成 `WHILE 1=1` + `BREAK`，MySQL 给循环加标签并生成 `LEAVE <标签>`，Oracle / PostgreSQL 生成 `EXIT WHEN`。带标签的 `EXIT <label>`（跳到外层循环）拒绝。 |
 | `CASE <操作数> WHEN <值> THEN ... [ELSE ...] END CASE`（简单式） | 支持。Oracle / MySQL / PostgreSQL 输出原生 `CASE`，T-SQL 没有该语句形态，展开成 `IF <操作数>=<值> ... ELSE IF ... ELSE`。一个 `WHEN` 带多个值（`WHEN 1, 2 THEN`）拒绝，需拆成分支。 |
 | `CASE WHEN <条件> THEN ... END CASE`（搜索式） | 支持。四个目标都输出 `CASE`（T-SQL 展开成 `IF`）；搜索式没有操作数，`WHEN` 后面直接是条件。 |

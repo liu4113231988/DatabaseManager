@@ -406,6 +406,15 @@ namespace SqlAnalyser.Core
                             this.AppendLine($"{iteratorName}:={loop.LoopCursorInfo.StopValue};");
                             this.AppendLine($"WHILE {iteratorName}>={loop.LoopCursorInfo.StartValue} LOOP");
                         }
+                    }
+                    else if (loop.LoopCursorInfo.SelectStatement != null)
+                    {
+                        // 隐式游标：PostgreSQL 原生支持 FOR <记录> IN <查询> LOOP。
+                        PostgreSqlStatementScriptBuilder builder = new PostgreSqlStatementScriptBuilder();
+
+                        builder.BuildSelectStatement(loop.LoopCursorInfo.SelectStatement, false);
+
+                        this.AppendLine($"FOR {iteratorName} IN {builder.ToString().TrimEnd()} LOOP");
                     }                    
                 }
                 else

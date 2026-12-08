@@ -507,6 +507,32 @@ namespace SqlAnalyser.Core
                 };
             }
 
+            // 以前完全没有解析 ORDER BY：PostgreSQL 源的排序子句会被静默丢弃，
+            // 生成结果的行序变成"未定义"。
+            var sortClause = select?.opt_sort_clause()?.sort_clause();
+
+            if (sortClause?.sortby_list()?.sortby() is { Length: > 0 } sortItems)
+            {
+                statement.OrderBy = new List<TokenInfo>();
+
+                foreach (var sortItem in sortItems)
+                {
+                    // 索引必须覆盖整个排序项（含 ASC/DESC、NULLS FIRST/LAST、USING <op>）：
+                    // 处理器会按 StartIndex..StopIndex 从原始定义里还原文本，只覆盖表达式会把
+                    // 方向关键字还原丢掉。
+                    TokenInfo order = this.CreateToken(sortItem, TokenType.OrderBy);
+
+                    if (order?.StartIndex == null || order.StopIndex == null)
+                        continue;
+
+                    order.Symbol = this.Content
+                        .Substring(order.StartIndex.Value, order.StopIndex.Value - order.StartIndex.Value + 1)
+                        .Trim();
+
+                    statement.OrderBy.Add(order);
+                }
+            }
+
             return statement;
         }
 

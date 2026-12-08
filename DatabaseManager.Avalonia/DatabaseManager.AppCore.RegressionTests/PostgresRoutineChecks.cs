@@ -19,13 +19,15 @@ internal static class PostgresRoutineChecks
         CheckCaseStatement();
         CheckRaiseStatements();
         CheckConcatAndCastTargets();
+        CheckCursorForLoops();
+        CheckOrderByIsKept();
         CheckSqlLanguageBody();
         CheckParameterDefaults();
         CheckTypeAliasesInCasts();
         CheckSelectIntoIsTargetChecked();
         CheckUnsupportedContractsAreRejected();
 
-        Console.WriteLine("PostgreSQL routine checks passed: parameters, straight-line bodies, control flow, CASE, RAISE, concatenation, postfix casts, defaults and rejected contracts.");
+        Console.WriteLine("PostgreSQL routine checks passed: parameters, straight-line bodies, control flow, cursor FOR loops, ORDER BY, CASE, RAISE, concatenation, postfix casts, defaults and rejected contracts.");
     }
 
     /// <summary>参数类型要映射、正文里的参数引用要改成目标变量，不能变成带引用符的列名。</summary>
@@ -239,6 +241,8 @@ internal static class PostgresRoutineChecks
                && Regex.IsMatch(reversed, @"WHILE\s+@v_i\s*>=\s*1", RegexOptions.IgnoreCase),
             "REVERSE 区间要从上界往下走：" + reversed);
 
+        // FOR ... IN SELECT 是隐式游标：Oracle / PostgreSQL 原生支持（见 CheckCursorForLoops），
+        // T-SQL / MySQL 需要按列声明带类型的变量，必须拒绝。
         AssertRejected<Procedure>(DatabaseType.Postgres, DatabaseType.SqlServer, """
             CREATE OR REPLACE PROCEDURE public.p_cursor_for(p_max integer) AS $body$
             BEGIN
@@ -247,7 +251,7 @@ internal static class PostgresRoutineChecks
               END LOOP;
             END;
             $body$ LANGUAGE plpgsql;
-            """, "only integer ranges");
+            """, "no equivalent in the target");
 
         // 裸 LOOP + EXIT WHEN：T-SQL 用 WHILE 1=1 + BREAK，Oracle 用 EXIT WHEN，MySQL 用带标签的 LEAVE。
         const string exiting = """
@@ -769,6 +773,114 @@ internal static class PostgresRoutineChecks
             $body$ LANGUAGE plpgsql;
             """);
         Assert(postgres.Contains("::varchar"), "PostgreSQL 目标应保留 ::：" + postgres);
+    }
+
+    /// <summary>
+    /// 隐式游标循环 FOR rec IN SELECT ...：Oracle / PostgreSQL 原生支持，
+    /// T-SQL / MySQL 缺少结果行类型，必须拒绝；记录变量不能加引用符。
+    /// </summary>
+    private static void CheckCursorForLoops()
+    {
+        const string definition = """
+            CREATE OR REPLACE PROCEDURE public.p_loop(p_min integer) AS $body$
+            DECLARE
+              v_total integer := 0;
+            BEGIN
+              FOR r IN SELECT id, amount FROM acc WHERE amount > p_min LOOP
+                v_total := v_total + r.amount;
+              END LOOP;
+              INSERT INTO log(msg) VALUES ('done');
+            END;
+            $body$ LANGUAGE plpgsql;
+            """;
+
+        string oracle = Translate<Procedure>(DatabaseType.Postgres, DatabaseType.Oracle, definition);
+        Assert(Regex.IsMatch(oracle, @"FOR\s+r\s+IN\s*\(\s*SELECT\s+" + Regex.Escape("\"id\",\"amount\"")),
+            "Oracle 应生成 FOR r IN (SELECT ...) LOOP：" + oracle);
+        Assert(oracle.Contains("r.\"amount\"", StringComparison.Ordinal),
+            "记录变量本身不能加引用符（\"r\" 会找不到隐式记录）：" + oracle);
+        Assert(!oracle.Contains("\"r\".", StringComparison.Ordinal),
+            "记录变量不能变成带引用符的限定符：" + oracle);
+
+        // 反向：Oracle 的隐式游标循环转到 PostgreSQL 时同样保留。
+        string postgres = Translate<Procedure>(DatabaseType.Oracle, DatabaseType.Postgres, """
+            CREATE OR REPLACE PROCEDURE p_loop(p_min NUMBER) AS
+              v_total NUMBER := 0;
+            BEGIN
+              FOR r IN (SELECT id, amount FROM acc WHERE amount > p_min) LOOP
+                v_total := v_total + r.amount;
+              END LOOP;
+            END;
+            """);
+        Assert(Regex.IsMatch(postgres, @"FOR\s+r\s+IN\s+SELECT\s+", RegexOptions.IgnoreCase),
+            "Oracle 的隐式游标循环应生成 PostgreSQL 的 FOR ... IN SELECT ... LOOP：" + postgres);
+        Assert(!postgres.Contains("\"r\"", StringComparison.Ordinal),
+            "记录变量不能加引用符：" + postgres);
+
+        // SELECT * 的字段取决于表的列，正文里的 r.<字段> 无从对应。
+        AssertRejected<Procedure>(DatabaseType.Postgres, DatabaseType.Oracle, """
+            CREATE OR REPLACE PROCEDURE public.p_star() AS $body$
+            BEGIN
+              FOR r IN SELECT * FROM acc LOOP
+                INSERT INTO log(msg) VALUES ('x');
+              END LOOP;
+            END;
+            $body$ LANGUAGE plpgsql;
+            """, "SELECT * FROM");
+
+        // 没有别名的表达式列在隐式记录里没有名字。
+        AssertRejected<Procedure>(DatabaseType.Postgres, DatabaseType.Oracle, """
+            CREATE OR REPLACE PROCEDURE public.p_expr() AS $body$
+            BEGIN
+              FOR r IN SELECT id + 1 FROM acc LOOP
+                INSERT INTO log(msg) VALUES ('x');
+              END LOOP;
+            END;
+            $body$ LANGUAGE plpgsql;
+            """, "has no name");
+
+        // 动态 SQL 不在子集内。
+        AssertRejected<Procedure>(DatabaseType.Postgres, DatabaseType.Oracle, """
+            CREATE OR REPLACE PROCEDURE public.p_dyn(p_sql text) AS $body$
+            BEGIN
+              FOR r IN EXECUTE p_sql LOOP
+                INSERT INTO log(msg) VALUES ('x');
+              END LOOP;
+            END;
+            $body$ LANGUAGE plpgsql;
+            """, "dynamic SQL");
+
+        foreach (DatabaseType target in new[] { DatabaseType.SqlServer, DatabaseType.MySql })
+        {
+            AssertRejected<Procedure>(DatabaseType.Postgres, target, definition, "no equivalent in the target");
+        }
+
+        // 其他源方言同样没有隐式记录循环：Oracle 的游标 FOR 转到 MySQL 也不能静默丢掉循环体。
+        AssertRejected<Procedure>(DatabaseType.Oracle, DatabaseType.MySql, """
+            CREATE OR REPLACE PROCEDURE p_loop(p_min NUMBER) AS
+            BEGIN
+              FOR r IN (SELECT id, amount FROM acc WHERE amount > p_min) LOOP
+                INSERT INTO log(msg) VALUES ('x');
+              END LOOP;
+            END;
+            """, "no equivalent in the target");
+    }
+
+    /// <summary>
+    /// ORDER BY 以前被 PostgreSQL 解析器静默丢弃（结果行序变成未定义），
+    /// 其他来源则把 "id DESC" 整个当成标识符加引用符。现在必须保留方向、只给列名加引用符。
+    /// </summary>
+    private static void CheckOrderByIsKept()
+    {
+        string oracle = Translate<View>(DatabaseType.Postgres, DatabaseType.Oracle,
+            "CREATE VIEW public.v_ord AS SELECT a.id, a.name FROM acc a WHERE a.amount > 1 ORDER BY a.id DESC;");
+        Assert(oracle.Contains("ORDER BY a.\"id\" DESC", StringComparison.OrdinalIgnoreCase),
+            "PostgreSQL 源的 ORDER BY 不能丢，方向要保留，限定符保持不带引用符：" + oracle);
+
+        string postgres = Translate<View>(DatabaseType.Oracle, DatabaseType.Postgres,
+            "CREATE OR REPLACE VIEW v_ord AS SELECT id, name FROM acc ORDER BY id DESC;");
+        Assert(postgres.Contains("ORDER BY \"id\" DESC", StringComparison.OrdinalIgnoreCase),
+            "Oracle 源的 ORDER BY 不能把方向一起加引用符：" + postgres);
     }
 
     private static string Translate<T>(DatabaseType sourceType, DatabaseType targetType, string definition,
