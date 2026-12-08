@@ -17,13 +17,14 @@ internal static class PostgresRoutineChecks
         CheckPlPgSqlStatements();
         CheckControlFlow();
         CheckCaseStatement();
+        CheckRaiseStatements();
         CheckSqlLanguageBody();
         CheckParameterDefaults();
         CheckTypeAliasesInCasts();
         CheckSelectIntoIsTargetChecked();
         CheckUnsupportedContractsAreRejected();
 
-        Console.WriteLine("PostgreSQL routine checks passed: parameters, straight-line bodies, control flow, CASE, defaults and rejected contracts.");
+        Console.WriteLine("PostgreSQL routine checks passed: parameters, straight-line bodies, control flow, CASE, RAISE, defaults and rejected contracts.");
     }
 
     /// <summary>参数类型要映射、正文里的参数引用要改成目标变量，不能变成带引用符的列名。</summary>
@@ -427,6 +428,118 @@ internal static class PostgresRoutineChecks
             "赋值里的 CASE 表达式要保持表达式形态：" + expression);
     }
 
+    /// <summary>RAISE EXCEPTION：四个目标都有「中断并抛错」的等价写法；非致命 level 与格式参数拒绝。</summary>
+    private static void CheckRaiseStatements()
+    {
+        const string raising = """
+            CREATE OR REPLACE PROCEDURE public.p_raise(p_id integer) AS $body$
+            BEGIN
+              IF p_id IS NULL THEN
+                RAISE EXCEPTION 'p_id is null';
+              END IF;
+              UPDATE acc SET name = 'x' WHERE id = p_id;
+            END;
+            $body$ LANGUAGE plpgsql;
+            """;
+
+        string sqlServer = Translate<Procedure>(DatabaseType.Postgres, DatabaseType.SqlServer, raising);
+        Assert(sqlServer.Contains("RAISERROR('p_id is null',16,1)", StringComparison.OrdinalIgnoreCase),
+            "T-SQL 应输出 severity 16 的 RAISERROR（默认 -1 是非法值且不中断）：" + sqlServer);
+        // 消息字面量里的参数名不是标识符，不能被改写成 @p_id。
+        Assert(!sqlServer.Contains("'@p_id is null'", StringComparison.OrdinalIgnoreCase),
+            "消息字面量里的参数名不能被改写成目标变量：" + sqlServer);
+
+        string oracle = Translate<Procedure>(DatabaseType.Postgres, DatabaseType.Oracle, raising);
+        Assert(oracle.Contains("RAISE_APPLICATION_ERROR(-20000,'p_id is null')", StringComparison.OrdinalIgnoreCase),
+            "Oracle 应输出 RAISE_APPLICATION_ERROR：" + oracle);
+
+        string mySql = Translate<Procedure>(DatabaseType.Postgres, DatabaseType.MySql, raising);
+        Assert(Regex.IsMatch(mySql, @"SIGNAL\s+SQLSTATE\s+'45000'\s+SET\s+MESSAGE_TEXT\s*=\s*'p_id is null'",
+                RegexOptions.IgnoreCase),
+            "MySQL 应输出 SIGNAL SQLSTATE：" + mySql);
+
+        string postgres = Translate<Procedure>(DatabaseType.Postgres, DatabaseType.Postgres, raising);
+        Assert(postgres.Contains("RAISE EXCEPTION 'p_id is null'", StringComparison.OrdinalIgnoreCase),
+            "PostgreSQL 目标应保留原写法：" + postgres);
+
+        // 动态消息走 USING MESSAGE = <表达式>，四个目标都能直接接收一个值表达式。
+        string dynamicSqlServer = Translate<Procedure>(DatabaseType.Postgres, DatabaseType.SqlServer, """
+            CREATE OR REPLACE PROCEDURE public.p_dyn(p_id integer) AS $body$
+            DECLARE
+              v_msg varchar(100);
+            BEGIN
+              v_msg := p_id::varchar;
+              RAISE EXCEPTION USING MESSAGE = v_msg;
+            END;
+            $body$ LANGUAGE plpgsql;
+            """);
+        Assert(dynamicSqlServer.Contains("RAISERROR(@v_msg,16,1)", StringComparison.OrdinalIgnoreCase),
+            "USING MESSAGE = <变量> 应作为消息表达式传给 RAISERROR：" + dynamicSqlServer);
+
+        // 非致命 level：不中断，目标库的呈现方式各不相同，必须拒绝而不是静默改变语义。
+        AssertRejected<Procedure>(DatabaseType.Postgres, DatabaseType.SqlServer, """
+            CREATE OR REPLACE PROCEDURE public.p_note(p_id integer) AS $body$
+            BEGIN
+              RAISE NOTICE 'checking %', p_id;
+            END;
+            $body$ LANGUAGE plpgsql;
+            """, "non-fatal message");
+
+        // 格式参数：'%' 占位符在各目标里含义不同（RAISERROR 的 %s/%d、SIGNAL 不解析占位符）。
+        AssertRejected<Procedure>(DatabaseType.Postgres, DatabaseType.SqlServer, """
+            CREATE OR REPLACE PROCEDURE public.p_fmt(p_id integer) AS $body$
+            BEGIN
+              RAISE EXCEPTION 'bad id: %', p_id;
+            END;
+            $body$ LANGUAGE plpgsql;
+            """, "format arguments");
+
+        // 裸 RAISE 只在 EXCEPTION 块里有意义，而异常块不在子集内。
+        AssertRejected<Procedure>(DatabaseType.Postgres, DatabaseType.SqlServer, """
+            CREATE OR REPLACE PROCEDURE public.p_bare(p_id integer) AS $body$
+            BEGIN
+              RAISE;
+            END;
+            $body$ LANGUAGE plpgsql;
+            """, "re-raises the current exception");
+
+        // 其它 USING 选项（ERRCODE / DETAIL / HINT）没有跨方言对应物。
+        AssertRejected<Procedure>(DatabaseType.Postgres, DatabaseType.SqlServer, """
+            CREATE OR REPLACE PROCEDURE public.p_hint(p_id integer) AS $body$
+            BEGIN
+              RAISE EXCEPTION USING ERRCODE = '22012', MESSAGE = 'bad';
+            END;
+            $body$ LANGUAGE plpgsql;
+            """, "USING clause");
+
+        // T-SQL 标量函数里不允许 RAISERROR（side-effecting operator）。
+        AssertRejected<Function>(DatabaseType.Postgres, DatabaseType.SqlServer, """
+            CREATE OR REPLACE FUNCTION public.f_raise(p_id integer) RETURNS integer AS $body$
+            BEGIN
+              IF p_id < 0 THEN
+                RAISE EXCEPTION 'negative id';
+              END IF;
+              RETURN p_id;
+            END;
+            $body$ LANGUAGE plpgsql;
+            """, "cannot raise errors");
+
+        // 但 Oracle / PostgreSQL 的函数里 RAISE 是合法的。
+        string oracleFunction = Translate<Function>(DatabaseType.Postgres, DatabaseType.Oracle, """
+            CREATE OR REPLACE FUNCTION public.f_raise(p_id integer) RETURNS integer AS $body$
+            BEGIN
+              IF p_id < 0 THEN
+                RAISE EXCEPTION 'negative id';
+              END IF;
+              RETURN p_id;
+            END;
+            $body$ LANGUAGE plpgsql;
+            """);
+        Assert(oracleFunction.Contains("RAISE_APPLICATION_ERROR(-20000,'negative id')",
+                StringComparison.OrdinalIgnoreCase),
+            "Oracle 函数里的 RAISE 应正常转换：" + oracleFunction);
+    }
+
     /// <summary>LANGUAGE sql 的单列 SELECT 正文等价于 RETURN 表达式。</summary>
     private static void CheckSqlLanguageBody()
     {
@@ -517,7 +630,7 @@ internal static class PostgresRoutineChecks
               RAISE NOTICE 'text';
             END;
             $$ LANGUAGE plpgsql;
-            """, "outside the converted subset");
+            """, "non-fatal message");
 
         AssertRejected<Function>(DatabaseType.Postgres, DatabaseType.SqlServer, """
             CREATE OR REPLACE FUNCTION f_cnt(p_min integer) RETURNS integer AS $$

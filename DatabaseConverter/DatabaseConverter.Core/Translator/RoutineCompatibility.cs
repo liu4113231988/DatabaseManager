@@ -165,6 +165,11 @@ namespace DatabaseConverter.Core
                 if (target == DatabaseType.SqlServer && routine.Statements.Any(IsSqlServerFunctionRestricted))
                     throw new NotSupportedException("A SQL Server scalar function cannot contain data modification or query statements; move that logic to a procedure and keep the function to a single RETURN expression.");
 
+                // RAISERROR 在 T-SQL 标量函数里被拒绝（side-effecting operator），
+                // 所以 RAISE EXCEPTION 只能转成过程或由调用方校验。
+                if (target == DatabaseType.SqlServer && routine.Statements.Any(RaisesError))
+                    throw new NotSupportedException("A SQL Server scalar function cannot raise errors (RAISERROR is not allowed inside a user-defined function); move the validation to the caller or to a procedure.");
+
                 // SQL Server 要求标量函数的最后一条语句字面上就是 RETURN（Msg 455），
                 // 它不做控制流分析：IF / CASE 分支里的 RETURN 不算数。
                 // 这里补一条不可达的 RETURN NULL，满足编译期约束（所有路径都已经返回过）。
@@ -217,6 +222,16 @@ namespace DatabaseConverter.Core
             IfStatement @if => @if.Items.Any(item => item.Statements.Any(IsSqlServerFunctionRestricted)),
             CaseStatement @case => @case.Items.Any(item => item.Statements.Any(IsSqlServerFunctionRestricted)),
             WhileStatement @while => @while.Statements.Any(IsSqlServerFunctionRestricted),
+            _ => false
+        };
+
+        private static bool RaisesError(Statement statement) => statement switch
+        {
+            RaiseErrorStatement => true,
+            IfStatement @if => @if.Items.Any(item => item.Statements.Any(RaisesError)),
+            CaseStatement @case => @case.Items.Any(item => item.Statements.Any(RaisesError)),
+            WhileStatement @while => @while.Statements.Any(RaisesError),
+            TryCatchStatement handler => handler.TryStatements.Any(RaisesError) || handler.CatchStatements.Any(RaisesError),
             _ => false
         };
 
@@ -919,6 +934,9 @@ namespace DatabaseConverter.Core
                 case "EXIT":
                     AddLoopExit(routine, statement, offset, target);
                     return;
+                case "RAISE":
+                    AddRaise(routine, statement, offset, target);
+                    return;
                 case "NULL":
                     return;
                 case "SELECT":
@@ -945,7 +963,94 @@ namespace DatabaseConverter.Core
                 return;
             }
 
-            throw Unsupported($"The statement '{Shorten(statement)}' (LOOP, CASE, EXCEPTION, RAISE, EXECUTE, PERFORM, cursors and dynamic SQL are outside the converted subset).");
+            throw Unsupported($"The statement '{Shorten(statement)}' (EXECUTE, PERFORM, GET DIAGNOSTICS, cursors and dynamic SQL are outside the converted subset).");
+        }
+
+        /// <summary>
+        /// 只转换「中断并抛错」且消息可移植的形态：四个目标都有等价写法
+        /// （PG <c>RAISE EXCEPTION</c> / Oracle <c>RAISE_APPLICATION_ERROR</c> /
+        /// MySQL <c>SIGNAL SQLSTATE</c> / T-SQL <c>RAISERROR(...,16,1)</c>）。
+        /// 支持 <c>RAISE EXCEPTION '字面量'</c> 与 <c>RAISE EXCEPTION USING MESSAGE = 表达式</c>；
+        /// 格式参数、SQLSTATE 与其它 USING 选项一律拒绝。
+        /// </summary>
+        private static void AddRaise(RoutineScript routine, string statement, int offset, List<Statement> target)
+        {
+            Match match = Regex.Match(statement, @"\ARAISE\b(?<rest>[\s\S]*)\z",
+                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+            string raw = match.Groups["rest"].Value;
+
+            // raw[0] 在原始 definition 中的位置：后面算消息表达式偏移要用。
+            int baseOffset = offset + match.Groups["rest"].Index;
+            int cursor = SkipTrivia(raw, 0);
+
+            if (cursor >= raw.Length)
+                throw Unsupported("A bare RAISE re-raises the current exception; that only makes sense inside an EXCEPTION block, which is outside the converted subset.");
+
+            string word = LeadingWordAt(raw, cursor);
+
+            if (word.Equals("NOTICE", StringComparison.OrdinalIgnoreCase)
+                || word.Equals("WARNING", StringComparison.OrdinalIgnoreCase)
+                || word.Equals("INFO", StringComparison.OrdinalIgnoreCase)
+                || word.Equals("LOG", StringComparison.OrdinalIgnoreCase)
+                || word.Equals("DEBUG", StringComparison.OrdinalIgnoreCase))
+                throw Unsupported($"RAISE {word.ToUpperInvariant()} is a non-fatal message: it does not abort the routine, and the targets disagree on how it is surfaced (PRINT / DBMS_OUTPUT / notice). Emit the message through the target's logging mechanism instead.");
+
+            if (word.Equals("SQLSTATE", StringComparison.OrdinalIgnoreCase))
+                throw Unsupported("RAISE EXCEPTION SQLSTATE '<code>' depends on error codes that have no portable equivalent; raise a plain message instead.");
+
+            if (word.Equals("EXCEPTION", StringComparison.OrdinalIgnoreCase))
+            {
+                cursor = SkipTrivia(raw, cursor + word.Length);
+
+                if (cursor >= raw.Length)
+                    throw Unsupported("RAISE EXCEPTION needs a message expression.");
+            }
+
+            string message = raw.Substring(cursor);
+            int messageOffset = baseOffset + cursor;
+
+            int usingIndex = FindKeyword(message, 0, "USING");
+
+            if (usingIndex >= 0)
+            {
+                messageOffset = messageOffset + usingIndex + "USING".Length;
+                message = raw.Substring(messageOffset - baseOffset);
+
+                // 只认 USING MESSAGE = <表达式>：ERRCODE / DETAIL / HINT / COLUMN 在目标里没有对应物，
+                // 多个选项的组合更是无法一一映射。
+                if (HasTopLevelComma(message))
+                    throw Unsupported("The RAISE ... USING clause with several options (ERRCODE / DETAIL / HINT / COLUMN) has no portable equivalent; fold the extra information into the message text.");
+
+                Match usingMessage = Regex.Match(message, @"\A\s*MESSAGE\s*=\s*(?<expr>[\s\S]+)\z",
+                    RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+                if (!usingMessage.Success)
+                    throw Unsupported("Only RAISE ... USING MESSAGE = <expression> is converted; ERRCODE, DETAIL, HINT and COLUMN have no portable equivalent.");
+
+                message = usingMessage.Groups["expr"].Value;
+                messageOffset = messageOffset + usingMessage.Groups["expr"].Index;
+            }
+
+            if (HasTopLevelComma(message))
+                throw Unsupported("RAISE EXCEPTION with format arguments ('message %', value) needs per-dialect message formatting; concatenate the value into the message instead.");
+
+            // 格式占位符只对字符串字面量有影响：'id=%' 在四个目标里会被解释成不同的格式串。
+            if (message.StartsWith('\'') && message.Substring(0, SkipQuoted(message, 0)).Contains('%'))
+                throw Unsupported("A message literal containing '%' is a format string in PostgreSQL; concatenate the value into the message instead.");
+
+            string text = message.Trim();
+
+            target.Add(new RaiseErrorStatement
+            {
+                Content = TranslateExpression(routine, text,
+                    messageOffset + (message.Length - message.TrimStart().Length)),
+
+                // T-SQL 的 RAISERROR 默认 severity 是 -1（非法值），而且 < 11 只算警告不会中断；
+                // 16 才是普通的用户错误，与 RAISE EXCEPTION 的中断语义一致。
+                Severity = "16",
+                State = "1"
+            });
         }
 
         /// <summary>

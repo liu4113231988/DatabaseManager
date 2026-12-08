@@ -1250,18 +1250,66 @@ namespace DatabaseConverter.Core
                 }
                 else if (token.Symbol.Contains(pv.Key, StringComparison.OrdinalIgnoreCase))
                 {
-                    if (!token.Symbol.Contains($"'{pv.Key}'", StringComparison.OrdinalIgnoreCase))
-                    {
-                        string pattern = pv.Key.StartsWith("@") ? $"({pv.Key})" : $"\\b{pv.Key}\\b";
+                    string pattern = pv.Key.StartsWith("@") ? $"({pv.Key})" : $"\\b{pv.Key}\\b";
 
-                        token.Symbol = Regex.Replace(token.Symbol, pattern, pv.Value, RegexOptions.Multiline | RegexOptions.IgnoreCase);
-                    }
+                    // 只替换字面量之外的标识符：RAISE EXCEPTION 'p_id 不能为空' 里的 p_id
+                    // 是消息文本，替换成 @p_id 会改写错误消息本身。
+                    token.Symbol = ReplaceOutsideLiterals(token.Symbol, pattern, pv.Value);
                 }
             }
         }
 
-        private string FindKeyIgnoreCase(Dictionary<string, string> dict, string symbol)
+        /// <summary>
+        /// 只在字符串字面量之外按标识符边界替换：<c>'p_id 不能为空'</c> 里的 p_id 是消息文本，
+        /// 被改写成 @p_id 会把错误消息本身改掉。单引号内的 '' 转义按原样跳过。
+        /// </summary>
+        private static string ReplaceOutsideLiterals(string text, string pattern, string replacement)
         {
+            var builder = new StringBuilder(text.Length);
+            int index = 0;
+
+            while (index < text.Length)
+            {
+                if (text[index] == '\'')
+                {
+                    int start = index;
+                    index++;
+
+                    while (index < text.Length)
+                    {
+                        if (text[index] != '\'')
+                        {
+                            index++;
+                            continue;
+                        }
+
+                        if (index + 1 < text.Length && text[index + 1] == '\'')
+                        {
+                            index += 2;
+                            continue;
+                        }
+
+                        index++;
+                        break;
+                    }
+
+                    builder.Append(text, start, index - start);
+                    continue;
+                }
+
+                int segmentStart = index;
+
+                while (index < text.Length && text[index] != '\'')
+                    index++;
+
+                builder.Append(Regex.Replace(text.Substring(segmentStart, index - segmentStart), pattern,
+                    replacement, RegexOptions.Multiline | RegexOptions.IgnoreCase));
+            }
+
+            return builder.ToString();
+        }
+
+        private string FindKeyIgnoreCase(Dictionary<string, string> dict, string symbol)        {
             var keys = dict.Keys;
 
             var key = keys.FirstOrDefault(item => item.ToUpper() == symbol.ToLower());

@@ -44,7 +44,11 @@
 | `CASE WHEN <条件> THEN ... END CASE`（搜索式） | 支持。四个目标都输出 `CASE`（T-SQL 展开成 `IF`）；搜索式没有操作数，`WHEN` 后面直接是条件。 |
 | 函数在 `CASE` 分支里 `RETURN` | 仅当 `CASE` 带 `ELSE` 且所有分支都以 `RETURN` 结束时才算覆盖返回路径；否则拒绝。 |
 | 函数体最后一条是 `IF` / `CASE`（分支里返回） | 目标为 SQL Server 时补一条不可达的 `RETURN NULL`：T-SQL 要求标量函数最后一条语句字面上是 `RETURN`（Msg 455），不做控制流分析。 |
-| `FOR <变量> IN SELECT ... LOOP` / `EXCEPTION` / `RAISE` / `RETURN QUERY` / `PERFORM` / 游标 / 动态 SQL | 拒绝并给出具体语句位置，需人工改写（游标 FOR 需要结果行类型，异常块需要异常码跨方言映射与 MySQL `HANDLER` 的声明位置约束）。 |
+| `RAISE EXCEPTION '<字面量>'` | 支持。PG 保留 `RAISE EXCEPTION`，Oracle 输出 `RAISE_APPLICATION_ERROR(-20000, …)`，MySQL 输出 `SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT=…`，T-SQL 输出 `RAISERROR(…,16,1)`（severity 16 才会中断；生成器默认的 -1 既非法又只是警告）。消息字面量按原文保留，里面的参数名不会被改写成目标变量。 |
+| `RAISE EXCEPTION USING MESSAGE = <表达式>` | 支持，表达式作为消息值传给各目标（T-SQL 用 `RAISERROR(@msg,16,1)`）。其它 `USING` 选项（`ERRCODE` / `DETAIL` / `HINT` / `COLUMN`）没有跨方言对应物，拒绝。 |
+| 目标为 SQL Server 的**标量函数**里 `RAISE` | 拒绝：T-SQL 函数内不允许 `RAISERROR`（side-effecting operator），需把校验移到调用方或过程。Oracle / MySQL / PostgreSQL 的函数里正常转换。 |
+| `RAISE NOTICE` / `WARNING` / `INFO` / `LOG` / `DEBUG`、裸 `RAISE`、`RAISE EXCEPTION '<格式>', 参数`、`RAISE ... SQLSTATE` | 拒绝。前三类不中断且各目标呈现方式不同（PRINT / DBMS_OUTPUT / notice），格式参数（`%`）与错误码没有可移植语义。 |
+| `FOR <变量> IN SELECT ... LOOP` / `EXCEPTION` / `RETURN QUERY` / `PERFORM` / 游标 / 动态 SQL | 拒绝并给出具体语句位置，需人工改写（游标 FOR 需要结果行类型，异常块需要异常码跨方言映射与 MySQL `HANDLER` 的声明位置约束）。 |
 | `IMMUTABLE` / `STABLE` / `STRICT` / `SECURITY DEFINER` / `PARALLEL` / `COST` / `ROWS` 等属性 | 拒绝：目标库没有对应声明，静默丢弃会改变函数的可用范围。 |
 
 ## 触发器
