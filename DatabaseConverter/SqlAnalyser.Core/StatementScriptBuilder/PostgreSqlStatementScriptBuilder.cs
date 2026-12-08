@@ -371,48 +371,28 @@ namespace SqlAnalyser.Core
             }
             else if (statement is LoopStatement loop)
             {
-                bool isReverse = false;
-                bool isForLoop = false;
-                bool isIntegerIterate = false;
-                string iteratorName = null;
-
                 if (loop.Type == LoopType.LOOP)
                 {
                     this.AppendLine("LOOP");
                 }
                 else if (loop.Type == LoopType.FOR && loop.LoopCursorInfo != null)
                 {
-                    isForLoop = true;
-                    isReverse = loop.LoopCursorInfo.IsReverse;
-                    iteratorName = loop.LoopCursorInfo.IteratorName.Symbol;
+                    var cursor = loop.LoopCursorInfo;
+                    string iteratorName = cursor.IteratorName.Symbol;
 
-                    if(loop.LoopCursorInfo.IsIntegerIterate)
+                    if (cursor.IsIntegerIterate)
                     {
-                        isIntegerIterate = true;
-
-                        DeclareVariableStatement declareVariable = new DeclareVariableStatement();
-                        declareVariable.Name = loop.LoopCursorInfo.IteratorName;
-                        declareVariable.DataType = new TokenInfo("INTEGER");
-
-                        this.DeclareVariableStatements.Add(declareVariable);
-
-                        if (!isReverse)
-                        {
-                            this.AppendLine($"{iteratorName}:={loop.LoopCursorInfo.StartValue};");
-                            this.AppendLine($"WHILE {iteratorName}<={loop.LoopCursorInfo.StopValue} LOOP");
-                        }
-                        else
-                        {
-                            this.AppendLine($"{iteratorName}:={loop.LoopCursorInfo.StopValue};");
-                            this.AppendLine($"WHILE {iteratorName}>={loop.LoopCursorInfo.StartValue} LOOP");
-                        }
+                        string range = cursor.IsReverse
+                            ? $"REVERSE {cursor.StopValue}..{cursor.StartValue}"
+                            : $"{cursor.StartValue}..{cursor.StopValue}";
+                        this.AppendLine($"FOR {iteratorName} IN {range} LOOP");
                     }
-                    else if (loop.LoopCursorInfo.SelectStatement != null)
+                    else if (cursor.SelectStatement != null)
                     {
                         // 隐式游标：PostgreSQL 原生支持 FOR <记录> IN <查询> LOOP。
                         PostgreSqlStatementScriptBuilder builder = new PostgreSqlStatementScriptBuilder();
 
-                        builder.BuildSelectStatement(loop.LoopCursorInfo.SelectStatement, false);
+                        builder.BuildSelectStatement(cursor.SelectStatement, false);
 
                         this.AppendLine($"FOR {iteratorName} IN {builder.ToString().TrimEnd()} LOOP");
                     }                    
@@ -423,11 +403,6 @@ namespace SqlAnalyser.Core
                 }
 
                 this.AppendChildStatements(loop.Statements, true);
-
-                if (isForLoop && isIntegerIterate)
-                {
-                    this.AppendLine($"{iteratorName}:={iteratorName}{(isReverse ? "-" : "+")}1;");
-                }
 
                 this.AppendLine("END LOOP;");
             }

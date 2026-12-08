@@ -11,6 +11,8 @@ namespace SqlAnalyser.Core
 {
     public class MySqlStatementScriptBuilder : StatementScriptBuilder
     {
+        private readonly Stack<string> _loopLabels = new Stack<string>();
+
         protected override void PreHandleStatements(List<Statement> statements)
         {
             base.PreHandleStatements(statements);
@@ -285,22 +287,20 @@ namespace SqlAnalyser.Core
             }
             else if (statement is LoopStatement loop)
             {
-                TokenInfo name = loop.Name;
                 bool isReverse = false;
                 bool isForLoop = false;
                 bool isIntegerIterate = false;
                 string iteratorName = null;
+                string endVariable = null;
+                string label = loop.Name?.Symbol ?? this.GetNextLoopLabel("w", withColon: false);
 
                 if (loop.Type != LoopType.LOOP)
                 {
-                    bool hasExitStatement = AnalyserHelper.HasExitStatement(loop);
-                    string label = hasExitStatement ? this.GetNextLoopLabel("w") : "";
-
                     if (loop.Condition == null)
                     {
                         if (loop.Type != LoopType.FOR)
                         {
-                            this.AppendLine($"{label}WHILE 1=1 DO");
+                            this.AppendLine($"{label}: WHILE 1=1 DO");
                         }
                         else if (loop.LoopCursorInfo != null)
                         {
@@ -318,39 +318,61 @@ namespace SqlAnalyser.Core
 
                                 this.DeclareVariableStatements.Add(declareVariable);
 
-                                if (!isReverse)
+                                if (loop.LoopCursorInfo.EndVariableName is string endName)
+                                {
+                                    endVariable = endName;
+                                    this.DeclareVariableStatements.Add(new DeclareVariableStatement
+                                    {
+                                        Name = new TokenInfo(endVariable),
+                                        DataType = new TokenInfo("INT")
+                                    });
+                                    TokenInfo first = isReverse ? loop.LoopCursorInfo.StopValue : loop.LoopCursorInfo.StartValue;
+                                    TokenInfo last = isReverse ? loop.LoopCursorInfo.StartValue : loop.LoopCursorInfo.StopValue;
+                                    this.AppendLine($"SET {iteratorName}={first};");
+                                    this.AppendLine($"SET {endVariable}={last};");
+                                    this.AppendLine($"IF {iteratorName} IS NULL OR {endVariable} IS NULL THEN");
+                                    this.AppendLine("SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='FOR loop bounds cannot be null';");
+                                    this.AppendLine("END IF;");
+                                    this.AppendLine($"{label}: WHILE {iteratorName}{(isReverse ? ">=" : "<=")}{endVariable} DO");
+                                }
+                                else if (!isReverse)
                                 {
                                     this.AppendLine($"SET {iteratorName}={loop.LoopCursorInfo.StartValue};");
-                                    this.AppendLine($"WHILE {iteratorName}<={loop.LoopCursorInfo.StopValue} DO");
+                                    this.AppendLine($"{label}: WHILE {iteratorName}<={loop.LoopCursorInfo.StopValue} DO");
                                 }
                                 else
                                 {
                                     this.AppendLine($"SET {iteratorName}={loop.LoopCursorInfo.StopValue};");
-                                    this.AppendLine($"WHILE {iteratorName}>={loop.LoopCursorInfo.StartValue} DO");
+                                    this.AppendLine($"{label}: WHILE {iteratorName}>={loop.LoopCursorInfo.StartValue} DO");
                                 }
                             }
                         }
                     }
                     else
                     {
-                        this.AppendLine($"{label}WHILE {loop.Condition} DO");
+                        this.AppendLine($"{label}: WHILE {loop.Condition} DO");
                     }
                 }
                 else
                 {
-                    // 裸 LOOP 里的 EXIT WHEN 会生成 LEAVE，必须给循环一个标签，否则 LEAVE 无目标。
-                    bool hasExitStatement = AnalyserHelper.HasExitStatement(loop);
-                    string label = hasExitStatement ? this.GetNextLoopLabel("w") : "";
-
-                    this.AppendLine($"{label}LOOP");
+                    this.AppendLine($"{label}: LOOP");
                 }
 
                 this.AppendLine("BEGIN");
 
+                _loopLabels.Push(label);
                 this.AppendChildStatements(loop.Statements, true);
+                _loopLabels.Pop();
 
                 if (isForLoop && isIntegerIterate)
                 {
+                    if (endVariable != null)
+                    {
+                        this.AppendLine($"IF {iteratorName}={endVariable} THEN");
+                        this.AppendLine($"LEAVE {label};");
+                        this.AppendLine("END IF;");
+                    }
+
                     this.AppendLine($"SET {iteratorName}= {iteratorName}{(isReverse ? "-" : "+")}1;");
                 }
 
@@ -362,17 +384,18 @@ namespace SqlAnalyser.Core
                 }
                 else
                 {
-                    this.AppendLine($"END LOOP {(name == null ? "" : name + ":")};");
+                    this.AppendLine("END LOOP;");
                 }
             }
             else if (statement is WhileStatement @while)
             {
-                bool hasExitStatement = AnalyserHelper.HasExitStatement(@while);
-                string label = hasExitStatement ? this.GetNextLoopLabel("w") : "";
+                string label = this.GetNextLoopLabel("w", withColon: false);
 
-                this.AppendLine($"{label}WHILE {@while.Condition} DO");
+                this.AppendLine($"{label}: WHILE {@while.Condition} DO");
 
+                _loopLabels.Push(label);
                 this.AppendChildStatements(@while.Statements, true);
+                _loopLabels.Pop();
 
                 this.AppendLine("END WHILE;");
             }
@@ -382,14 +405,14 @@ namespace SqlAnalyser.Core
                 {
                     this.AppendLine($"IF {whileExit.Condition} THEN");
                     this.AppendLine("BEGIN");
-                    this.AppendLine($"LEAVE {this.GetCurrentLoopLabel("w")};");
+                    this.AppendLine($"LEAVE {_loopLabels.Peek()};");
                     this.AppendLine("END;");
                     this.AppendLine("END IF;");
                 }
             }
             else if (statement is BreakStatement @break)
             {
-                this.AppendLine($"LEAVE {this.GetCurrentLoopLabel("w")};");
+                this.AppendLine($"LEAVE {_loopLabels.Peek()};");
             }
             else if (statement is ReturnStatement @return)
             {
@@ -579,6 +602,15 @@ namespace SqlAnalyser.Core
                 string objectType = drop.ObjectType.ToString().ToUpper();
 
                 this.AppendLine($"DROP {(drop.IsTemporaryTable ? "TEMPORARY" : "")} {objectType} IF EXISTS {drop.ObjectName.NameWithSchema};");
+            }
+            else if (statement is RaiseErrorStatement { MessageVariableName: not null } signalingError)
+            {
+                string message = signalingError.MessageVariableName;
+                this.AppendLine("BEGIN");
+                this.AppendLine($"    DECLARE {message} TEXT;");
+                this.AppendLine($"    SET {message} = {signalingError.Content};");
+                this.AppendLine($"    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT={message};");
+                this.AppendLine("END;");
             }
             else if (statement is RaiseErrorStatement error)
             {

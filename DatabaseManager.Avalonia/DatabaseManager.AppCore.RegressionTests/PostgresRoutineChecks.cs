@@ -208,8 +208,10 @@ internal static class PostgresRoutineChecks
         string forSqlServer = Translate<Procedure>(DatabaseType.Postgres, DatabaseType.SqlServer, counting);
         Assert(Regex.IsMatch(forSqlServer, @"DECLARE\s+@v_i\s+INT", RegexOptions.IgnoreCase),
             "T-SQL 的整数 FOR 迭代变量必须显式声明：" + forSqlServer);
-        Assert(Regex.IsMatch(forSqlServer, @"WHILE\s+@v_i\s*<=\s*@p_max", RegexOptions.IgnoreCase),
-            "整数 FOR 应展开成 WHILE 上界比较：" + forSqlServer);
+        Assert(Regex.IsMatch(forSqlServer, @"DECLARE @__dbm_for_end_1 INT\s*=\s*@p_max;", RegexOptions.IgnoreCase)
+               && Regex.IsMatch(forSqlServer, @"WHILE\s+@v_i\s*<=\s*@__dbm_for_end_1", RegexOptions.IgnoreCase)
+               && forSqlServer.Contains("IF @v_i=@__dbm_for_end_1 BREAK;", StringComparison.OrdinalIgnoreCase),
+            "整数 FOR 要预先保存边界，并在最后一轮结束时避免自增溢出：" + forSqlServer);
         Assert(forSqlServer.Contains("SET @v_i= @v_i+1", StringComparison.OrdinalIgnoreCase),
             "整数 FOR 需要自增步进：" + forSqlServer);
         Assert(!forSqlServer.Contains("@@", StringComparison.Ordinal),
@@ -226,21 +228,31 @@ internal static class PostgresRoutineChecks
         string forMySql = Translate<Procedure>(DatabaseType.Postgres, DatabaseType.MySql, counting);
         Assert(forMySql.Contains("v_sum + v_i", StringComparison.OrdinalIgnoreCase),
             "MySQL 循环体里的迭代变量不能被加反引号：" + forMySql);
+        Assert(Regex.IsMatch(forMySql, @"SET __dbm_for_end_1\s*=\s*p_max;[\s\S]*?(\w+):\s*WHILE v_i\s*<=\s*__dbm_for_end_1[\s\S]*?IF v_i\s*=\s*__dbm_for_end_1 THEN\s+LEAVE \1;", RegexOptions.IgnoreCase),
+            "MySQL 整数 FOR 要预先保存边界，并从当前 WHILE 退出：" + forMySql);
 
-        string reversed = Translate<Procedure>(DatabaseType.Postgres, DatabaseType.SqlServer, """
+        const string reverseLoop = """
             CREATE OR REPLACE PROCEDURE public.p_rev(p_max integer) AS $body$
             DECLARE
               v_sum integer := 0;
             BEGIN
-              FOR v_i IN REVERSE 1..p_max LOOP
+              FOR v_i IN REVERSE p_max..1 LOOP
                 v_sum := v_sum + v_i;
               END LOOP;
             END;
             $body$ LANGUAGE plpgsql;
-            """);
+            """;
+        string reversed = Translate<Procedure>(DatabaseType.Postgres, DatabaseType.SqlServer, reverseLoop);
         Assert(Regex.IsMatch(reversed, @"SET\s+@v_i\s*=\s*@p_max", RegexOptions.IgnoreCase)
-               && Regex.IsMatch(reversed, @"WHILE\s+@v_i\s*>=\s*1", RegexOptions.IgnoreCase),
+               && Regex.IsMatch(reversed, @"DECLARE @__dbm_for_end_1 INT\s*=\s*1;", RegexOptions.IgnoreCase)
+               && Regex.IsMatch(reversed, @"WHILE\s+@v_i\s*>=\s*@__dbm_for_end_1", RegexOptions.IgnoreCase),
             "REVERSE 区间要从上界往下走：" + reversed);
+        string oracleReverse = Translate<Procedure>(DatabaseType.Postgres, DatabaseType.Oracle, reverseLoop);
+        Assert(Regex.IsMatch(oracleReverse, @"REVERSE\s+1\s*\.\.\s*p_max\s+LOOP", RegexOptions.IgnoreCase),
+            "Oracle 的 REVERSE 区间仍按下界到上界书写：" + oracleReverse);
+        string postgresReverse = Translate<Procedure>(DatabaseType.Oracle, DatabaseType.Postgres, oracleReverse);
+        Assert(Regex.IsMatch(postgresReverse, @"REVERSE\s+p_max\s*\.\.\s*1\s+LOOP", RegexOptions.IgnoreCase),
+            "PostgreSQL 的原生循环必须从上界往下走：" + postgresReverse);
 
         // FOR ... IN SELECT 是隐式游标：Oracle / PostgreSQL 原生支持（见 CheckCursorForLoops），
         // T-SQL / MySQL 需要按列声明带类型的变量，必须拒绝。
@@ -362,7 +374,7 @@ internal static class PostgresRoutineChecks
         Assert(searched.Contains("INSERT INTO [log]", StringComparison.OrdinalIgnoreCase),
             "搜索式 CASE 的分支正文要保留：" + searched);
 
-        string searchedOracle = Translate<Procedure>(DatabaseType.Postgres, DatabaseType.Oracle, """
+        const string withoutElse = """
             CREATE OR REPLACE PROCEDURE public.p_scase(p_qty integer) AS $body$
             BEGIN
               CASE
@@ -371,9 +383,11 @@ internal static class PostgresRoutineChecks
               END CASE;
             END;
             $body$ LANGUAGE plpgsql;
-            """);
+            """;
+        string searchedOracle = Translate<Procedure>(DatabaseType.Postgres, DatabaseType.Oracle, withoutElse);
         Assert(Regex.IsMatch(searchedOracle, @"CASE\s+WHEN\s+p_qty\s*>\s*100\s+THEN", RegexOptions.IgnoreCase),
             "搜索式 CASE 在 Oracle 里不能带操作数：" + searchedOracle);
+        AssertRejected<Procedure>(DatabaseType.Postgres, DatabaseType.SqlServer, withoutElse, "CASE_NOT_FOUND");
 
         // 带 ELSE 的 CASE 覆盖全部取值，可以作为函数的返回路径。
         string function = Translate<Function>(DatabaseType.Postgres, DatabaseType.SqlServer, """
@@ -449,8 +463,9 @@ internal static class PostgresRoutineChecks
             """;
 
         string sqlServer = Translate<Procedure>(DatabaseType.Postgres, DatabaseType.SqlServer, raising);
-        Assert(sqlServer.Contains("RAISERROR('p_id is null',16,1)", StringComparison.OrdinalIgnoreCase),
-            "T-SQL 应输出 severity 16 的 RAISERROR（默认 -1 是非法值且不中断）：" + sqlServer);
+        Assert(sqlServer.Contains("THROW 50000, @__dbm_raise_1, 1;", StringComparison.OrdinalIgnoreCase)
+               && sqlServer.Contains("CONVERT(nvarchar(max), 'p_id is null')", StringComparison.OrdinalIgnoreCase),
+            "T-SQL 应用 THROW 中断过程，并保留消息：" + sqlServer);
         // 消息字面量里的参数名不是标识符，不能被改写成 @p_id。
         Assert(!sqlServer.Contains("'@p_id is null'", StringComparison.OrdinalIgnoreCase),
             "消息字面量里的参数名不能被改写成目标变量：" + sqlServer);
@@ -460,27 +475,33 @@ internal static class PostgresRoutineChecks
             "Oracle 应输出 RAISE_APPLICATION_ERROR：" + oracle);
 
         string mySql = Translate<Procedure>(DatabaseType.Postgres, DatabaseType.MySql, raising);
-        Assert(Regex.IsMatch(mySql, @"SIGNAL\s+SQLSTATE\s+'45000'\s+SET\s+MESSAGE_TEXT\s*=\s*'p_id is null'",
-                RegexOptions.IgnoreCase),
+        Assert(mySql.Contains("SET __dbm_raise_1 = 'p_id is null';", StringComparison.OrdinalIgnoreCase)
+               && mySql.Contains("SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT=__dbm_raise_1;", StringComparison.OrdinalIgnoreCase),
             "MySQL 应输出 SIGNAL SQLSTATE：" + mySql);
 
         string postgres = Translate<Procedure>(DatabaseType.Postgres, DatabaseType.Postgres, raising);
         Assert(postgres.Contains("RAISE EXCEPTION 'p_id is null'", StringComparison.OrdinalIgnoreCase),
             "PostgreSQL 目标应保留原写法：" + postgres);
 
-        // 动态消息走 USING MESSAGE = <表达式>，四个目标都能直接接收一个值表达式。
-        string dynamicSqlServer = Translate<Procedure>(DatabaseType.Postgres, DatabaseType.SqlServer, """
+        // SQL Server 和 MySQL 需要先求值，再把变量交给 THROW 或 SIGNAL。
+        const string dynamicMessage = """
             CREATE OR REPLACE PROCEDURE public.p_dyn(p_id integer) AS $body$
             DECLARE
-              v_msg varchar(100);
+              __dbm_raise_1 varchar(100) := 'bad';
             BEGIN
-              v_msg := CAST(p_id AS varchar);
-              RAISE EXCEPTION USING MESSAGE = v_msg;
+              RAISE EXCEPTION USING MESSAGE = __dbm_raise_1 || '%';
             END;
             $body$ LANGUAGE plpgsql;
-            """);
-        Assert(dynamicSqlServer.Contains("RAISERROR(@v_msg,16,1)", StringComparison.OrdinalIgnoreCase),
-            "USING MESSAGE = <变量> 应作为消息表达式传给 RAISERROR：" + dynamicSqlServer);
+            """;
+        string dynamicSqlServer = Translate<Procedure>(DatabaseType.Postgres, DatabaseType.SqlServer, dynamicMessage);
+        Assert(dynamicSqlServer.Contains("@__dbm_raise_1 + '%'", StringComparison.OrdinalIgnoreCase)
+               && dynamicSqlServer.Contains("N'%', N'%%'", StringComparison.OrdinalIgnoreCase)
+               && dynamicSqlServer.Contains("THROW 50000, @__dbm_raise_2, 1;", StringComparison.OrdinalIgnoreCase),
+            "THROW 消息应先求值并转义百分号，生成变量不能覆盖已有变量：" + dynamicSqlServer);
+        string dynamicMySql = Translate<Procedure>(DatabaseType.Postgres, DatabaseType.MySql, dynamicMessage);
+        Assert(Regex.IsMatch(dynamicMySql, @"SET __dbm_raise_2 = CONCAT\(\s*__dbm_raise_1\s*,\s*'%'\s*\);", RegexOptions.IgnoreCase)
+               && dynamicMySql.Contains("MESSAGE_TEXT=__dbm_raise_2;", StringComparison.OrdinalIgnoreCase),
+            "SIGNAL 应引用已求值的局部变量：" + dynamicMySql);
 
         // 非致命 level：不中断，目标库的呈现方式各不相同，必须拒绝而不是静默改变语义。
         AssertRejected<Procedure>(DatabaseType.Postgres, DatabaseType.SqlServer, """
@@ -618,8 +639,7 @@ internal static class PostgresRoutineChecks
             $$ LANGUAGE plpgsql;
             """, "Quoted parameter");
 
-        // EXCEPTION 块只有 Oracle / PostgreSQL 目标能保留语义；SQL Server 的 TRY/CATCH 不回滚，
-        // 拒绝原因见 CheckExceptionBlocks。这里顺带确认非 Oracle/PG 目标仍然被拦住。
+        // SQL Server 的 TRY/CATCH 无法保留 PostgreSQL 异常块的自动回滚语义。
         AssertRejected<Procedure>(DatabaseType.Postgres, DatabaseType.SqlServer, """
             CREATE OR REPLACE PROCEDURE p_ex(p_id integer) AS $$
             BEGIN
@@ -655,7 +675,7 @@ internal static class PostgresRoutineChecks
             """, "scalar function cannot contain");
     }
 
-    /// <summary>SELECT ... INTO &lt;变量&gt; 只有 T-SQL 生成器能正确表达，其它目标必须拒绝。</summary>
+    /// <summary>重新生成 SELECT INTO 变量时必须保留首行和无结果的赋值语义。</summary>
     private static void CheckSelectIntoIsTargetChecked()
     {
         const string definition = """
@@ -669,11 +689,7 @@ internal static class PostgresRoutineChecks
             $$ LANGUAGE plpgsql;
             """;
 
-        string sqlServer = Translate<Procedure>(DatabaseType.Postgres, DatabaseType.SqlServer, definition);
-        Assert(sqlServer.Contains("INTO @v_name", StringComparison.OrdinalIgnoreCase),
-            "SQL Server 应生成 SELECT ... INTO 变量：" + sqlServer);
-
-        foreach (DatabaseType target in new[] { DatabaseType.MySql, DatabaseType.Oracle })
+        foreach (DatabaseType target in new[] { DatabaseType.SqlServer, DatabaseType.MySql, DatabaseType.Oracle })
         {
             AssertRejected<Procedure>(DatabaseType.Postgres, target, definition, "SELECT ... INTO");
         }
@@ -886,8 +902,7 @@ internal static class PostgresRoutineChecks
     }
 
     /// <summary>
-    /// PL/pgSQL 的 EXCEPTION 段只在例程最外层转换：Oracle 的 EXCEPTION 段语义相同，
-    /// 而 T-SQL 的 TRY/CATCH 不回滚、MySQL 的 HANDLER 必须声明在块首，一律拒绝。
+    /// PL/pgSQL 最外层的 EXCEPTION 段需保留整块自动回滚的语义。
     /// </summary>
     private static void CheckExceptionBlocks()
     {
@@ -902,22 +917,13 @@ internal static class PostgresRoutineChecks
             $body$ LANGUAGE plpgsql;
             """;
 
-        string oracle = Translate<Procedure>(DatabaseType.Postgres, DatabaseType.Oracle, definition);
-
-        // Oracle 的异常段必须写在块的末尾：受保护语句在前，EXCEPTION 段在后。
-        Assert(Regex.IsMatch(oracle,
+        string postgres = Translate<Procedure>(DatabaseType.Postgres, DatabaseType.Postgres, definition);
+        Assert(Regex.IsMatch(postgres,
                 @"DELETE[\s\S]*INSERT INTO[\s\S]*EXCEPTION\s+WHEN OTHERS THEN[\s\S]*INSERT INTO",
                 RegexOptions.IgnoreCase),
-            "Oracle 必须先输出受保护语句、再输出 EXCEPTION 段：" + oracle);
-        Assert(Regex.IsMatch(oracle, @"WHEN OTHERS THEN\s+BEGIN", RegexOptions.IgnoreCase),
-            "Oracle 的处理器要放在 BEGIN ... END; 里：" + oracle);
+            "PostgreSQL 必须先输出受保护语句、再输出 EXCEPTION 段：" + postgres);
 
-        string postgres = Translate<Procedure>(DatabaseType.Postgres, DatabaseType.Postgres, definition);
-        Assert(postgres.Contains("EXCEPTION WHEN OTHERS THEN", StringComparison.OrdinalIgnoreCase),
-            "PostgreSQL 目标应保留 EXCEPTION 段：" + postgres);
-
-        // 空处理器（NULL;）在两个目标里都要落成可执行的一条语句。
-        string emptyHandler = Translate<Procedure>(DatabaseType.Postgres, DatabaseType.Oracle, """
+        string emptyHandler = Translate<Procedure>(DatabaseType.Postgres, DatabaseType.Postgres, """
             CREATE OR REPLACE PROCEDURE public.p_quiet(p_sql text) AS $body$
             BEGIN
               INSERT INTO log(msg) VALUES (p_sql);
@@ -926,11 +932,11 @@ internal static class PostgresRoutineChecks
             END;
             $body$ LANGUAGE plpgsql;
             """);
-        Assert(Regex.IsMatch(emptyHandler, @"WHEN OTHERS THEN\s+BEGIN\s+NULL;", RegexOptions.IgnoreCase),
-            "空处理器要补 NULL;，否则 Oracle 不允许空块：" + emptyHandler);
+        Assert(Regex.IsMatch(emptyHandler, @"WHEN OTHERS THEN\s+NULL;", RegexOptions.IgnoreCase),
+            "空处理器应保留 NULL;：" + emptyHandler);
 
         // 两条路径都返回的函数才能保留返回值契约。
-        string function = Translate<Function>(DatabaseType.Postgres, DatabaseType.Oracle, """
+        string function = Translate<Function>(DatabaseType.Postgres, DatabaseType.Postgres, """
             CREATE OR REPLACE FUNCTION public.f_safe(p_a varchar) RETURNS varchar AS $body$
             DECLARE
               v_r varchar(200);
@@ -946,6 +952,7 @@ internal static class PostgresRoutineChecks
             "处理器的 RETURN 不能丢：" + function);
 
         AssertRejected<Procedure>(DatabaseType.Postgres, DatabaseType.SqlServer, definition, "rolls back");
+        AssertRejected<Procedure>(DatabaseType.Postgres, DatabaseType.Oracle, definition, "rolls back");
         AssertRejected<Procedure>(DatabaseType.Postgres, DatabaseType.MySql, definition, "first statement of a block");
 
         // 常量条件不是标识符：以前 IF 1 = 1 会被整个加引用符，生成 IF "1 = 1" THEN。
@@ -955,8 +962,6 @@ internal static class PostgresRoutineChecks
               IF 1 = 1 THEN
                 INSERT INTO log(msg) VALUES ('x');
               END IF;
-            EXCEPTION WHEN OTHERS THEN
-              INSERT INTO log(msg) VALUES ('y');
             END;
             $body$ LANGUAGE plpgsql;
             """);
@@ -1003,16 +1008,6 @@ internal static class PostgresRoutineChecks
             $body$ LANGUAGE plpgsql;
             """, "single WHEN OTHERS");
 
-        // 处理器不返回时函数会在异常路径上漏掉返回值。
-        AssertRejected<Function>(DatabaseType.Postgres, DatabaseType.Oracle, """
-            CREATE OR REPLACE FUNCTION public.f_n(p_a varchar) RETURNS varchar AS $body$
-            BEGIN
-              RETURN p_a;
-            EXCEPTION WHEN OTHERS THEN
-              INSERT INTO log(msg) VALUES ('x');
-            END;
-            $body$ LANGUAGE plpgsql;
-            """, "on every path");
     }
 
     private static string Translate<T>(DatabaseType sourceType, DatabaseType targetType, string definition,

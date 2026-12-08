@@ -98,14 +98,14 @@
 > 2026-12-07：类型映射、引用符与 PostgreSQL 精度类型已修复并有确定性回归（`DataTypeConversionChecks` / `ScriptFidelityChecks` / `TriggerConversionChecks` / `PostgresRoutineChecks`）。带参数的 PostgreSQL 例程已纳入受限子集。以下为仍存在的缺口。
 
 - MySQL 触发器中 `SET NEW.col = ...` 无法解析（第三方 MySQL 语法包报 `extraneous input '.updated'`）。需要语法包更新或语句级预处理，暂以明确报错终止。
-- 带参数的 PL/pgSQL 例程已支持「直筒式子集 + `IF`/`ELSIF`/`ELSE` + `WHILE` / 裸 `LOOP` + `EXIT [WHEN]` / 整数 `FOR ... IN a..b` / 隐式游标 `FOR r IN SELECT ...`（仅 Oracle / PostgreSQL 目标） / 简单式与搜索式 `CASE` 语句 + 嵌套 `BEGIN ... END`」（DML / 赋值 / RETURN / DECLARE / 条件分支 / 三类循环 / 多路分支），`RAISE EXCEPTION`（字面量与 `USING MESSAGE = <表达式>`）已支持，正文表达式里的 `||` 拼接按目标改写（T-SQL `+`、MySQL `CONCAT(...)`、Oracle/PG 保留），例程最外层的 `EXCEPTION WHEN OTHERS THEN` 可在 Oracle / PostgreSQL 目标保留（空处理器补 `NULL;`）；仍不支持具名异常条件（`WHEN unique_violation` / `SQLSTATE`）、嵌套异常块、`RAISE` 的格式参数与 `ERRCODE/DETAIL/HINT`、非致命 `RAISE NOTICE/WARNING`、裸 `RAISE`、`RETURN QUERY`、游标变量与动态 SQL。具名条件需要跨方言错误码映射（PG `unique_violation` ↔ Oracle `DUP_VAL_ON_INDEX`）；格式参数需要按目标选择 `RAISERROR` 的 `%s`/`%d` 或显式拼接。
-- `EXCEPTION` 块目标为 SQL Server / MySQL 时一律拒绝：T-SQL 的 `TRY/CATCH` 不回滚被保护语句的改动，MySQL 的 `DECLARE ... HANDLER` 必须声明在块首（生成器按原位置输出会放错位置，且声明区还会重复输出一遍）。要支持 MySQL 需先让生成器把处理器提升到块的第一个语句位；要支持 SQL Server 需要显式插入 `XACT_ABORT`/`ROLLBACK` 语义，不能只换关键字。
+- 带参数的 PL/pgSQL 例程已支持「直筒式子集 + `IF`/`ELSIF`/`ELSE` + `WHILE` / 裸 `LOOP` + `EXIT [WHEN]` / 整数 `FOR ... IN a..b` / 隐式游标 `FOR r IN SELECT ...`（仅 Oracle / PostgreSQL 目标） / 简单式与搜索式 `CASE` 语句 + 嵌套 `BEGIN ... END`」（DML / 赋值 / RETURN / DECLARE / 条件分支 / 三类循环 / 多路分支），`RAISE EXCEPTION`（字面量与 `USING MESSAGE = <表达式>`）已支持，正文表达式里的 `||` 拼接按目标改写（T-SQL `+`、MySQL `CONCAT(...)`、Oracle/PG 保留），例程最外层的 `EXCEPTION WHEN OTHERS THEN` 可在 PostgreSQL 目标保留（空处理器补 `NULL;`）；仍不支持具名异常条件（`WHEN unique_violation` / `SQLSTATE`）、嵌套异常块、`RAISE` 的格式参数与 `ERRCODE/DETAIL/HINT`、非致命 `RAISE NOTICE/WARNING`、裸 `RAISE`、`RETURN QUERY`、游标变量与动态 SQL。具名条件需要跨方言错误码映射（PG `unique_violation` ↔ Oracle `DUP_VAL_ON_INDEX`）；格式参数可先改写为消息表达式。
+- 生成 Oracle / SQL Server / MySQL 的 `EXCEPTION` 等价块仍需实现整块自动回滚。MySQL 还需在块首声明处理器。
 - T-SQL 源的 `BEGIN TRY ... BEGIN CATCH` 解析已修（语法包把 TRY 与 CATCH 两个块都挂在 `sql_clauses()` 上，之前两条语句序列互换并重复）；生成到 Oracle / PostgreSQL 时结构正确，但 `PRINT` 仍映射成 `DBMS_OUTPUT` / `RAISE INFO`，属于"非致命输出"，与 `RAISERROR` 的语义仍需分开评估。
 - 隐式游标 `FOR r IN SELECT ...` 目前只支持 Oracle / PostgreSQL：T-SQL 与 MySQL 必须按结果列声明带类型的变量，而列类型不在例程定义里（要读源库元数据），因此拒绝。若后续接入结果集元数据，需要同时处理 `SELECT *` 的展开与 MySQL `DECLARE ... HANDLER FOR NOT FOUND` 的块首声明约束。
 - `ORDER BY` 列为待加固项：`ASC`/`DESC`/`NULLS` 与简单标识符排序键已保留并正确加引用符，但**表达式型排序键**（`LOWER(a.name) DESC`、`a.x + 1`）仍按源码原样输出，Oracle 目标需要注意大小写；表达式内部的标识符还没有走逐段引用符处理。
 - PL/pgSQL 正文里的 `::` 后置转换当前显式拒绝（提示改写成 `CAST(...)`）：自动改写需要按目标选择 `CAST` 的目标类型写法（MySQL 只接受 `SIGNED`/`CHAR`/`DECIMAL` 等，Oracle 的 `VARCHAR2` 需要长度），没有实例验证前不做猜测。残留的 `||` / `::` 由 `SourceSyntaxGuard` 统一拦截，避免生成"看起来可执行"的脚本。
 - `LANGUAGE sql` 中读取表的正文（`SELECT ... FROM ...`）尚未支持，需要 `RETURN (SELECT ...)` 生成能力。
-- `SELECT ... INTO <变量>` 只对 SQL Server 目标有效；MySQL / Oracle / PostgreSQL 生成器把 `INTO` 当建表名，需要区分「INTO 变量」与「INTO 表」。
+- `SELECT ... INTO <变量>` 暂停转换，需实现取得首行、无结果时置空的赋值语义。
 - MySQL 例程生成器不输出参数默认值，带默认值的例程转 MySQL 会被拒绝（保留调用契约优先于覆盖）。
 - PostgreSQL 触发器的正文存放在独立函数中，触发器本身必须依赖函数转换结果手工改写（当前显式拒绝）。
 - Oracle `SYSTIMESTAMP` → MySQL/SQLite 的精度与类型细节、`MINUS`、外连接 `(+)` 尚未纳入残留语法检查，遇到时可能仍需人工确认。

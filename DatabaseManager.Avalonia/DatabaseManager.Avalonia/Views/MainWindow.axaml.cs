@@ -2591,11 +2591,11 @@ https://github.com/liu4113231988/DatabaseManager
         // 右键未选中的行时先把该行置为当前选中，否则"复制选中行"会作用于上一次的旧选择；
         // 右键的行已在选中集合（含 Ctrl 多选）中时保留整组选择不动。
         if (e.Source is Visual source
-            && source.GetVisualAncestors().OfType<DataGridRow>().FirstOrDefault() is { } clickedRow
+            && source.GetSelfAndVisualAncestors().OfType<DataGridRow>().FirstOrDefault() is { } clickedRow
             && clickedRow.DataContext is QueryResultRow clickedItem
             && !grid.SelectedItems.Contains(clickedItem))
         {
-            grid.SelectedIndex = clickedRow.GetIndex();
+            grid.SelectedIndex = clickedRow.Index;
         }
 
         // 显式打开菜单（与对象树/标签头一致）：ContextMenu 在事件处理期间才构建，

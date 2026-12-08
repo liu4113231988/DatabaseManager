@@ -6,5 +6,6 @@
         public string State { get; set; }
         public TokenInfo ErrorCode { get; set; }
         public TokenInfo Content { get; set; }
+        public string MessageVariableName { get; set; }
     }
 }

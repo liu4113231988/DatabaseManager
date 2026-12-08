@@ -316,6 +316,7 @@ namespace SqlAnalyser.Core
                 bool isForLoop = false;
                 bool isIntegerIterate = false;
                 string iteratorName = null;
+                string endVariable = null;
 
                 if(loop.Type != LoopType.FOR)
                 {
@@ -334,7 +335,18 @@ namespace SqlAnalyser.Core
                         isIntegerIterate = true;
                         this.AppendLine($"DECLARE {iteratorName} INT;");
 
-                        if (!isReverse)
+                        if (loop.LoopCursorInfo.EndVariableName is string endName)
+                        {
+                            endVariable = "@" + endName;
+                            TokenInfo first = isReverse ? loop.LoopCursorInfo.StopValue : loop.LoopCursorInfo.StartValue;
+                            TokenInfo last = isReverse ? loop.LoopCursorInfo.StartValue : loop.LoopCursorInfo.StopValue;
+                            this.AppendLine($"SET {iteratorName}={first};");
+                            this.AppendLine($"DECLARE {endVariable} INT = {last};");
+                            this.AppendLine($"IF {iteratorName} IS NULL OR {endVariable} IS NULL");
+                            this.AppendLine("    THROW 50000, 'FOR loop bounds cannot be null', 1;");
+                            this.AppendLine($"WHILE {iteratorName}{(isReverse ? ">=" : "<=")}{endVariable}");
+                        }
+                        else if (!isReverse)
                         {
                             this.AppendLine($"SET {iteratorName}={loop.LoopCursorInfo.StartValue};");
                             this.AppendLine($"WHILE {iteratorName}<={loop.LoopCursorInfo.StopValue}");
@@ -353,6 +365,9 @@ namespace SqlAnalyser.Core
 
                 if(isForLoop && isIntegerIterate)
                 {
+                    if (endVariable != null)
+                        this.AppendLine($"IF {iteratorName}={endVariable} BREAK;");
+
                     this.AppendLine($"SET {iteratorName}= {iteratorName}{(isReverse? "-":"+")}1;");
                 }
 
@@ -501,6 +516,12 @@ namespace SqlAnalyser.Core
                 string objectType = drop.ObjectType.ToString().ToUpper();
 
                 this.AppendLine($"DROP {objectType} IF EXISTS {drop.ObjectName.NameWithSchema};");
+            }
+            else if (statement is RaiseErrorStatement { MessageVariableName: not null } throwingError)
+            {
+                string message = "@" + throwingError.MessageVariableName;
+                this.AppendLine($"DECLARE {message} nvarchar(2048) = REPLACE(CONVERT(nvarchar(max), {throwingError.Content}), N'%', N'%%');");
+                this.AppendLine($"THROW 50000, {message}, 1;");
             }
             else if (statement is RaiseErrorStatement error)
             {

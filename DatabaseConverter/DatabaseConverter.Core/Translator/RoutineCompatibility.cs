@@ -3,6 +3,7 @@ using SqlAnalyser.Core;
 using SqlAnalyser.Model;
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using System.Text.RegularExpressions;
 
@@ -169,10 +170,9 @@ namespace DatabaseConverter.Core
             else
                 throw Unsupported($"The body language '{language ?? "unspecified"}' is not converted; only SQL and PL/pgSQL bodies are supported.");
 
-            // SELECT ... INTO <variable> 只在 T-SQL 生成器里被当作变量赋值，
-            // PostgreSQL / MySQL / Oracle 的生成器会把它当成建表，必须拒绝。
-            if (target != DatabaseType.SqlServer && routine.Statements.Any(HasSelectInto))
-                throw Unsupported("SELECT ... INTO <variable> only converts to SQL Server; the other targets render INTO as a table name. Rewrite it as a scalar subquery assignment.");
+            // PL/pgSQL 的 SELECT INTO 取首行，无结果时把变量置空；当前生成器无法保留该行为。
+            if (routine.Statements.Any(HasSelectInto))
+                throw Unsupported("SELECT ... INTO <variable> needs first-row and no-row assignment semantics that the target generator cannot preserve. Rewrite it as a scalar subquery assignment.");
 
             // 隐式记录循环（FOR rec IN SELECT ...）只有 PostgreSQL / Oracle 有等价写法：
             // T-SQL 与 MySQL 必须按结果列逐个声明带类型的变量，而列类型不在例程定义里，
@@ -181,12 +181,11 @@ namespace DatabaseConverter.Core
                 && routine.Statements.Any(HasCursorForLoop))
                 throw new NotSupportedException("A FOR <record> IN <query> loop has no equivalent in the target: it needs one variable per selected column with its declared type, and that type is not in the routine definition. Rewrite the loop as an explicit cursor with typed variables, or convert it to PostgreSQL / Oracle.");
 
-            // PL/pgSQL 的异常处理器会回滚被保护语句做的改动；SQL Server 的 TRY/CATCH 不会，
-            // 生成出来是"看起来能跑、出错后数据不一致"的脚本。Oracle 的 EXCEPTION 段语义相同。
+            // PL/pgSQL 进入异常处理器前回滚整个受保护块。Oracle 和 SQL Server 的处理器不会做这一步。
             if (routine.Statements.Any(HasExceptionBlock))
             {
-                if (target == DatabaseType.SqlServer)
-                    throw new NotSupportedException("A PL/pgSQL EXCEPTION block rolls back the changes made by its guarded statements; SQL Server's TRY/CATCH does not roll back. Convert it to Oracle or PostgreSQL, or rewrite the recovery as explicit checks.");
+                if (target is DatabaseType.Oracle or DatabaseType.SqlServer)
+                    throw new NotSupportedException($"A PL/pgSQL EXCEPTION block rolls back all changes made by its guarded statements before running the handler. {target} does not automatically roll back the guarded block. Rewrite the recovery with explicit transaction handling or use PostgreSQL.");
 
                 if (target == DatabaseType.MySql)
                     throw new NotSupportedException("MySQL requires DECLARE ... HANDLER as the first statement of a block; the generator emits the handler in place, so the exception block cannot be reproduced. Rewrite the recovery as explicit checks, or convert to Oracle / PostgreSQL.");
@@ -215,6 +214,63 @@ namespace DatabaseConverter.Core
                         Value = new TokenInfo("NULL") { Type = TokenType.General }
                     });
                 }
+            }
+
+            if (target is DatabaseType.SqlServer or DatabaseType.MySql)
+            {
+                int messageIndex = 0;
+                int rangeIndex = 0;
+                var iteratorNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (Statement statement in EnumerateStatements(routine.Statements))
+                {
+                    if (target == DatabaseType.SqlServer && statement is CaseStatement @case
+                        && @case.Items[^1].Type != IfStatementType.ELSE)
+                        throw Unsupported("A CASE statement without ELSE raises CASE_NOT_FOUND when no branch matches. Add an explicit ELSE branch before converting to SQL Server.");
+
+                    if (statement is RaiseErrorStatement raise)
+                        raise.MessageVariableName = GetGeneratedVariableName(definition, "__dbm_raise_", ref messageIndex);
+
+                    if (statement is LoopStatement { LoopCursorInfo: { IsIntegerIterate: true } range })
+                    {
+                        if (target == DatabaseType.SqlServer && routine.Type == RoutineType.FUNCTION)
+                            throw Unsupported("SQL Server scalar functions cannot raise the error required for a null integer FOR bound. Use a procedure or rewrite the loop with explicit null handling.");
+
+                        if (!iteratorNames.Add(range.IteratorName.Symbol))
+                            throw Unsupported($"The FOR iterator '{range.IteratorName.Symbol}' is used by more than one loop. Use a distinct iterator name for each loop before converting to {target}.");
+
+                        range.EndVariableName = GetGeneratedVariableName(definition, "__dbm_for_end_", ref rangeIndex);
+                    }
+                }
+            }
+        }
+
+        private static string GetGeneratedVariableName(string definition, string prefix, ref int index)
+        {
+            string name;
+            do
+            {
+                name = prefix + (++index).ToString(CultureInfo.InvariantCulture);
+            } while (definition.IndexOf(name, StringComparison.OrdinalIgnoreCase) >= 0);
+
+            return name;
+        }
+
+        private static IEnumerable<Statement> EnumerateStatements(IEnumerable<Statement> statements)
+        {
+            foreach (Statement statement in statements)
+            {
+                yield return statement;
+
+                IEnumerable<Statement> children = statement switch
+                {
+                    IfStatement @if => @if.Items.SelectMany(item => item.Statements),
+                    CaseStatement @case => @case.Items.SelectMany(item => item.Statements),
+                    WhileStatement loop => loop.Statements,
+                    _ => Enumerable.Empty<Statement>()
+                };
+
+                foreach (Statement child in EnumerateStatements(children))
+                    yield return child;
             }
         }
 
@@ -258,7 +314,7 @@ namespace DatabaseConverter.Core
         private static bool IsSqlServerFunctionRestricted(Statement statement) => statement switch
         {
             InsertStatement or UpdateStatement or DeleteStatement or TruncateStatement => true,
-            SelectStatement select => !(select.Intos?.Count > 0),
+            SelectStatement => true,
             IfStatement @if => @if.Items.Any(item => item.Statements.Any(IsSqlServerFunctionRestricted)),
             CaseStatement @case => @case.Items.Any(item => item.Statements.Any(IsSqlServerFunctionRestricted)),
             WhileStatement @while => @while.Statements.Any(IsSqlServerFunctionRestricted),
@@ -813,6 +869,9 @@ namespace DatabaseConverter.Core
             }
             else
             {
+                TokenInfo firstBound = TranslateExpression(routine, body.Substring(index, rangeIndex - index), bodyStart + index);
+                TokenInfo lastBound = TranslateExpression(routine, body.Substring(rangeIndex + 2, loopIndex - rangeIndex - 2),
+                    bodyStart + rangeIndex + 2);
                 statement.LoopCursorInfo = new LoopCursorInfo
                 {
                     // 迭代变量保持不带目标前缀的裸名字：T-SQL 生成器会自己加 @，
@@ -820,9 +879,9 @@ namespace DatabaseConverter.Core
                     IteratorName = new TokenInfo(iterator),
                     IsIntegerIterate = true,
                     IsReverse = isReverse,
-                    StartValue = TranslateExpression(routine, body.Substring(index, rangeIndex - index), bodyStart + index),
-                    StopValue = TranslateExpression(routine, body.Substring(rangeIndex + 2, loopIndex - rangeIndex - 2),
-                        bodyStart + rangeIndex + 2)
+                    // PL/pgSQL 写 REVERSE 上界..下界，模型按下界..上界存储。
+                    StartValue = isReverse ? lastBound : firstBound,
+                    StopValue = isReverse ? firstBound : lastBound
                 };
             }
 
@@ -1155,7 +1214,7 @@ namespace DatabaseConverter.Core
         /// <summary>
         /// 只转换「中断并抛错」且消息可移植的形态：四个目标都有等价写法
         /// （PG <c>RAISE EXCEPTION</c> / Oracle <c>RAISE_APPLICATION_ERROR</c> /
-        /// MySQL <c>SIGNAL SQLSTATE</c> / T-SQL <c>RAISERROR(...,16,1)</c>）。
+        /// MySQL <c>SIGNAL SQLSTATE</c> / T-SQL <c>THROW</c>）。
         /// 支持 <c>RAISE EXCEPTION '字面量'</c> 与 <c>RAISE EXCEPTION USING MESSAGE = 表达式</c>；
         /// 格式参数、SQLSTATE 与其它 USING 选项一律拒绝。
         /// </summary>
@@ -1230,12 +1289,7 @@ namespace DatabaseConverter.Core
             target.Add(new RaiseErrorStatement
             {
                 Content = TranslateExpression(routine, text,
-                    messageOffset + (message.Length - message.TrimStart().Length)),
-
-                // T-SQL 的 RAISERROR 默认 severity 是 -1（非法值），而且 < 11 只算警告不会中断；
-                // 16 才是普通的用户错误，与 RAISE EXCEPTION 的中断语义一致。
-                Severity = "16",
-                State = "1"
+                    messageOffset + (message.Length - message.TrimStart().Length))
             });
         }
 

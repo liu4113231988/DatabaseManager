@@ -14,6 +14,7 @@
         public TokenInfo StopValue { get; set; }  
         public bool IsReverse { get; set; }
         public bool IsIntegerIterate { get; set; }
+        public string EndVariableName { get; set; }
         public SelectStatement SelectStatement { get; set; }
     }
 
