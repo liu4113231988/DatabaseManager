@@ -3,13 +3,20 @@ name: Publish release
 on:
   push:
     tags: ['v*']
+    branches: [master]
+    paths: [.github/release-notes/v1.4.1.md]
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
+
+# v1.4.1 can also be published from the release source branch. The
+# package/verify steps must finish before GitHub creates the tag or release.
+env:
+  RELEASE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || 'v1.4.1' }}
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: release-${{ github.ref_type == 'tag' && github.ref_name || 'v1.4.1' }}
   cancel-in-progress: false
 
 jobs:
@@ -25,11 +32,11 @@ jobs:
         run: |
           dotnet publish DatabaseManager.Avalonia/DatabaseManager.Avalonia/DatabaseManager.Avalonia.csproj -c Release -r win-x64 -p:DatabaseManagerNativeAot=true -p:UsedAvaloniaProducts= -warnaserror:NU1903,NU1904 -o artifacts/aot
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Compress-Archive -Path artifacts/aot/* -DestinationPath "artifacts/DatabaseManager-$env:GITHUB_REF_NAME-win-x64-aot.zip"
+          Compress-Archive -Path artifacts/aot/* -DestinationPath "artifacts/DatabaseManager-$env:RELEASE_TAG-win-x64-aot.zip"
       - name: Verify native release archive
         shell: pwsh
         run: |
-          Expand-Archive -LiteralPath "artifacts/DatabaseManager-$env:GITHUB_REF_NAME-win-x64-aot.zip" -DestinationPath artifacts/aot-verify
+          Expand-Archive -LiteralPath "artifacts/DatabaseManager-$env:RELEASE_TAG-win-x64-aot.zip" -DestinationPath artifacts/aot-verify
           .github/scripts/Test-NativeAot.ps1 artifacts/aot-verify
       - uses: actions/upload-artifact@v4
         with:
@@ -37,6 +44,8 @@ jobs:
           path: artifacts/*-win-x64-aot.zip
           if-no-files-found: error
   release:
+    permissions:
+      contents: write
     needs: windows-aot
     runs-on: ubuntu-latest
     steps:
@@ -46,10 +55,10 @@ jobs:
           dotnet-version: 10.0.x
       - name: Verify release version
         run: |
-          [[ "$GITHUB_REF" == refs/tags/v* ]]
+          [[ "$GITHUB_REF" == "refs/tags/$RELEASE_TAG" || ( "$GITHUB_REF" == refs/heads/master && "$RELEASE_TAG" == v1.4.1 ) ]]
           version=$(python3 -c "import xml.etree.ElementTree as E; print(E.parse('DatabaseManager.Avalonia/DatabaseManager.Avalonia/DatabaseManager.Avalonia.csproj').findtext('./PropertyGroup/Version'))")
-          test "$GITHUB_REF_NAME" = "v$version"
-          test -f ".github/release-notes/${GITHUB_REF_NAME}.md"
+          test "$RELEASE_TAG" = "v$version"
+          test -f ".github/release-notes/${RELEASE_TAG}.md"
       - name: Build and verify across platforms
         run: |
           dotnet build DatabaseManager.Avalonia/DatabaseManager.Avalonia.sln -c Release -p:UsedAvaloniaProducts=
@@ -71,27 +80,38 @@ jobs:
           test -z "$(find artifacts/win-x64 artifacts/linux-x64 -iname 'NPOI*.dll' -print -quit)"
           test ! -d artifacts/win-x64/Profiles
           test ! -d artifacts/linux-x64/Profiles
-          (cd artifacts/win-x64 && zip -qr "../DatabaseManager-${GITHUB_REF_NAME}-win-x64.zip" .)
-          tar -czf "artifacts/DatabaseManager-${GITHUB_REF_NAME}-linux-x64.tar.gz" -C artifacts/linux-x64 .
-          unzip -tq "artifacts/DatabaseManager-${GITHUB_REF_NAME}-win-x64.zip"
-          tar -tzf "artifacts/DatabaseManager-${GITHUB_REF_NAME}-linux-x64.tar.gz" > /dev/null
+          (cd artifacts/win-x64 && zip -qr "../DatabaseManager-${RELEASE_TAG}-win-x64.zip" .)
+          tar -czf "artifacts/DatabaseManager-${RELEASE_TAG}-linux-x64.tar.gz" -C artifacts/linux-x64 .
+          unzip -tq "artifacts/DatabaseManager-${RELEASE_TAG}-win-x64.zip"
+          tar -tzf "artifacts/DatabaseManager-${RELEASE_TAG}-linux-x64.tar.gz" > /dev/null
       - uses: actions/download-artifact@v4
         with:
           name: windows-aot
           path: artifacts
       - name: Verify AOT archive and hash release packages
         run: |
-          unzip -tq "artifacts/DatabaseManager-${GITHUB_REF_NAME}-win-x64-aot.zip"
-          (cd artifacts && sha256sum DatabaseManager-"${GITHUB_REF_NAME}"-* > SHA256SUMS.txt)
+          unzip -tq "artifacts/DatabaseManager-${RELEASE_TAG}-win-x64-aot.zip"
+          (cd artifacts && sha256sum DatabaseManager-"${RELEASE_TAG}"-* > SHA256SUMS.txt)
       - name: Publish GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          gh release create "$GITHUB_REF_NAME" \
-            "artifacts/DatabaseManager-${GITHUB_REF_NAME}-win-x64.zip" \
-            "artifacts/DatabaseManager-${GITHUB_REF_NAME}-win-x64-aot.zip" \
-            "artifacts/DatabaseManager-${GITHUB_REF_NAME}-linux-x64.tar.gz" \
+          set -euo pipefail
+          tag_args=(--verify-tag)
+          if [[ "$GITHUB_REF" == refs/heads/master ]]; then
+            tag_refs="$(git ls-remote --tags origin "refs/tags/$RELEASE_TAG" "refs/tags/$RELEASE_TAG^{}")"
+            if [[ -n "$tag_refs" ]]; then
+              existing="$(printf '%s\n' "$tag_refs" | tail -n 1 | cut -f1)"
+              [[ "$existing" == "$GITHUB_SHA" ]] || { echo "Existing tag points to a different commit"; exit 1; }
+            else
+              tag_args=(--target "$GITHUB_SHA")
+            fi
+          fi
+          gh release create "$RELEASE_TAG" \
+            "artifacts/DatabaseManager-${RELEASE_TAG}-win-x64.zip" \
+            "artifacts/DatabaseManager-${RELEASE_TAG}-win-x64-aot.zip" \
+            "artifacts/DatabaseManager-${RELEASE_TAG}-linux-x64.tar.gz" \
             artifacts/SHA256SUMS.txt \
-            --verify-tag --latest --title "DatabaseManager ${GITHUB_REF_NAME}" \
-            --notes-file ".github/release-notes/${GITHUB_REF_NAME}.md"
+            "${tag_args[@]}" --latest --title "DatabaseManager ${RELEASE_TAG}" \
+            --notes-file ".github/release-notes/${RELEASE_TAG}.md"
