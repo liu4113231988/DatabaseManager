@@ -770,7 +770,8 @@ namespace DatabaseInterpreter.Core
             string sql,
             CancellationToken cancellationToken,
             bool ignoreSchema = false,
-            int? commandTimeoutSeconds = null)
+            int? commandTimeoutSeconds = null,
+            bool preserveIdentifierCase = false)
         {
             if (this.DatabaseType == DatabaseType.Oracle)
             {
@@ -800,7 +801,7 @@ namespace DatabaseInterpreter.Core
 
             // Explicit reader mapping avoids DataTable.Load's reflection-based expression columns under Native AOT.
             // The table has no constraints, so the ignoreSchema merge behavior is preserved.
-            DataTableHelper.LoadFromReader(table, reader);
+            DataTableHelper.LoadFromReader(table, reader, preserveIdentifierCase);
 
             return table;
         }
@@ -955,7 +956,7 @@ namespace DatabaseInterpreter.Core
 
             string pagedSql = this.GetSqlForPagination(quotedTableName, strColumnNames, orderColumns, whereClause, pageNumber, pageSize);
 
-            DataTable dt = await this.GetDataTableAsync(connection, pagedSql, cancellationToken);
+            DataTable dt = await this.GetDataTableAsync(connection, pagedSql, cancellationToken, preserveIdentifierCase: true);
 
             var dtColumns = dt.Columns.OfType<DataColumn>();
 

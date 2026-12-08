@@ -346,15 +346,21 @@ namespace DatabaseConverter.Core
                 {
                     // Source filters contain source schema/table names. Query the mapped target
                     // names instead, then select by exact qualified identity.
-                    var targetFilter = new SchemaInfoFilter
+                    if (targetDbType == DatabaseType.MySql && targetSchemaInfo.Tables.Any(t =>
+                        !string.Equals(t.Schema, targetDbInterpreter.DefaultSchema, StringComparison.Ordinal)))
+                        throw new NotSupportedException("Select a connection to the mapped MySQL database before converting; its catalog is scoped to that database.");
+                    var groups = targetSchemaInfo.Tables.GroupBy(t => targetDbType == DatabaseType.Oracle ? t.Schema : null);
+                    var targetFilters = groups.Select(group => new SchemaInfoFilter
                     {
-                        TableNames = targetSchemaInfo.Tables.Select(t => t.Name).Distinct(StringComparer.Ordinal).ToArray(),
-                    };
+                        Schema = group.Key,
+                        TableNames = group.Select(t => t.Name).Distinct(StringComparer.Ordinal).ToArray(),
+                    }).ToArray();
                     targetInterpreterOption.ObjectFetchMode = DatabaseObjectFetchMode.Details;
                     try
                     {
-                        existingTables.UnionWith((await targetDbInterpreter.GetTablesAsync(targetFilter))
-                            .Select(t => MigrationColumnMap.TableKey(targetDbType, t.Schema, t.Name)));
+                        foreach (var filterForTarget in targetFilters)
+                            existingTables.UnionWith((await targetDbInterpreter.GetTablesAsync(filterForTarget))
+                                .Select(t => MigrationColumnMap.TableKey(targetDbType, t.Schema, t.Name)));
                         existingTables.IntersectWith(targetTables.Select(group => group.Key));
                         if (!dataModeOnly && !DbInterpreter.Setting.NotCreateIfExists && existingTables.Count != 0)
                         {
@@ -363,7 +369,9 @@ namespace DatabaseConverter.Core
                         }
                         if (!schemaModeOnly && existingTables.Count != 0)
                         {
-                            var existingColumns = new SchemaInfo { TableColumns = await targetDbInterpreter.GetTableColumnsAsync(targetFilter) };
+                            var existingColumns = new SchemaInfo();
+                            foreach (var filterForTarget in targetFilters)
+                                existingColumns.TableColumns.AddRange(await targetDbInterpreter.GetTableColumnsAsync(filterForTarget));
                             var translator = new ColumnTranslator(sourceDbInterpreter, targetDbInterpreter, Array.Empty<TableColumn>());
                             foreach (var table in targetSchemaInfo.Tables.Where(t => existingTables.Contains(MigrationColumnMap.TableKey(targetDbType, t.Schema, t.Name))))
                             {
@@ -374,6 +382,7 @@ namespace DatabaseConverter.Core
                                     if (!MigrationColumnMap.IsGenerated(found))
                                         translator.RequireCompatibleDestination(wanted, found);
                                     DataTypeHelper.SetDataTypeInfoToTableColumn(DataTypeHelper.GetDataTypeInfoByTableColumn(found), wanted);
+                                    wanted.Order = found.Order;
                                     wanted.IsIdentity = found.IsIdentity;
                                     wanted.ComputeExp = found.ComputeExp;
                                     wanted.IsGeneratedAlways = found.IsGeneratedAlways;
@@ -403,8 +412,15 @@ namespace DatabaseConverter.Core
                             ?? throw new NotSupportedException($"Target table {key.Schema}.{key.Name} is missing from the conversion plan.");
                         if (dataModeOnly && executeScriptOnTargetServer && !existingTables.Contains(key))
                             throw new NotSupportedException($"Target table {key.Schema}.{key.Name} does not exist. Create its structure first.");
-                        _ = MigrationColumnMap.Pair(MigrationColumnMap.ColumnsFor(sourceSchemaInfo, sourceDbType, sourceTable),
+                        var pairs = MigrationColumnMap.Pair(MigrationColumnMap.ColumnsFor(sourceSchemaInfo, sourceDbType, sourceTable),
                             MigrationColumnMap.ColumnsFor(targetSchemaInfo, targetDbType, table), $"{table.Schema}.{table.Name}");
+                        var identity = pairs.FirstOrDefault(pair => pair.Target.IsIdentity).Target;
+                        if (identity != null && targetDbType == DatabaseType.SqlServer &&
+                            (!this.Option.BulkCopy || !executeScriptOnTargetServer))
+                            throw new NotSupportedException($"The mapping to {table.Schema}.{table.Name}.{identity.Name} must preserve identity values. Use SQL Server bulk copy, or prepare a target column without identity.");
+                        if (identity != null && targetDbType == DatabaseType.Oracle &&
+                            pairs.Any(pair => pair.Target.IsIdentity && pair.Target.IsGeneratedAlways))
+                            throw new NotSupportedException($"Target table {table.Schema}.{table.Name} has a GENERATED ALWAYS identity. Copying would regenerate source keys; use a BY DEFAULT identity target.");
                     }
                 }
 
@@ -765,40 +781,11 @@ namespace DatabaseConverter.Core
 
         private async Task SyncData(DbInterpreter sourceDbInterpreter, DbInterpreter targetDbInterpreter, DbConnection dbConnection, SchemaInfo sourceSchemaInfo, SchemaInfo targetSchemaInfo, DbScriptGenerator targetDbScriptGenerator, DbConvertResult result, CancellationToken cancellationToken)
         {
-            var sourceDbType = sourceDbInterpreter.DatabaseType;
-            var targetDbType = targetDbInterpreter.DatabaseType;
-
-            GenerateScriptMode mode = this.Option.GenerateScriptMode;
-
-            bool schemaModeOnly = mode == GenerateScriptMode.Schema;
-            bool dataModeOnly = mode == GenerateScriptMode.Data;
-
-            var sourceInterpreterOption = sourceDbInterpreter.Option;
-            var targetInterpreterOption = targetDbInterpreter.Option;
-
+            bool schemaModeOnly = this.Option.GenerateScriptMode == GenerateScriptMode.Schema;
             bool executeScriptOnTargetServer = this.Option.ExecuteScriptOnTargetServer;
-            bool generateIdentity = targetInterpreterOption.TableScriptsGenerateOption.GenerateIdentity;
 
             if (!this.hasError && !schemaModeOnly && sourceSchemaInfo.Tables.Count > 0)
             {
-                if (targetDbType == DatabaseType.Oracle && generateIdentity)
-                {
-                    if (!targetDbInterpreter.IsLowDbVersion())
-                    {
-                        sourceDbInterpreter.Option.ExcludeIdentityForData = true;
-                        targetDbInterpreter.Option.ExcludeIdentityForData = true;
-                    }
-                }
-
-                List<TableColumn> identityTableColumns = new List<TableColumn>();
-
-                if (generateIdentity)
-                {
-                    identityTableColumns = targetSchemaInfo.TableColumns.Where(item => item.IsIdentity).ToList();
-                }
-
-                //await this.SetIdentityEnabled(identityTableColumns, targetDbInterpreter, targetDbScriptGenerator, dbConnection, transaction, false);
-
                 DbInterpreter.DataReadHandler readHandler = null;
                 if (executeScriptOnTargetServer || targetDbInterpreter.Option.ScriptOutputMode.HasFlag(GenerateScriptOutputMode.WriteToFile))
                 {
@@ -908,7 +895,6 @@ namespace DatabaseConverter.Core
                 try { await sourceDbScriptGenerator.GenerateDataScriptsAsync(sourceSchemaInfo); }
                 finally { if (readHandler != null) sourceDbInterpreter.OnDataRead -= readHandler; }
 
-                //await this.SetIdentityEnabled(identityTableColumns, targetDbInterpreter, targetDbScriptGenerator, dbConnection, transaction, true);
             }
         }
 

@@ -93,3 +93,4 @@
 - “仅数据”使用已有目标表的真实属性。“不重复创建”只从建表脚本剔除目标已存在的表，不从源端读取计划中删除相同的表或列。普通 INSERT 配对的列名和值使用相同的目标列顺序；批量方式只传已映射的可写列。校验缺列不会只比较交集后报告成功。
 - PostgreSQL 已有 IDENTITY ALWAYS 的普通 INSERT 用 OVERRIDING SYSTEM VALUE 保留源键值；生成列由目标计算。对无默认值、无源映射的目标新增必填列，须调整结构后再复制。
 - 对照测试包含 SQLite 列重排、缺列以及 PostgreSQL 跨 Schema 同名表、表名重映射、大小写不同列、普通及批量复制、生成列和 identity。SQL Server/MySQL/Oracle 等其余引擎走相同映射逻辑，并覆盖配置和脚本回归，不等于所有引擎均做了真实实例联调。
+- SQL Server 目标若要保留 identity，选批量复制（显式保留源键）；普通 INSERT/脚本模式会拒绝静默重生成。Oracle 新建 BY DEFAULT identity 不再丢弃源键；已有 GENERATED ALWAYS identity 会在预检明确提示，不自动修改原表。

@@ -677,7 +677,7 @@ namespace DatabaseConverter.Core
             return computeExp;
         }
 
-        private async void CheckComputeExpression()
+        private void CheckComputeExpression()
         {
             IEnumerable<Function> customFunctions = this.SourceSchemaInfo?.Functions;
 
@@ -699,7 +699,7 @@ namespace DatabaseConverter.Core
 
                     bool setToNull = false;
 
-                    var tableColumns = this.columns.Where(item => item.TableName == column.TableName);
+                    var tableColumns = this.columns.Where(item => item.Schema == column.Schema && item.TableName == column.TableName);
 
                     bool isReferToSpecialDataType = tableColumns.Any(item => item.Name != column.Name
                                             && DataTypeHelper.IsSpecialDataType(item.DataType)
@@ -714,7 +714,7 @@ namespace DatabaseConverter.Core
                     {
                         if (customFunctions == null || customFunctions.Count() == 0)
                         {
-                            customFunctions = await this.sourceDbInterpreter.GetFunctionsAsync();
+                            customFunctions = this.sourceDbInterpreter.GetFunctionsAsync().GetAwaiter().GetResult();
                         }
 
                         if (customFunctions != null)

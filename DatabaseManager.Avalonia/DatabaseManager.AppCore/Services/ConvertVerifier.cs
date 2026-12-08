@@ -60,10 +60,21 @@ internal sealed class ConvertVerifier
             return results;
         }
 
-        var targetSchema = await _target.GetSchemaInfoAsync(new SchemaInfoFilter
+        var targetSchema = new SchemaInfo();
+        var targetScopes = _sourceSchema.Tables.GroupBy(table => _target.DatabaseType == DatabaseType.Oracle
+            ? SchemaInfoHelper.GetMappedSchema(table.Schema, _schemaMappings) ?? table.Schema
+            : null);
+        foreach (var scope in targetScopes)
         {
-            DatabaseObjectType = DatabaseObjectType.Table | DatabaseObjectType.Column | DatabaseObjectType.PrimaryKey,
-        });
+            var info = await _target.GetSchemaInfoAsync(new SchemaInfoFilter
+            {
+                Schema = scope.Key,
+                TableNames = scope.Select(table => table.Name).Distinct(StringComparer.Ordinal).ToArray(),
+                DatabaseObjectType = DatabaseObjectType.Table | DatabaseObjectType.Column | DatabaseObjectType.PrimaryKey,
+            });
+            targetSchema.Tables.AddRange(info.Tables);
+            targetSchema.TableColumns.AddRange(info.TableColumns);
+        }
 
         using var sourceConnection = _source.CreateConnection();
         using var targetConnection = _target.CreateConnection();
