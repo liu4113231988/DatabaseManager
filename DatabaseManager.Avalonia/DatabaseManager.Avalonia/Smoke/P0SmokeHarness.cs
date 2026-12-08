@@ -121,6 +121,7 @@ public static class P0SmokeHarness
                 throw new InvalidOperationException("Result grid must use reflection-free template columns.");
             await Capture(new RecordEditorWindow(tab, tab.Rows[0], item), "record");
             await Capture(new ResultCompareWindow(tab.ResultSnapshots.ToArray()), "compare");
+            await CaptureResultAreaAsync();
             var server = new ConnectionItem { Id = "postgres-profile", Name = "数据库切换测试", DatabaseType = "Postgres", Database = "app_db", Group = "生产环境" };
             var serverConnections = new FixtureConnections(server, item) { ReadGate = new() };
             var serverQuery = new DefaultQueryService(serverConnections);
@@ -374,6 +375,53 @@ public static class P0SmokeHarness
             bitmap.Render(window);
             bitmap.Save(Path.Combine(output, name + ".png"), new PngBitmapEncoderOptions());
             window.Close();
+        }
+
+        // 结果区回归：多个结果集时标签条必须排成一行，单元格文字必须垂直居中（两者都曾是实际缺陷）。
+        async Task CaptureResultAreaAsync()
+        {
+            var schemaService = new DefaultDbSchemaService(connections);
+            var resultVm = new MainWindowViewModel(schemaService, connections, query,
+                new DefaultDataEditService(connections), new ObjectsExplorerViewModel(schemaService),
+                new QueryEditorViewModel(query));
+            await resultVm.InitializeAsync();
+            var shell = new MainWindow { DataContext = resultVm };
+            var content = shell.Content;
+            shell.Content = null;
+            var window = new Window { DataContext = resultVm, Content = content, Width = 1200, Height = 900 };
+            await Capture(window, "result-tabs", null, async () =>
+            {
+                var queryTab = resultVm.OpenSqlInNewTab(item.Name, "SELECT * FROM sample; SELECT * FROM sample; SELECT * FROM sample;", item.Database)
+                    ?? throw new InvalidOperationException("The result area fixture could not open a query tab for the test connection.");
+                await queryTab.ExecuteAsync();
+                await Task.Delay(300);
+                if (queryTab.ResultSnapshots.Count != 3)
+                    throw new InvalidOperationException($"The result area fixture must produce three result sets, got {queryTab.ResultSnapshots.Count}: {queryTab.StatusMessage}");
+
+                // 窗口内容已从 shell 剥离，MainWindow 的列监听找不到网格；这里直接按共享助手重建列。
+                var grid = window.GetVisualDescendants().OfType<DataGrid>().FirstOrDefault(g => g.Name == "QueryResultGrid")
+                    ?? throw new InvalidOperationException($"Result grid not found ({window.GetVisualDescendants().OfType<DataGrid>().Count()} grids rendered).");
+                Controls.ResultGridHelper.RebuildColumns(grid, queryTab);
+                await Task.Delay(300);
+
+                var strips = window.GetVisualDescendants().OfType<TabControl>().ToArray();
+                var strip = strips.FirstOrDefault(t => ReferenceEquals(t.ItemsSource, queryTab.ResultSnapshots))
+                    ?? throw new InvalidOperationException($"Result tab strip not found ({strips.Length} tab controls rendered).");
+                var headers = strip.GetVisualDescendants().OfType<TabItem>().Where(t => t.IsEffectivelyVisible).ToArray();
+                if (headers.Length != 3 || headers.Select(t => Math.Round(t.Bounds.Y)).Distinct().Count() != 1)
+                    throw new InvalidOperationException($"Result tabs must stay on a single row instead of wrapping (visible={headers.Length}).");
+
+                var cells = grid.GetVisualDescendants().OfType<DataGridCell>().Where(c => c.IsEffectivelyVisible).ToArray();
+                var cell = cells.FirstOrDefault(c => c.GetVisualDescendants().OfType<Control>()
+                        .Any(x => x is TextBlock { Text.Length: > 0 } or TextBox { Text.Length: > 0 }))
+                    ?? throw new InvalidOperationException(
+                        $"No realized result cell with text (cells={cells.Length}, rows={grid.GetVisualDescendants().OfType<DataGridRow>().Count()}, items={grid.ItemsSource?.Cast<object>().Count()}, gridBounds={grid.Bounds.Height}).");
+                var body = cell.GetVisualDescendants().OfType<Control>()
+                    .First(x => x is TextBlock { Text.Length: > 0 } or TextBox { Text.Length: > 0 });
+                var center = body.TranslatePoint(new Point(0, body.Bounds.Height / 2), cell)?.Y;
+                if (center is null || Math.Abs(center.Value - cell.Bounds.Height / 2) > 2)
+                    throw new InvalidOperationException("Result cell text must be vertically centered inside its row.");
+            });
         }
     }
     private static async Task VerifySqlServerLoginMetadataAsync()

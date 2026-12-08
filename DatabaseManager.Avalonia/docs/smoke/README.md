@@ -1,5 +1,14 @@
 # 冒烟测试截图索引
 
+## 2026-12-08 结果区单元格垂直居中与结果标签单行排布
+
+- 查询结果网格的文字此前贴着 24px 行的上沿（Semi 主题默认顶对齐 + 模板列 TextBlock 拉伸）。全局 `DataGridCell` 样式改为 `VerticalContentAlignment=Center`，共享列助手 `ResultGridHelper` 的 TextBlock 与行内编辑 TextBox 一并垂直居中（TextBox 收回 MinHeight/Padding，避免在 24px 行内被裁切）。
+- 多结果集的结果标签条原先套在 `MaxWidth=300` 的 TabControl 里，三个标签就被主题默认的 WrapPanel 折成两行。改为「单行 ItemsPanel（新增 `TabControl.singleline` 样式）+ 横向滚动的 ScrollViewer + 右侧按钮固定」，标签再多也保持一行，超宽时横向滚动。
+- 新增 P0 冒烟夹具 `result-tabs`：SQLite 临时库执行三条 SELECT 产生三个结果集，断言三个 TabItem 同一行（Y 相同）且首个含文本单元格内容与行中心偏差 ≤ 2px；落盘 `result-tabs.png`。
+- 本轮 Release 解决方案构建、完整回归（`All regression checks passed.`）与 Windows `--smoke --p0` 均通过。
+
+![结果区：标签单行、单元格垂直居中](result-tabs.png)
+
 ## 2026-12-07 数据库转换映射与日志
 
 Windows 隔离窗口检查覆盖自动映射显示、新增、编辑、删除、重新打开后保留映射，以及实时追加日志后的跨行选择。使用模拟连接和日志生成本地截图 `conversion-schema-mapping.png` 和 `conversion-log.png`。

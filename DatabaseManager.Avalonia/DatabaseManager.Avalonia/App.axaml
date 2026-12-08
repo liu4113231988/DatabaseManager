@@ -417,6 +417,21 @@
 		<Style Selector="DataGridRow">
 			<Setter Property="MinHeight" Value="24" />
 		</Style>
+		<!--
+			单元格内容垂直居中：主题默认把内容顶对齐，24px 行里文字会贴着上沿、下方留空。
+			DataGridTextColumn 与模板列（结果网格的 TextBlock/TextBox）都走 ContentPresenter，一处设置全部生效。
+		-->
+		<Style Selector="DataGridCell">
+			<Setter Property="VerticalContentAlignment" Value="Center" />
+		</Style>
+		<!-- 单行标签条：TabControl 默认 WrapPanel 会在宽度受限时把标签折成第二行 -->
+		<Style Selector="TabControl.singleline">
+			<Setter Property="ItemsPanel">
+				<ItemsPanelTemplate>
+					<StackPanel Orientation="Horizontal" />
+				</ItemsPanelTemplate>
+			</Setter>
+		</Style>
 
 		<!-- GroupBox / Expander：VS 风格扁平方框 -->
 		<Style Selector="GroupBox">

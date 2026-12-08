@@ -33,7 +33,12 @@ public static class ResultGridHelper
                 MinWidth = 40,
                 CellTemplate = editableColumn
                     ? new FuncDataTemplate<QueryResultRow>((row, _) => CreateEditor(row, column))
-                    : new FuncDataTemplate<QueryResultRow>((row, _) => new TextBlock { Text = row?[column] }),
+                    : new FuncDataTemplate<QueryResultRow>((row, _) => new TextBlock
+                    {
+                        Text = row?[column],
+                        // 单元格里只占文本高度并垂直居中，避免 Stretch 时文字贴在行上沿。
+                        VerticalAlignment = global::Avalonia.Layout.VerticalAlignment.Center,
+                    }),
             });
         }
     }
@@ -45,6 +50,10 @@ public static class ResultGridHelper
             Text = row?[column] ?? string.Empty,
             VerticalAlignment = global::Avalonia.Layout.VerticalAlignment.Stretch,
             HorizontalAlignment = global::Avalonia.Layout.HorizontalAlignment.Stretch,
+            // 全局 TextBox 样式按 26px 高设计，放进 24px 行会被裁切；这里收回到行内并垂直居中。
+            MinHeight = 0,
+            Padding = new global::Avalonia.Thickness(4, 0),
+            VerticalContentAlignment = global::Avalonia.Layout.VerticalAlignment.Center,
         };
 
         void Commit()

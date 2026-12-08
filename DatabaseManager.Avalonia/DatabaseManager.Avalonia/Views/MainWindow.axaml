@@ -604,15 +604,25 @@
                                             BorderBrush="{DynamicResource AppBorderBrush}" BorderThickness="0,1,0,1"
                                             Padding="6,3" Margin="0">
                                         <StackPanel Spacing="4">
-                                        <WrapPanel Orientation="Horizontal">
-                                            <TabControl ItemsSource="{Binding ResultSnapshots}" SelectedItem="{Binding SelectedResultSnapshot}" MinWidth="150" MaxWidth="300">
-                                                <TabControl.ItemTemplate><DataTemplate><TextBlock Text="{Binding Title}" /></DataTemplate></TabControl.ItemTemplate>
-                                                <TabControl.ContentTemplate><DataTemplate><Border /></DataTemplate></TabControl.ContentTemplate>
-                                            </TabControl>
-                                            <Button Classes="compact" Content="固定快照" Command="{Binding PinResultCommand}" />
-                                            <Button Classes="compact" Content="清除固定" Command="{Binding RemovePinnedResultsCommand}" />
-                                            <Button Classes="compact" Content="对照" Click="QueryCompareResults_Click" />
-                                        </WrapPanel>
+                                        <!-- 结果标签条：标签始终排成一行，超出宽度时横向滚动（原先 MaxWidth=300 会强制折行） -->
+                                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6">
+                                            <ScrollViewer Grid.Column="0"
+                                                          HorizontalScrollBarVisibility="Auto"
+                                                          VerticalScrollBarVisibility="Disabled">
+                                                <TabControl Classes="singleline"
+                                                            ItemsSource="{Binding ResultSnapshots}"
+                                                            SelectedItem="{Binding SelectedResultSnapshot}">
+                                                    <TabControl.ItemTemplate><DataTemplate><TextBlock Text="{Binding Title}" VerticalAlignment="Center" /></DataTemplate></TabControl.ItemTemplate>
+                                                    <TabControl.ContentTemplate><DataTemplate><Border /></DataTemplate></TabControl.ContentTemplate>
+                                                </TabControl>
+                                            </ScrollViewer>
+                                            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="4"
+                                                        VerticalAlignment="Center">
+                                                <Button Classes="compact" Content="固定快照" Command="{Binding PinResultCommand}" />
+                                                <Button Classes="compact" Content="清除固定" Command="{Binding RemovePinnedResultsCommand}" />
+                                                <Button Classes="compact" Content="对照" Click="QueryCompareResults_Click" />
+                                            </StackPanel>
+                                        </Grid>
                                         <StackPanel Orientation="Horizontal" Spacing="4" x:Name="QueryFilterBar">
                                             <TextBlock Text="筛选/排序" VerticalAlignment="Center" FontSize="11"
                                                        FontWeight="SemiBold" Opacity="0.75" Margin="0,0,6,0" />
