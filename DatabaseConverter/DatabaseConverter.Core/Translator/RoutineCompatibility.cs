@@ -11,7 +11,7 @@ namespace DatabaseConverter.Core
 {
     // Keep target capabilities explicit. When a routine's result contract cannot
     // be represented, do not publish an executable-looking but incorrect script.
-    internal static class RoutineCompatibility
+    internal static partial class RoutineCompatibility
     {
         private const string ExpressionPrefix = "SELECT ";
 
@@ -106,7 +106,10 @@ namespace DatabaseConverter.Core
             }
 
             if (source == DatabaseType.SqlServer && target == DatabaseType.Postgres && routine.Type == RoutineType.PROCEDURE)
+            {
+                PrepareSqlServerCursor(routine, definition);
                 ValidateSqlServerProcedure(routine.Statements);
+            }
         }
 
         private static void ValidateSqlServerProcedure(IEnumerable<Statement> statements)
@@ -120,8 +123,8 @@ namespace DatabaseConverter.Core
                         throw new NotSupportedException("A SQL Server procedure result set is not a PostgreSQL CALL result. Rewrite it as a table-returning function or use an explicit refcursor contract.");
                     case ReturnStatement { Value: not null }:
                         throw new NotSupportedException("SQL Server procedure RETURN status is not a PostgreSQL CALL status. Use an explicit output parameter and update callers.");
-                    case DeclareCursorStatement:
-                        throw new NotSupportedException("T-SQL cursor options and @@FETCH_STATUS require an explicit PostgreSQL cursor/FOUND rewrite.");
+                    case DeclareCursorStatement { SqlServerCursorSyntax: null }:
+                        throw UnsupportedCursor("the declaration has no verified source syntax");
                     case TransactionStatement:
                         throw new NotSupportedException("T-SQL nested transaction semantics require an explicit PostgreSQL rewrite.");
                     case CallStatement { IsExecuteSql: true }:

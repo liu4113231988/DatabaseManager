@@ -538,7 +538,8 @@ namespace SqlAnalyser.Core
             {
                 StringBuilder sb = new StringBuilder();
 
-                sb.Append($"DECLARE {declareCursor.CursorName} CURSOR{(declareCursor.SelectStatement != null ? " FOR" : "")}");
+                string scroll = declareCursor.PostgreSqlNoScroll ? "NO SCROLL " : "";
+                sb.Append($"DECLARE {declareCursor.CursorName} {scroll}CURSOR{(declareCursor.SelectStatement != null ? " FOR" : "")}");
 
                 if (!(this.Option != null && this.Option.NotBuildDeclareStatement))
                 {
@@ -564,7 +565,23 @@ namespace SqlAnalyser.Core
             }
             else if (statement is FetchCursorStatement fetchCursor)
             {
-                if (fetchCursor.Variables.Count > 0)
+                if (fetchCursor.PostgreSqlStatusVariable != null)
+                {
+                    string target = fetchCursor.Variables[0].Symbol;
+                    string buffer = fetchCursor.PostgreSqlBufferVariable;
+                    string status = fetchCursor.PostgreSqlStatusVariable;
+                    // FETCH INTO clears its destinations at EOF in PostgreSQL. Only copy
+                    // the buffered value on success; a successfully fetched NULL must be copied.
+                    this.AppendLine($"DECLARE {buffer} {target}%TYPE;");
+                    this.AppendLine("BEGIN");
+                    this.IncreaseLevel();
+                    this.AppendLine($"FETCH NEXT FROM {fetchCursor.CursorName} INTO {buffer};");
+                    this.AppendLine($"{status} := FOUND;");
+                    this.AppendLine($"IF {status} THEN {target} := {buffer}; END IF;");
+                    this.DecreaseLevel();
+                    this.AppendLine("END;");
+                }
+                else if (fetchCursor.Variables.Count > 0)
                 {
                     this.AppendLine($"FETCH {fetchCursor.CursorName} INTO {string.Join(",", fetchCursor.Variables)};");
                 }

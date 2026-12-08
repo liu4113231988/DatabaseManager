@@ -109,7 +109,12 @@ namespace DatabaseConverter.Core
                 dbObj.Definition = definition;
                 var analysed = this.GetSqlAnalyser(this.sourceDbType, definition).Analyse<T>();
                 if (analysed.HasError)
+                {
+                    if (typeof(T) == typeof(Procedure) && this.sourceDbType == DatabaseType.SqlServer
+                        && this.targetDbType == DatabaseType.Postgres)
+                        RoutineCompatibility.CheckSqlServerCursorParseFailure(definition);
                     throw new FormatException(this.ParseSqlSyntaxError(analysed.Error, definition).ToString());
+                }
                 if (analysed.Script == null)
                     throw new NotSupportedException("The source definition could not be parsed as the selected database object.");
 

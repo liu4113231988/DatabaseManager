@@ -174,6 +174,40 @@ namespace SqlAnalyser.Core
             this.SetRoutineParameters(script, proc.procedure_param());
 
             this.SetScriptBody(script, proc.sql_clauses());
+
+            if (this.Content.IndexOf("CURSOR", StringComparison.OrdinalIgnoreCase) >= 0)
+                script.SqlServerCursorUnsupportedSyntax = FindUnsupportedCursorClause(proc);
+        }
+
+        // Some other T-SQL constructs have parse nodes but no portable model node.
+        // Do not accept a cursor shape if one of those statements was silently dropped.
+        private static string FindUnsupportedCursorClause(IParseTree tree)
+        {
+            if (tree is Sql_clausesContext or Dml_clauseContext or Cfl_statementContext or Another_statementContext)
+            {
+                for (int i = 0; i < tree.ChildCount; i++)
+                {
+                    var child = tree.GetChild(i);
+                    bool supported = child switch
+                    {
+                        ITerminalNode terminal => terminal.GetText() == ";",
+                        Another_statementContext or Dml_clauseContext or Cfl_statementContext => true,
+                        Select_statement_standaloneContext or Select_statementContext or Update_statementContext => true,
+                        Block_statementContext or While_statementContext or If_statementContext => true,
+                        Declare_statementContext or Set_statementContext or Cursor_statementContext => true,
+                        _ => false
+                    };
+                    if (!supported)
+                        return child.GetType().Name.Replace("Context", "");
+                }
+            }
+            for (int i = 0; i < tree.ChildCount; i++)
+            {
+                var unsupported = FindUnsupportedCursorClause(tree.GetChild(i));
+                if (unsupported != null)
+                    return unsupported;
+            }
+            return null;
         }
 
         private void SetScriptBody(CommonScript script, Sql_clausesContext[] clauses)
@@ -1877,6 +1911,7 @@ namespace SqlAnalyser.Core
                     {
                         OpenCursorStatement openCursorStatement = new OpenCursorStatement();
                         openCursorStatement.CursorName = new TokenInfo(name) { Type = TokenType.CursorName };
+                        openCursorStatement.SqlServerCursorSyntax = string.Join(" ", CursorSyntaxTokens(node, name));
 
                         statement = openCursorStatement;
                     }
@@ -1884,6 +1919,7 @@ namespace SqlAnalyser.Core
                     {
                         CloseCursorStatement closeCursorStatement = new CloseCursorStatement();
                         closeCursorStatement.CursorName = new TokenInfo(name) { Type = TokenType.CursorName };
+                        closeCursorStatement.SqlServerCursorSyntax = string.Join(" ", CursorSyntaxTokens(node, name));
 
                         statement = closeCursorStatement;
                     }
@@ -1891,6 +1927,7 @@ namespace SqlAnalyser.Core
                     {
                         DeallocateCursorStatement deallocateCursorStatement = new DeallocateCursorStatement();
                         deallocateCursorStatement.CursorName = new TokenInfo(name) { Type = TokenType.CursorName };
+                        deallocateCursorStatement.SqlServerCursorSyntax = string.Join(" ", CursorSyntaxTokens(node, name));
 
                         statement = deallocateCursorStatement;
                     }
@@ -1900,6 +1937,7 @@ namespace SqlAnalyser.Core
                     FetchCursorStatement fetchCursorStatement = new FetchCursorStatement();
 
                     fetchCursorStatement.CursorName = new TokenInfo(fetch.cursor_name()) { Type = TokenType.CursorName };
+                    fetchCursorStatement.SqlServerCursorSyntax = string.Join(" ", CursorSyntaxTokens(fetch, fetch.cursor_name()));
 
                     foreach (var fc in fetch.children)
                     {
@@ -1942,9 +1980,26 @@ namespace SqlAnalyser.Core
             if (select != null)
             {
                 statement.SelectStatement = this.ParseSelectStatement(select).FirstOrDefault();
+                statement.SqlServerCursorSyntax = string.Join(" ", CursorSyntaxTokens(node, node.cursor_name(), node.select_statement_standalone() ?? cursor?.select_statement_standalone()));
             }
 
             return statement;
+        }
+
+        // Keep the grammar's cursor modifiers and fetch direction even when the generic
+        // cursor model does not use them. Only the named cursor and query are placeholders.
+        private static IEnumerable<string> CursorSyntaxTokens(IParseTree tree, IParseTree name, IParseTree query = null)
+        {
+            if (tree == name)
+                yield return "<cursor>";
+            else if (tree == query)
+                yield return "<query>";
+            else if (tree is ITerminalNode terminal)
+                yield return terminal.GetText();
+            else
+                for (int i = 0; i < tree.ChildCount; i++)
+                    foreach (string token in CursorSyntaxTokens(tree.GetChild(i), name, query))
+                        yield return token;
         }
 
         private TokenInfo ParseCondition(ParserRuleContext node)
