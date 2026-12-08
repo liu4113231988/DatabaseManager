@@ -71,6 +71,7 @@ END");
         Assert(quoted.Contains("a@b.com"), "字符串字面量中的 @ 不应被改写。");
 
         CheckPostgresRoutineAssignments();
+        CheckNestedCastArguments();
 
         Console.WriteLine("Translation checks passed: no residual T-SQL @/@@ after SqlServer→Postgres.");
     }
@@ -121,6 +122,55 @@ END");
             "查询结果应在循环体内赋值，而非直接用作循环变量。");
     }
 
+    private static void CheckNestedCastArguments()
+    {
+        string view = Translate("View", """
+            CREATE VIEW dbo.CastView AS
+            SELECT CAST(CAST(1 AS float)*100/CAST(3 AS float)as decimal(5,2)) AS Rate;
+            """);
+        string definition = Translate("Function", """
+            CREATE FUNCTION dbo.NestedCast(@wc INT, @zs INT)
+            RETURNS DECIMAL(5,2)
+            AS
+            BEGIN
+                RETURN CAST(CAST(@wc AS float)*100/CAST(@zs AS float)
+                    AS
+                    decimal(5,2));
+            END
+            """);
+        if (Environment.GetEnvironmentVariable("DBM_TEST_TRANSLATION_OUTPUT") == "1")
+            Console.WriteLine(definition);
+        Assert(Regex.IsMatch(definition,
+            @"CAST\s*\(\s*CAST\s*\(V_wc\s+AS\s+double precision\)\s*\*\s*100\s*/\s*CAST\s*\(V_zs\s+AS\s+double precision\)\s+AS\s+numeric\(5,\s*2\)\)",
+            RegexOptions.IgnoreCase), "嵌套 CAST 必须保留两次浮点转换以及外层的精度：" + definition);
+        string procedure = Translate("Procedure", """
+            CREATE PROCEDURE dbo.CastProcedure
+            AS
+            BEGIN
+                DECLARE @rate DECIMAL(5,2);
+                SET @rate = CAST(CAST(1 AS float)*100/CAST(3 AS float)as decimal(5,2));
+            END
+            """);
+        foreach (string sql in new[] { view, procedure })
+        {
+            Assert(Regex.IsMatch(sql,
+                @"CAST\s*\(\s*CAST\s*\(1\s+AS\s+double precision\)\s*\*\s*100\s*/\s*CAST\s*\(3\s+AS\s+double precision\)\s+AS\s+numeric\(5,\s*2\)\)",
+                RegexOptions.IgnoreCase), "视图和存储过程也必须保留嵌套 CAST：" + sql);
+            if (Environment.GetEnvironmentVariable("DBM_TEST_TRANSLATION_OUTPUT") == "1")
+                Console.WriteLine(sql);
+        }
+
+        // Ignore nested AS; line breaks and tabs are valid keyword boundaries.
+        var formula = new FunctionFormula("CAST(CAST(@value AS float)\nas\tdecimal(5,2))");
+        Assert(formula.GetArgs(" AS ").SequenceEqual(new[] { "CAST(@value AS float)", "decimal(5,2)" }),
+            "只应在外层 AS 分割 CAST 参数。");
+
+        formula = new FunctionFormula("CAST(COALESCE([name AS )], 'it''s AS (') /* inner /* AS */ AS */ AS decimal(5,2))");
+        Assert(formula.GetArgs(" AS ").SequenceEqual(new[]
+            { "COALESCE([name AS )], 'it''s AS (') /* inner /* AS */ AS */", "decimal(5,2)" }),
+            "标识符、字面量与注释里的 AS 不是分隔符。");
+    }
+
     private static void AssertRejected(string reason, string sql)
     {
         try
@@ -160,6 +210,12 @@ END");
                 {
                     var obj = new Procedure { Definition = sql };
                     new ScriptTranslator<Procedure>(source, target, new[] { obj }) { Option = option, AutoMakeupSchemaName = false }.Translate();
+                    return obj.Definition ?? string.Empty;
+                }
+            case "View":
+                {
+                    var obj = new View { Definition = sql };
+                    new ScriptTranslator<View>(source, target, new[] { obj }) { Option = option, AutoMakeupSchemaName = false }.Translate();
                     return obj.Definition ?? string.Empty;
                 }
             default:

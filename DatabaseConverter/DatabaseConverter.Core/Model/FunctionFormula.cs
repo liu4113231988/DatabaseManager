@@ -1,6 +1,5 @@
 ﻿using System;
 using System.Collections.Generic;
-using System.Linq;
 
 namespace DatabaseConverter.Model
 {
@@ -160,12 +159,13 @@ namespace DatabaseConverter.Model
             }
             else
             {
-                int lastIndex = body.LastIndexOf(delimiter, StringComparison.OrdinalIgnoreCase);
+                string keyword = delimiter.Trim();
+                int lastIndex = FindTopLevelKeyword(body, keyword);
 
                 if (lastIndex >= 0)
                 {
                     string firstPart = body.Substring(0, lastIndex).Trim();
-                    string lastPart = body.Substring(lastIndex + delimiter.Length).Trim();
+                    string lastPart = body.Substring(lastIndex + keyword.Length).Trim();
 
                     args.Add(firstPart);
                     args.Add(lastPart);
@@ -174,5 +174,100 @@ namespace DatabaseConverter.Model
 
             return args;
         }
+
+        // Keyword delimiters (such as CAST's AS) belong to the current call,
+        // not to a nested call, quoted identifier, string, or comment.
+        private static int FindTopLevelKeyword(string text, string keyword)
+        {
+            if (keyword.Length == 0)
+            {
+                return -1;
+            }
+
+            int depth = 0;
+            int result = -1;
+
+            for (int i = 0; i < text.Length; i++)
+            {
+                char c = text[i];
+
+                if (c is '\'' or '"' or '`' or '[')
+                {
+                    char end = c == '[' ? ']' : c;
+                    while (++i < text.Length)
+                    {
+                        if (text[i] != end)
+                        {
+                            continue;
+                        }
+
+                        if (i + 1 >= text.Length || text[i + 1] != end)
+                        {
+                            break;
+                        }
+
+                        i++; // Escaped closing quote.
+                    }
+                    continue;
+                }
+
+                if (c == '-' && i + 1 < text.Length && text[i + 1] == '-')
+                {
+                    while (i + 1 < text.Length && text[i + 1] is not ('\r' or '\n'))
+                    {
+                        i++;
+                    }
+                    continue;
+                }
+
+                if (c == '/' && i + 1 < text.Length && text[i + 1] == '*')
+                {
+                    int commentDepth = 1;
+                    for (i += 2; i + 1 < text.Length && commentDepth > 0; i++)
+                    {
+                        if (text[i] == '/' && text[i + 1] == '*')
+                        {
+                            commentDepth++;
+                            i++;
+                        }
+                        else if (text[i] == '*' && text[i + 1] == '/')
+                        {
+                            commentDepth--;
+                            i++;
+                        }
+                    }
+
+                    if (commentDepth != 0)
+                    {
+                        break;
+                    }
+
+                    i--;
+                    continue;
+                }
+
+                if (c == '(')
+                {
+                    depth++;
+                }
+                else if (c == ')')
+                {
+                    depth--;
+                }
+                else if (depth == 0 && i + keyword.Length <= text.Length
+                    && (i == 0 || !IsIdentifierChar(text[i - 1]))
+                    && (i + keyword.Length == text.Length || !IsIdentifierChar(text[i + keyword.Length]))
+                    && string.Compare(text, i, keyword, 0, keyword.Length, StringComparison.OrdinalIgnoreCase) == 0)
+                {
+                    result = i;
+                    i += keyword.Length - 1;
+                }
+            }
+
+            return result;
+        }
+
+        private static bool IsIdentifierChar(char c) =>
+            char.IsLetterOrDigit(c) || c is '_' or '$' or '@' or '#';
     }
 }
