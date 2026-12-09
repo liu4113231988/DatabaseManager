@@ -99,6 +99,61 @@ public static class ColumnDataTypeCatalog
         }
     }
 
+    /// <summary>
+    /// 将用户直接输入的 <c>varchar(50)</c> / <c>numeric(10,3)</c> 规范化为类型名 + 参数字段，
+    /// 避免后续 ParseDataType 再次拼接长度导致重复括号。仅处理已知规格；自定义类型保持原样。
+    /// </summary>
+    public static bool TryNormalizeInputType(
+        string? input,
+        IReadOnlyDictionary<string, DataTypeSpecification> specifications,
+        out string normalizedType,
+        out long? maxLength,
+        out long? precision,
+        out long? scale)
+    {
+        normalizedType = input ?? string.Empty;
+        maxLength = precision = scale = null;
+
+        string text = input?.Trim() ?? string.Empty;
+        int open = text.IndexOf('(');
+        int close = text.LastIndexOf(')');
+        if (open <= 0 || close <= open)
+            return false;
+
+        string baseName = text[..open].Trim();
+        if (!specifications.TryGetValue(baseName, out var specification))
+            return false;
+
+        string[] arguments = SplitArgs(specification.Args);
+        string[] values = text[(open + 1)..close]
+            .Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+        if (values.Length == 0 || values.Length > arguments.Length)
+            return false;
+
+        for (int i = 0; i < arguments.Length && i < values.Length; i++)
+        {
+            if (!long.TryParse(values[i], out long value))
+                continue;
+
+            switch (arguments[i].ToLowerInvariant())
+            {
+                case "length":
+                    maxLength = value;
+                    break;
+                case "precision":
+                case "dayscale":
+                    precision = value;
+                    break;
+                case "scale":
+                    scale = value;
+                    break;
+            }
+        }
+
+        normalizedType = baseName;
+        return true;
+    }
+
     private static string[] SplitArgs(string? args)
     {
         return string.IsNullOrWhiteSpace(args)

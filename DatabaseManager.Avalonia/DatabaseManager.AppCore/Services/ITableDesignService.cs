@@ -41,7 +41,8 @@ public interface ITableDesignService
         CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// 生成脚本并在单事务内顺序执行（保存表结构）。返回执行结果。
+    /// 生成脚本并尽量在同一事务内顺序执行（保存表结构）。注意 MySQL/Oracle 等方言的 DDL 隐式提交，
+    /// 事务无法保证失败时完整回滚。返回执行结果。
     /// </summary>
     Task<TableDesignSaveResult> SaveAsync(
         string connectionName,

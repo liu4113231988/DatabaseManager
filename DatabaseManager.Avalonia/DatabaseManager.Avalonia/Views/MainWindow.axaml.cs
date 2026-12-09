@@ -2752,6 +2752,10 @@ https://github.com/liu4113231988/DatabaseManager
 
         var window = new TableDesignerWindow(designerVm);
         await window.ShowDialog<object?>(this);
+
+        // 保存成功后重新加载过结构，同步刷新对象树节点，避免继续使用过期的表元数据。
+        if (!designerVm.HasChanges)
+            await vm.RefreshNodeAsync(node);
     }
 
     /// <summary>打开表设计器（在 Tables 文件夹上新建表）。</summary>

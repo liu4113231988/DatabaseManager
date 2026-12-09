@@ -159,6 +159,9 @@ public class TableDesignKey : TableDesignObservable
     /// <summary>主键包含的列名。</summary>
     private List<string> _columns = new();
 
+    /// <summary>内联编辑列名时使用的比较规则（由表设计器按方言设置）。</summary>
+    public StringComparer NameComparer { get; set; } = StringComparer.OrdinalIgnoreCase;
+
     public List<string> Columns
     {
         get => _columns;
@@ -178,7 +181,7 @@ public class TableDesignKey : TableDesignObservable
     public string ColumnsDisplay
     {
         get => TableDesignColumnParser.ToDisplay(Columns);
-        set => Columns = TableDesignColumnParser.ParseColumns(value);
+        set => Columns = TableDesignColumnParser.ParseColumns(value, NameComparer);
     }
 }
 
@@ -196,6 +199,9 @@ public class TableDesignIndex : TableDesignObservable
     /// <summary>索引包含的列名。</summary>
     private List<string> _columns = new();
 
+    /// <summary>内联编辑列名时使用的比较规则（由表设计器按方言设置）。</summary>
+    public StringComparer NameComparer { get; set; } = StringComparer.OrdinalIgnoreCase;
+
     public List<string> Columns
     {
         get => _columns;
@@ -211,7 +217,7 @@ public class TableDesignIndex : TableDesignObservable
     public string ColumnsDisplay
     {
         get => TableDesignColumnParser.ToDisplay(Columns);
-        set => Columns = TableDesignColumnParser.ParseColumns(value);
+        set => Columns = TableDesignColumnParser.ParseColumns(value, NameComparer);
     }
 }
 
@@ -224,6 +230,9 @@ public class TableDesignForeignKey : TableDesignObservable
 
     /// <summary>外键列 → 引用列 映射。</summary>
     private List<ForeignKeyMapping> _columns = new();
+
+    /// <summary>内联编辑列映射时使用的比较规则（由表设计器按方言设置）。</summary>
+    public StringComparer NameComparer { get; set; } = StringComparer.OrdinalIgnoreCase;
 
     public List<ForeignKeyMapping> Columns
     {
@@ -256,14 +265,14 @@ public class TableDesignForeignKey : TableDesignObservable
     public string ColumnsDisplay
     {
         get => TableDesignColumnParser.ToDisplay(Columns);
-        set => Columns = TableDesignColumnParser.ParseMappings(value);
+        set => Columns = TableDesignColumnParser.ParseMappings(value, NameComparer);
     }
 
     public void SelectLocalColumns(IEnumerable<string> selectedColumns)
     {
-        Columns = selectedColumns.Select(name =>
-            Columns.FirstOrDefault(mapping => string.Equals(mapping.ColumnName, name, StringComparison.Ordinal))
-            ?? new ForeignKeyMapping { ColumnName = name, ReferencedColumnName = name }).ToList();
+            Columns = selectedColumns.Select(name =>
+                Columns.FirstOrDefault(mapping => NameComparer.Equals(mapping.ColumnName, name))
+                ?? new ForeignKeyMapping { ColumnName = name, ReferencedColumnName = name }).ToList();
     }
 }
 

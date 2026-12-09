@@ -108,7 +108,8 @@ public class DefaultTableDesignService : ITableDesignService
                     CanEditStructure = dbType != DatabaseType.Sqlite && !c.IsIdentity && !c.IsComputed && !c.IsGeneratedAlways
                         && (dbType != DatabaseType.MySql || CanModifyMySqlColumn(c.ColumnExtra)),
                     CanEditDefault = dbType != DatabaseType.Sqlite && !c.IsIdentity && !c.IsComputed && !c.IsGeneratedAlways,
-                    CanEditComment = dbType != DatabaseType.Sqlite && (dbType != DatabaseType.MySql || CanModifyMySqlColumn(c.ColumnExtra)),
+                    CanEditComment = TableDesignCapabilities.SupportsComment(dbType)
+                        && (dbType != DatabaseType.MySql || CanModifyMySqlColumn(c.ColumnExtra)),
                     DataType = c.DataType ?? string.Empty,
                     MaxLength = c.MaxLength,
                     Precision = c.Precision,
@@ -514,10 +515,13 @@ public class DefaultTableDesignService : ITableDesignService
 
         var qualified = QuoteTable(interpreter, table);
         if (!string.Equals(oldDesign.Comment, newDesign.Comment, StringComparison.Ordinal))
+        {
+            if (!TableDesignCapabilities.SupportsComment(interpreter.DatabaseType))
+                throw new NotSupportedException("当前方言不支持修改表注释，不会生成注释变更脚本。");
             AddComment(interpreter, scripts, table, null, newDesign.Comment);
+        }
 
-        var nameComparer = interpreter.DatabaseType is DatabaseType.Postgres or DatabaseType.KingbaseES or DatabaseType.Oracle
-            ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase;
+        var nameComparer = TableDesignCapabilities.NameComparer(interpreter.DatabaseType);
         if (interpreter.DatabaseType == DatabaseType.Sqlite &&
             (!string.Equals(oldDesign.PrimaryKey?.ColumnsDisplay, newDesign.PrimaryKey?.ColumnsDisplay, StringComparison.Ordinal)
                 || oldDesign.PrimaryKey?.Name != newDesign.PrimaryKey?.Name
@@ -590,7 +594,7 @@ public class DefaultTableDesignService : ITableDesignService
             string newName = ToPrimaryKey(newDesign).Name;
             if (string.Equals(oldPk.Name, newName, StringComparison.Ordinal))
                 return;
-            if (interpreter.DatabaseType is not (DatabaseType.Postgres or DatabaseType.KingbaseES or DatabaseType.Oracle))
+            if (!TableDesignCapabilities.SupportsPrimaryKeyRename(interpreter.DatabaseType))
                 throw new NotSupportedException("当前方言不在表设计器中直接重命名主键，以免影响引用它的外键。");
             var table = ToTable(newDesign);
             scripts.Add($"ALTER TABLE {QuoteTable(interpreter, table)} RENAME CONSTRAINT {QuoteIdentifier(interpreter, oldPk.Name)} TO {QuoteIdentifier(interpreter, newName)}");
@@ -809,7 +813,11 @@ public class DefaultTableDesignService : ITableDesignService
                 break;
             case DatabaseType.SqlServer:
                 var constraint = oldCol.DefaultConstraintName;
-                if (defaultChanged && (oldDefault is not null || constraint is not null))
+                // SQL Server 的 ALTER COLUMN 不能与默认约束共存；即使默认值未变，
+                // 类型/可空性变更也需要先删除约束，完成后按原约束名回加相同默认值。
+                bool mustDropConstraint = defaultChanged
+                    || ((typeChanged || nullableChanged) && (oldDefault is not null || constraint is not null));
+                if (mustDropConstraint)
                 {
                     if (string.IsNullOrEmpty(constraint))
                         throw new NotSupportedException($"{label}：找不到默认约束名称，可能使用旧式绑定默认值，未执行修改。");
@@ -817,7 +825,7 @@ public class DefaultTableDesignService : ITableDesignService
                 }
                 if (typeChanged || nullableChanged)
                     scripts.Add($"{alter} {newType} {(newCol.IsNullable ? "NULL" : "NOT NULL")}");
-                if (defaultChanged && newDefault is not null)
+                if (mustDropConstraint && newDefault is not null)
                     scripts.Add($"ALTER TABLE {qualified} ADD {(constraint is null ? "" : $"CONSTRAINT {QuoteIdentifier(interpreter, constraint)} ")}DEFAULT ({newDefault}) FOR {col}");
                 break;
             case DatabaseType.MySql:

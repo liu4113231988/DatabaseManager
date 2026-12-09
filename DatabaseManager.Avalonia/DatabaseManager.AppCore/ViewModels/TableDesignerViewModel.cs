@@ -46,6 +46,7 @@ public partial class TableDesignerViewModel : ViewModelBase
 
     private readonly Dictionary<string, DataTypeSpecification> _dataTypeSpecifications = new(StringComparer.OrdinalIgnoreCase);
     private bool _isApplyingDesign;
+    private bool _primaryKeyIsNew;
 
     /// <summary>当前连接名。</summary>
     [ObservableProperty]
@@ -91,6 +92,15 @@ public partial class TableDesignerViewModel : ViewModelBase
     [ObservableProperty]
     private bool _hasChanges;
 
+    /// <summary>当前方言是否支持表注释修改。</summary>
+    [ObservableProperty]
+    private bool _canEditTableComment;
+
+    /// <summary>主键名称是否可编辑：新建表、新建主键，或方言支持重命名约束。</summary>
+    public bool CanEditPrimaryKeyName => IsNew
+        || _primaryKeyIsNew
+        || TableDesignCapabilities.SupportsPrimaryKeyRename(DatabaseDialect);
+
     /// <summary>分区明细（只读元数据）。</summary>
     public ObservableCollection<TablePartitionItem> PartitionItems { get; } = new();
 
@@ -126,10 +136,14 @@ public partial class TableDesignerViewModel : ViewModelBase
         _observedPrimaryKey = value;
         if (value is not null)
         {
+            value.NameComparer = TableDesignCapabilities.NameComparer(DatabaseDialect);
             value.PropertyChanged += OnDesignItemPropertyChanged;
         }
         MarkEdited();
+        OnPropertyChanged(nameof(CanEditPrimaryKeyName));
     }
+
+    partial void OnIsNewChanged(bool value) => OnPropertyChanged(nameof(CanEditPrimaryKeyName));
 
     partial void OnTableNameChanged(string value) => MarkEdited();
     partial void OnSchemaChanged(string value) => MarkEdited();
@@ -184,6 +198,20 @@ public partial class TableDesignerViewModel : ViewModelBase
             && sender is TableDesignColumn column
             && e.PropertyName == nameof(TableDesignColumn.DataType))
         {
+            // 兼容用户直接输入 varchar(50)/numeric(10,3)：拆成类型名与参数字段，
+            // 否则后续 ParseDataType 会再次拼接长度，生成 varchar(50)(100) 之类的重复参数。
+            if (ColumnDataTypeCatalog.TryNormalizeInputType(
+                    column.DataType, _dataTypeSpecifications,
+                    out string normalized, out long? length, out long? precision, out long? scale))
+            {
+                column.DataType = normalized; // 重入的处理会按新类型回填默认参数
+                if (length.HasValue) column.MaxLength = length.Value;
+                if (precision.HasValue) column.Precision = precision.Value;
+                if (scale.HasValue) column.Scale = scale.Value;
+                MarkEdited();
+                return;
+            }
+
             ColumnDataTypeCatalog.ApplyType(column, FindSpecification(column.DataType));
         }
 
@@ -288,6 +316,9 @@ public partial class TableDesignerViewModel : ViewModelBase
         {
             _dataTypeSpecifications[pair.Key] = pair.Value;
         }
+
+        CanEditTableComment = TableDesignCapabilities.SupportsComment(DatabaseDialect);
+        OnPropertyChanged(nameof(CanEditPrimaryKeyName));
     }
 
     private void Apply(TableDesignInfo design)
@@ -306,6 +337,8 @@ public partial class TableDesignerViewModel : ViewModelBase
                 Columns.Add(col);
             }
 
+            var nameComparer = TableDesignCapabilities.NameComparer(DatabaseDialect);
+            _primaryKeyIsNew = design.PrimaryKey is null;
             PrimaryKey = design.PrimaryKey is null
                 ? null
                 : new TableDesignKey
@@ -313,17 +346,20 @@ public partial class TableDesignerViewModel : ViewModelBase
                     Name = design.PrimaryKey.Name,
                     Clustered = design.PrimaryKey.Clustered,
                     Columns = new(design.PrimaryKey.Columns),
+                    NameComparer = nameComparer,
                 };
 
             Indexes.Clear();
             foreach (var idx in design.Indexes)
             {
+                idx.NameComparer = nameComparer;
                 Indexes.Add(idx);
             }
 
             ForeignKeys.Clear();
             foreach (var fk in design.ForeignKeys)
             {
+                fk.NameComparer = nameComparer;
                 ForeignKeys.Add(fk);
             }
 
@@ -392,7 +428,11 @@ public partial class TableDesignerViewModel : ViewModelBase
     [RelayCommand]
     private void AddIndex()
     {
-        var idx = new TableDesignIndex { Name = $"IX_{TableName}_{Indexes.Count + 1}" };
+        var idx = new TableDesignIndex
+        {
+            Name = $"IX_{TableName}_{Indexes.Count + 1}",
+            NameComparer = TableDesignCapabilities.NameComparer(DatabaseDialect),
+        };
         Indexes.Add(idx);
         HasChanges = true;
         StatusMessage = "已新增索引，请选择列。";
@@ -413,7 +453,11 @@ public partial class TableDesignerViewModel : ViewModelBase
     [RelayCommand]
     private void AddForeignKey()
     {
-        var fk = new TableDesignForeignKey { Name = $"FK_{TableName}_{ForeignKeys.Count + 1}" };
+        var fk = new TableDesignForeignKey
+        {
+            Name = $"FK_{TableName}_{ForeignKeys.Count + 1}",
+            NameComparer = TableDesignCapabilities.NameComparer(DatabaseDialect),
+        };
         ForeignKeys.Add(fk);
         HasChanges = true;
         StatusMessage = "已新增外键，请填写引用表与列映射。";
@@ -451,15 +495,37 @@ public partial class TableDesignerViewModel : ViewModelBase
         StatusMessage = $"已删除约束 {c.Name}。";
     }
 
+    /// <summary>
+    /// 确保主键对象存在。新建的主键尚未落库，名称可自由编辑；
+    /// 已加载的主键只有在方言支持 RENAME CONSTRAINT 时才允许改名。
+    /// </summary>
+    public void EnsurePrimaryKey()
+    {
+        if (PrimaryKey is not null)
+            return;
+
+        PrimaryKey = new TableDesignKey { Name = $"PK_{TableName}" };
+        _primaryKeyIsNew = true;
+        OnPropertyChanged(nameof(CanEditPrimaryKeyName));
+    }
+
+    /// <summary>清除主键定义，并允许之后重新添加时命名。</summary>
+    public void ClearPrimaryKey()
+    {
+        PrimaryKey = null;
+        _primaryKeyIsNew = true;
+        OnPropertyChanged(nameof(CanEditPrimaryKeyName));
+    }
+
     /// <summary>预览生成脚本（不执行）。</summary>
     [RelayCommand]
     private async Task GeneratePreviewAsync()
     {
+        PreviewScript = string.Empty;
         if (!Validate())
             return;
 
         IsBusy = true;
-        PreviewScript = string.Empty;
         StatusMessage = "正在生成脚本...";
 
         try
@@ -532,7 +598,7 @@ public partial class TableDesignerViewModel : ViewModelBase
         }
     }
 
-    /// <summary>基本校验：表名与列名非空。</summary>
+    /// <summary>保存/预览前的结构校验：名称、参数范围以及主键/索引/外键的列引用。</summary>
     private bool Validate()
     {
         if (string.IsNullOrWhiteSpace(TableName))
@@ -541,6 +607,14 @@ public partial class TableDesignerViewModel : ViewModelBase
             return false;
         }
 
+        if (IsNew && Columns.Count == 0)
+        {
+            StatusMessage = "新建表至少需要一列。";
+            return false;
+        }
+
+        var comparer = TableDesignCapabilities.NameComparer(DatabaseDialect);
+        var columnNames = new HashSet<string>(comparer);
         foreach (var col in Columns)
         {
             if (string.IsNullOrWhiteSpace(col.Name))
@@ -549,9 +623,110 @@ public partial class TableDesignerViewModel : ViewModelBase
                 return false;
             }
 
+            if (!columnNames.Add(col.Name))
+            {
+                StatusMessage = $"列名 {col.Name} 重复，请修正。";
+                return false;
+            }
+
             if (string.IsNullOrWhiteSpace(col.DataType))
             {
                 StatusMessage = $"列 {col.Name} 未指定数据类型。";
+                return false;
+            }
+
+            if (col.MaxLength.HasValue && col.MaxLength.Value <= 0)
+            {
+                StatusMessage = $"列 {col.Name} 的长度必须大于 0。";
+                return false;
+            }
+
+            if ((col.Precision.HasValue && col.Precision.Value < 0)
+                || (col.Scale.HasValue && col.Scale.Value < 0)
+                || (col.Precision.HasValue && col.Scale.HasValue && col.Scale.Value > col.Precision.Value))
+            {
+                StatusMessage = $"列 {col.Name} 的精度/小数位无效：精度与小数位不得为负，且小数位不得大于精度。";
+                return false;
+            }
+        }
+
+        if (PrimaryKey is not null)
+        {
+            foreach (string name in PrimaryKey.Columns)
+            {
+                if (!columnNames.Contains(name))
+                {
+                    StatusMessage = $"主键引用了不存在的列 {name}，请修正。";
+                    return false;
+                }
+            }
+        }
+
+        foreach (var index in Indexes)
+        {
+            if (string.IsNullOrWhiteSpace(index.Name))
+            {
+                StatusMessage = "存在名称为空的索引，请修正。";
+                return false;
+            }
+
+            if (index.Columns.Count == 0)
+            {
+                StatusMessage = $"索引 {index.Name} 未选择列，请修正。";
+                return false;
+            }
+
+            foreach (string name in index.Columns)
+            {
+                if (!columnNames.Contains(name))
+                {
+                    StatusMessage = $"索引 {index.Name} 引用了不存在的列 {name}，请修正。";
+                    return false;
+                }
+            }
+        }
+
+        foreach (var fk in ForeignKeys)
+        {
+            if (string.IsNullOrWhiteSpace(fk.Name))
+            {
+                StatusMessage = "存在名称为空的外键，请修正。";
+                return false;
+            }
+
+            if (string.IsNullOrWhiteSpace(fk.ReferencedTableName))
+            {
+                StatusMessage = $"外键 {fk.Name} 未指定引用表，请修正。";
+                return false;
+            }
+
+            if (fk.Columns.Count == 0)
+            {
+                StatusMessage = $"外键 {fk.Name} 未选择列映射，请修正。";
+                return false;
+            }
+
+            foreach (var mapping in fk.Columns)
+            {
+                if (!columnNames.Contains(mapping.ColumnName))
+                {
+                    StatusMessage = $"外键 {fk.Name} 引用了不存在的本表列 {mapping.ColumnName}，请修正。";
+                    return false;
+                }
+
+                if (string.IsNullOrWhiteSpace(mapping.ReferencedColumnName))
+                {
+                    StatusMessage = $"外键 {fk.Name} 的列 {mapping.ColumnName} 未指定引用列，请修正。";
+                    return false;
+                }
+            }
+        }
+
+        foreach (var constraint in Constraints)
+        {
+            if (string.IsNullOrWhiteSpace(constraint.Name) || string.IsNullOrWhiteSpace(constraint.Definition))
+            {
+                StatusMessage = "检查约束的名称或表达式不能为空，请修正。";
                 return false;
             }
         }
@@ -639,6 +814,9 @@ public partial class TableDesignerViewModel : ViewModelBase
         Comment = string.Empty;
         IsLoaded = false;
         IsNew = false;
+        _primaryKeyIsNew = false;
+        CanEditTableComment = false;
+        OnPropertyChanged(nameof(CanEditPrimaryKeyName));
         HasChanges = false;
         PreviewScript = string.Empty;
         StatusMessage = string.Empty;

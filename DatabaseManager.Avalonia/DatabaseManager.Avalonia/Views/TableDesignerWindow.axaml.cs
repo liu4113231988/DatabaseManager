@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Controls;
@@ -79,8 +80,25 @@ public partial class TableDesignerWindow : Window
     {
         if (_vm is null || _vm.IsBusy || !CommitGridEdits())
             return;
+
+        // 先生成预览并对破坏性 DDL 二次确认，避免删除列/约束被误点保存后直接执行。
+        await _vm.GeneratePreviewCommand.ExecuteAsync(null);
+        if (!string.IsNullOrEmpty(_vm.PreviewScript) && ContainsDestructiveDdl(_vm.PreviewScript))
+        {
+            bool confirmed = await ConfirmDialog.ShowAsync(
+                this,
+                "确认执行结构变更",
+                "预览脚本包含 DROP COLUMN / DROP CONSTRAINT / DROP TABLE / DROP INDEX 等破坏性语句，执行后可能无法恢复。\n\n"
+                + _vm.PreviewScript);
+            if (!confirmed)
+                return;
+        }
+
         await _vm.SaveCommand.ExecuteAsync(null);
     }
+
+    private static bool ContainsDestructiveDdl(string script)
+        => Regex.IsMatch(script, @"\bDROP\s+(COLUMN|CONSTRAINT|TABLE|INDEX)\b", RegexOptions.IgnoreCase);
 
     #region 列操作
 
@@ -132,12 +150,10 @@ public partial class TableDesignerWindow : Window
         if (_vm is null)
             return;
 
-        if (_vm.PrimaryKey is null)
-        {
-            _vm.PrimaryKey = new TableDesignKey { Name = $"PK_{_vm.TableName}" };
-        }
-
+        _vm.EnsurePrimaryKey();
         var pk = _vm.PrimaryKey;
+        if (pk is null)
+            return;
         var candidates = _vm.Columns.Select(c => c.Name).ToList();
         var picked = await ShowColumnPickerAsync(candidates, "选择主键列", pk.Columns);
         if (picked is not null)
@@ -170,7 +186,7 @@ public partial class TableDesignerWindow : Window
         if (_vm is null)
             return;
 
-        _vm.PrimaryKey = null;
+        _vm.ClearPrimaryKey();
         _vm.HasChanges = true;
         _vm.StatusMessage = "已清除主键定义。";
     }

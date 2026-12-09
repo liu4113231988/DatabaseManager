@@ -13,13 +13,14 @@ internal static class TableDesignerChecks
         VerifyColumnParser();
         VerifyInlineEditingModels();
         await VerifyViewModelNotificationsAsync();
+        await VerifyValidationAndCapabilitiesAsync();
         await VerifyDataTypeOptionsAsync();
         await VerifyPartitionCapabilityAsync();
         VerifyNativeDefaultScripts();
         await VerifySqliteCreateAndUnsupportedAlterAsync();
         if (Environment.GetEnvironmentVariable("DBM_OBJECT_SCOPE_POSTGRES") is { Length: > 0 } pg)
             await VerifyPostgresDesignSaveAsync(pg);
-        Console.WriteLine("Table designer checks passed: column parsing, inline editing, data type options, change tracking and partition capability.");
+        Console.WriteLine("Table designer checks passed: column parsing, inline editing, validation, dialect capabilities, data type options, change tracking and partition capability.");
     }
 
     private static void VerifyColumnParser()
@@ -50,6 +51,11 @@ internal static class TableDesignerChecks
         index.ColumnsDisplay = "created_at, id";
         Check(index.ColumnsDisplay == "created_at, id" && index.Columns.Count == 2,
             "Index columns must be editable inline and preserve order.");
+
+        var caseSensitiveKey = new TableDesignKey { NameComparer = StringComparer.Ordinal };
+        caseSensitiveKey.ColumnsDisplay = "ID, id";
+        Check(caseSensitiveKey.Columns.Count == 2,
+            "Case-sensitive dialects must keep ID and id as distinct columns when editing inline.");
 
         var fk = new TableDesignForeignKey();
         fk.ColumnsDisplay = "user_id=id, tenant_id=tenant_id";
@@ -100,6 +106,42 @@ internal static class TableDesignerChecks
         Check(vm.HasChanges, "Inline primary key editing must mark the designer dirty.");
     }
 
+    private static async Task VerifyValidationAndCapabilitiesAsync()
+    {
+        var postgres = new TableDesignerViewModel(new DesignServiceStub());
+        Check(await postgres.LoadAsync("conn", "db", "orders", "public", isNew: false),
+            "Load for validation must succeed.");
+        Check(postgres.CanEditTableComment && postgres.CanEditPrimaryKeyName,
+            "Postgres must allow table comment and existing primary key rename.");
+
+        var sqlServer = new TableDesignerViewModel(new DesignServiceStub("SqlServer"));
+        Check(await sqlServer.LoadAsync("conn", "db", "orders", "public", isNew: false),
+            "SQL Server load must succeed.");
+        Check(sqlServer.CanEditTableComment && !sqlServer.CanEditPrimaryKeyName,
+            "SQL Server supports table comments but must gate existing primary key rename in the designer.");
+        sqlServer.ClearPrimaryKey();
+        Check(sqlServer.CanEditPrimaryKeyName, "A recreated primary key must be nameable.");
+
+        var sqlite = new TableDesignerViewModel(new DesignServiceStub("Sqlite"));
+        await sqlite.LoadAsync("conn", "db", "orders", null, isNew: false);
+        Check(!sqlite.CanEditTableComment, "SQLite must mark table comment as read-only.");
+
+        var duplicate = new TableDesignerViewModel(new DesignServiceStub());
+        await duplicate.LoadAsync("conn", "db", "orders", "public", isNew: false);
+        duplicate.AddColumnCommand.Execute(null);
+        duplicate.Columns[^1].Name = duplicate.Columns[0].Name;
+        await duplicate.GeneratePreviewCommand.ExecuteAsync(null);
+        Check(duplicate.StatusMessage.Contains("重复", StringComparison.Ordinal),
+            "Duplicate column names must be rejected before script generation.");
+
+        var badReference = new TableDesignerViewModel(new DesignServiceStub());
+        await badReference.LoadAsync("conn", "db", "orders", "public", isNew: false);
+        badReference.PrimaryKey = new TableDesignKey { Name = "PK_orders", Columns = new() { "missing" } };
+        await badReference.GeneratePreviewCommand.ExecuteAsync(null);
+        Check(badReference.StatusMessage.Contains("不存在的列", StringComparison.Ordinal),
+            "Primary key columns must be validated against the column list.");
+    }
+
     private static async Task VerifyDataTypeOptionsAsync()
     {
         var stub = new DesignServiceStub();
@@ -130,6 +172,14 @@ internal static class TableDesignerChecks
         Check(column.SupportsLength && column.SupportsPrecision && column.SupportsScale
               && column.MaxLength == 42 && column.Precision == 7 && column.Scale == 2,
             "Custom types must remain editable and preserve manually entered values.");
+
+        column.DataType = "character varying(50)";
+        Check(column.DataType == "character varying" && column.MaxLength == 50,
+            "Inline type with length must be normalized to avoid duplicate parentheses in generated DDL.");
+
+        column.DataType = "numeric(10,3)";
+        Check(column.DataType == "numeric" && column.Precision == 10 && column.Scale == 3,
+            "Inline type with precision/scale must be normalized into parameter fields.");
     }
 
     private static async Task VerifyPartitionCapabilityAsync()
@@ -179,6 +229,24 @@ internal static class TableDesignerChecks
         DefaultTableDesignService.BuildColumnChanges(mysql, statements, table, oldCol, newCol);
         Check(statements.Count == 1 && statements[0] == "ALTER TABLE `scope`.`test` ALTER COLUMN `label` SET DEFAULT 'now;again'",
             "A MySQL default-only change must not rebuild the column.");
+
+        var oldSized = new TableDesignColumn
+        {
+            Name = "label", DataType = "nvarchar", MaxLength = 30,
+            DefaultValue = "N'old'", DefaultConstraintName = "DF_keep",
+        };
+        var newSized = new TableDesignColumn
+        {
+            Name = "label", DataType = "nvarchar", MaxLength = 50,
+            DefaultValue = "N'old'",
+        };
+        statements.Clear();
+        DefaultTableDesignService.BuildColumnChanges(sqlServer, statements, table, oldSized, newSized);
+        Check(statements.Count == 3
+              && statements[0].Contains("DROP CONSTRAINT [DF_keep]", StringComparison.Ordinal)
+              && statements[1].Contains("ALTER COLUMN", StringComparison.Ordinal)
+              && statements[2].Contains("DEFAULT (N'old')", StringComparison.Ordinal),
+            "SQL Server type change must drop and re-create an unchanged default constraint.");
     }
 
     private static async Task VerifySqliteCreateAndUnsupportedAlterAsync()
@@ -314,13 +382,17 @@ internal static class TableDesignerChecks
 
     private sealed class DesignServiceStub : ITableDesignService
     {
+        private readonly string _databaseType;
+
+        public DesignServiceStub(string databaseType = "Postgres") => _databaseType = databaseType;
+
         public Task<TableDesignLoadResult> LoadTableAsync(
             string connectionName, string databaseName, string tableName, string? schema, bool isNew,
             CancellationToken cancellationToken = default)
             => Task.FromResult(new TableDesignLoadResult
             {
                 IsSuccess = true,
-                DatabaseType = "Postgres",
+                DatabaseType = _databaseType,
                 Design = new TableDesignInfo
                 {
                     DatabaseName = databaseName, Schema = schema, Name = tableName, IsNew = isNew,
@@ -328,6 +400,7 @@ internal static class TableDesignerChecks
                     {
                         new() { Name = "amount", DataType = "numeric", MaxLength = 12, Precision = 18, Scale = 5 },
                     },
+                    PrimaryKey = new TableDesignKey { Name = "PK_orders", Columns = new() { "amount" } },
                 },
             });
 
