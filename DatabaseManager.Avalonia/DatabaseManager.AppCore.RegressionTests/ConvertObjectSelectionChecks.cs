@@ -225,6 +225,93 @@ internal static class ConvertObjectSelectionChecks
             Check(dataOnly.ResultType == ConvertResultType.Information &&
                 Equals(8, await Sql(dst, $"SELECT id FROM {a}.data_only")),
                 "仅数据模式应在同一个目标连接上检查列并写入已有表：" + dataOnly.Message);
+
+            await Sql(db, $"""
+                INSERT INTO {a}.same_name VALUES (11); INSERT INTO {b}.same_name VALUES (22);
+                CREATE SEQUENCE {a}.same_sequence START 10;
+                CREATE SEQUENCE {b}.same_sequence START 20;
+                """);
+            var seqPreview = await Service.PreviewAsync(source, target, new ConvertOptions
+            {
+                SourceSchema = b,
+                TargetSchema = unused,
+                ObjectSelection = new(DatabaseObjectType.Sequence, null)
+            });
+            Check(seqPreview.IsSuccess && seqPreview.TranslatedSchemaInfo?.Sequences is [{ StartValue: 20 }],
+                "同名序列必须按所属 Schema 查目录：" + seqPreview.Message);
+            var taskCenter = new DefaultTaskCenterService();
+            var vm = new ConvertViewModel(new ProfileDbConnectionService(null!), Service, taskCenter)
+            {
+                // Deliberately reverse the defaults stored in the profiles.
+                SourceConnection = Endpoint(targetDatabase),
+                TargetConnection = Endpoint(config.Database!),
+                UseTransaction = true
+            };
+
+            static async Task WaitWhileLoading(ConvertEndpointChoice choice)
+            {
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+                while (choice.IsLoadingDatabases || choice.IsLoadingSchemas)
+                    await Task.Delay(15, timeout.Token);
+            }
+
+            await WaitWhileLoading(vm.SourceEndpoint);
+            await WaitWhileLoading(vm.TargetEndpoint);
+            Check(vm.SourceEndpoint.SelectedDatabase == null && vm.TargetEndpoint.SelectedDatabase == null,
+                "多库连接不得默认采用连接中的库名。");
+            await vm.ExecuteCommand.ExecuteAsync(null);
+            Check(taskCenter.Runs.Count == 0, "没有明确数据库时不得开始转换。");
+
+            Check(vm.SourceEndpoint.Databases.Contains(config.Database!) && vm.TargetEndpoint.Databases.Contains(targetDatabase),
+                "数据库选择不应受到对象树隐藏内置库的影响。");
+            vm.SourceEndpoint.SelectedDatabase = config.Database;
+            vm.TargetEndpoint.SelectedDatabase = targetDatabase;
+            await WaitWhileLoading(vm.SourceEndpoint);
+            await WaitWhileLoading(vm.TargetEndpoint);
+            Check(vm.SourceEndpoint.SelectedSchema == null && vm.TargetEndpoint.SelectedSchema == null,
+                "有多个 Schema 时不可默认选择。");
+            await vm.PreviewCommand.ExecuteAsync(null);
+            Check(!vm.HasPreview && vm.PreviewMessage.Contains("源 Schema"), "未选源 Schema 时应禁止预览：" + vm.PreviewMessage);
+
+            vm.SourceEndpoint.SelectedSchema = vm.SourceEndpoint.Schemas.Single(s => s.Name == b);
+            vm.TargetEndpoint.SelectedSchema = vm.TargetEndpoint.Schemas.Single(s => s.Name == unused);
+            foreach (var kind in vm.ObjectKinds)
+                kind.IsSelected = kind.Kind == DatabaseObjectType.Table;
+            await vm.LoadSourceObjectsCommand.ExecuteAsync(null);
+            Check(vm.VisibleSourceObjects is [{ Key: { Name: "same_name" } key }] && key.Schema == b,
+                "源对象目录必须只显示明确选中的源 Schema。");
+            await vm.PreviewCommand.ExecuteAsync(null);
+            Check(vm.HasPreview && vm.PreviewTables is [{ Name: "same_name" } table] && table.Schema == unused,
+                "目标预览应采用用户选中的目标 Schema。");
+            Check(await Sql(dst, $"SELECT to_regclass('{unused}.same_name')::text") is DBNull, "Schema 预览不得写入。");
+
+            vm.SourceEndpoint.SelectedSchema = vm.SourceEndpoint.Schemas.Single(s => s.Name == a);
+            Check(!vm.HasPreview && vm.PreviewSql.Length == 0 && vm.VisibleSourceObjects.Count == 0,
+                "变更源 Schema 必须作废已加载的清单和预览。");
+            vm.SourceEndpoint.SelectedSchema = vm.SourceEndpoint.Schemas.Single(s => s.Name == b);
+            await vm.PreviewCommand.ExecuteAsync(null);
+            Check(vm.HasPreview, "不加载清单时也必须限定到当前源 Schema，可重新预览。");
+
+            var finished = new TaskCompletionSource<TaskRun>(TaskCreationOptions.RunContinuationsAsynchronously);
+            taskCenter.TaskFinished += run => finished.TrySetResult(run);
+            await vm.ExecuteCommand.ExecuteAsync(null);
+            var moved = await finished.Task.WaitAsync(TimeSpan.FromSeconds(30));
+            Check(moved.State == TaskRunState.Completed &&
+                Equals(22, await Sql(dst, $"SELECT id FROM {unused}.same_name")) &&
+                await Sql(dst, $"SELECT to_regclass('{a}.same_name')::text") is DBNull &&
+                vm.SourceConnection.Database == targetDatabase && vm.TargetConnection.Database == config.Database,
+                "只能从明确选中的库和 Schema 读取并写往目标 Schema，不得改连接配置：" + moved.ResultSummary);
+
+            var wrongSelection = new ConvertOptions
+            {
+                SourceSchema = b, TargetSchema = unused,
+                UseTransaction = true,
+                ObjectSelection = new(DatabaseObjectType.Table,
+                    new HashSet<ConvertObjectKey> { keys.Single(k => k.Kind == DatabaseObjectType.Table && k.Schema == a) })
+            };
+            var staleScope = await Service.PreviewAsync(source, target, wrongSelection);
+            Check(!staleScope.IsSuccess && staleScope.Message.Contains("源对象"),
+                "服务层应拒绝其它 Schema 的过期勾选，而不是扩大范围。");
         }
         finally
         {

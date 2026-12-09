@@ -82,7 +82,7 @@ public class DefaultConvertService : IConvertService
 
             // 获取源数据库完整 Schema（含表/视图/函数/过程等对象及子对象）。
             Feedback(result, onFeedback, "正在读取源数据库对象信息...");
-            var schemaInfo = await ReadSourceSchemaAsync(sourceInterpreter, options.ObjectSelection,
+            var schemaInfo = await ReadSourceSchemaAsync(sourceInterpreter, options.ObjectSelection, options.SourceSchema,
                 scriptMode == GenerateScriptMode.Data, cancellationToken);
 
             Feedback(result, onFeedback, $"已读取源库对象：{schemaInfo.Tables.Count} 张表、{schemaInfo.Views.Count} 个视图、{schemaInfo.TableColumns.Count} 个列。");
@@ -110,13 +110,13 @@ public class DefaultConvertService : IConvertService
             option.SplitScriptsToExecute = true;
             option.CollectTranslateResultAfterTranslated = false;
             option.NeedPreview = false;
-            option.SchemaMappings = options.SchemaMappings.ToList();
+            option.SchemaMappings = ResolveSchemaMappings(options);
 
             converter.Subscribe(new FeedbackObserver(result, onFeedback));
 
             Feedback(result, onFeedback, "开始转换...");
             var convertResult = await converter.Convert(cancellationToken, schemaInfo, null, targetSchemaInfo,
-                useExactSourceSchema: options.ObjectSelection != null);
+                useExactSourceSchema: options.ObjectSelection != null || options.SourceSchema != null);
             cancellationToken.ThrowIfCancellationRequested();
 
             result.ResultType = convertResult.InfoType switch
@@ -188,7 +188,7 @@ public class DefaultConvertService : IConvertService
             var targetInterpreter = CreateInterpreter(target, targetDbType);
 
             Feedback(result, onFeedback, "正在读取源数据库对象信息...");
-            var schemaInfo = await ReadSourceSchemaAsync(sourceInterpreter, options.ObjectSelection, dataOnly: false, cancellationToken);
+            var schemaInfo = await ReadSourceSchemaAsync(sourceInterpreter, options.ObjectSelection, options.SourceSchema, dataOnly: false, cancellationToken);
 
             Feedback(result, onFeedback, $"已读取源库对象：{schemaInfo.Tables.Count} 张表、{schemaInfo.Views.Count} 个视图、{schemaInfo.TableColumns.Count} 个列。");
 
@@ -208,13 +208,13 @@ public class DefaultConvertService : IConvertService
             option.SplitScriptsToExecute = true;
             option.CollectTranslateResultAfterTranslated = false;
             option.NeedPreview = true;   // 关键：仅翻译，不执行。
-            option.SchemaMappings = options.SchemaMappings.ToList();
+            option.SchemaMappings = ResolveSchemaMappings(options);
 
             var observer = new PreviewFeedbackObserver(result, onFeedback);
             converter.Subscribe(observer);
 
             Feedback(result, onFeedback, "正在生成目标 Schema 预览（翻译结构，不执行转换）...");
-            var convertResult = await converter.Convert(cancellationToken, schemaInfo, useExactSourceSchema: options.ObjectSelection != null);
+            var convertResult = await converter.Convert(cancellationToken, schemaInfo, useExactSourceSchema: options.ObjectSelection != null || options.SourceSchema != null);
 
             if (convertResult.InfoType == DbConvertResultInfoType.Error)
             {
@@ -262,11 +262,11 @@ public class DefaultConvertService : IConvertService
     }
 
     public Task<IReadOnlyList<ConvertObjectKey>> LoadSourceObjectsAsync(ConnectionItem source,
-        CancellationToken cancellationToken = default) =>
-        Task.Run(() => LoadSourceObjectsCoreAsync(source, cancellationToken), cancellationToken);
+        CancellationToken cancellationToken = default, string? schema = null) =>
+        Task.Run(() => LoadSourceObjectsCoreAsync(source, cancellationToken, schema), cancellationToken);
 
     private static async Task<IReadOnlyList<ConvertObjectKey>> LoadSourceObjectsCoreAsync(ConnectionItem source,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, string? sourceSchema)
     {
         var dbType = ParseDatabaseType(source.DatabaseType);
         if (dbType == DatabaseType.Unknown)
@@ -280,25 +280,28 @@ public class DefaultConvertService : IConvertService
         var schema = await interpreter.GetSchemaInfoAsync(new SchemaInfoFilter
         {
             DatabaseObjectType = ConvertObjectSelection.Supported,
-            UseStableRoutineIdentity = true
+            UseStableRoutineIdentity = true,
+            Schema = GetCatalogSchemaFilter(sourceSchema)
         }).ConfigureAwait(false);
         cancellationToken.ThrowIfCancellationRequested();
 
-        return ConvertObjectScope.Enumerate(schema).Where(o => ConvertObjectScope.IsUserObject(dbType, o.Schema))
+        return ConvertObjectScope.Enumerate(schema).Where(o => ConvertObjectScope.IsUserObject(dbType, o.Schema)
+                && ConvertObjectScope.IsInSchema(sourceSchema, o.Schema))
             .Distinct().OrderBy(o => o.Kind)
             .ThenBy(o => o.DisplayName, StringComparer.OrdinalIgnoreCase).ToArray();
     }
 
     private static async Task<SchemaInfo> ReadSourceSchemaAsync(DbInterpreter interpreter,
-        ConvertObjectSelection? selection, bool dataOnly, CancellationToken cancellationToken)
+        ConvertObjectSelection? selection, string? sourceSchema, bool dataOnly, CancellationToken cancellationToken)
     {
-        if (selection == null)
+        if (selection == null && sourceSchema == null)
             return await interpreter.GetSchemaInfoAsync(new SchemaInfoFilter
             {
                 DatabaseObjectType = ConvertObjectSelection.Supported & ~DatabaseObjectType.Trigger
             }).ConfigureAwait(false);
 
         cancellationToken.ThrowIfCancellationRequested();
+        selection ??= new ConvertObjectSelection(ConvertObjectSelection.Supported, null);
         var types = ConvertObjectScope.GetTypes(selection, dataOnly);
         var fetchTypes = types;
         if (types.HasFlag(DatabaseObjectType.Table))
@@ -312,10 +315,11 @@ public class DefaultConvertService : IConvertService
         var schema = await interpreter.GetSchemaInfoAsync(new SchemaInfoFilter
         {
             DatabaseObjectType = fetchTypes,
-            UseStableRoutineIdentity = true
+            UseStableRoutineIdentity = true,
+            Schema = GetCatalogSchemaFilter(sourceSchema)
         }).ConfigureAwait(false);
         cancellationToken.ThrowIfCancellationRequested();
-        ConvertObjectScope.Apply(schema, interpreter.DatabaseType, types, selection.Objects);
+        ConvertObjectScope.Apply(schema, interpreter.DatabaseType, types, selection.Objects, sourceSchema);
         if (!ConvertObjectScope.Enumerate(schema).Any())
             throw new InvalidOperationException("所选范围内没有可转换的源对象。");
         if (schema.Tables.Count > 1)
@@ -324,6 +328,53 @@ public class DefaultConvertService : IConvertService
         DbObjectHelper.Resort(schema.Functions);
         DbObjectHelper.Resort(schema.Procedures);
         return schema;
+    }
+
+    // The legacy catalog provider uses a literal for its schema filter.
+    // Only pass a conservative identifier to it, then enforce exact identity in memory.
+    private static string? GetCatalogSchemaFilter(string? schema)
+        => schema is { Length: > 0 } && schema.All(c => char.IsLetterOrDigit(c) || c == '_') ? schema : null;
+
+    public Task<IReadOnlyList<string>> LoadDatabasesAsync(ConnectionItem connection,
+        CancellationToken cancellationToken = default) =>
+        Task.Run<IReadOnlyList<string>>(async () =>
+        {
+            var dbType = ParseDatabaseType(connection.DatabaseType);
+            if (dbType == DatabaseType.Unknown)
+                throw new InvalidOperationException("连接的数据库类型无效。");
+            var interpreter = CreateInterpreter(connection, dbType);
+            interpreter.Option.IncludeBuiltinDatabases = true;
+            var databases = await interpreter.GetDatabasesAsync().WaitAsync(cancellationToken).ConfigureAwait(false);
+            return databases.Select(database => database.Name).Where(name => !string.IsNullOrEmpty(name))
+                .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
+        }, cancellationToken);
+
+    public Task<IReadOnlyList<string>> LoadDatabaseSchemasAsync(ConnectionItem database,
+        CancellationToken cancellationToken = default) =>
+        Task.Run<IReadOnlyList<string>>(async () =>
+        {
+            var dbType = ParseDatabaseType(database.DatabaseType);
+            if (dbType == DatabaseType.Unknown || string.IsNullOrWhiteSpace(database.Database))
+                throw new InvalidOperationException("请选择有效的数据库。");
+            var interpreter = CreateInterpreter(database, dbType);
+            // The explicit database must be accessible; never use a fallback account default.
+            using var connection = interpreter.CreateConnection();
+            await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
+            var schemas = await interpreter.GetDatabaseSchemasAsync(connection).WaitAsync(cancellationToken).ConfigureAwait(false);
+            return schemas.Select(s => s.Name).Where(name => !string.IsNullOrEmpty(name)
+                    && ConvertObjectScope.IsUserObject(dbType, name))
+                .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
+        }, cancellationToken);
+
+    private static List<SchemaMappingInfo> ResolveSchemaMappings(ConvertOptions options)
+    {
+        if (options.SourceSchema is null && options.TargetSchema is null)
+            return options.SchemaMappings.ToList();
+        if (options.SourceSchema is not { } source || options.TargetSchema is not { } target)
+            throw new InvalidOperationException("请同时指定源和目标 Schema。");
+        return source.Length == 0 && target.Length == 0
+            ? new List<SchemaMappingInfo>()
+            : new List<SchemaMappingInfo> { new() { SourceSchema = source, TargetSchema = target } };
     }
 
     public async Task<SchemaMappingLoadResult> LoadSchemaMappingsAsync(
@@ -578,6 +629,7 @@ public class DefaultConvertService : IConvertService
             SortObjectsByReference = true,
             GetTableAllObjects = true,
             ThrowExceptionWhenErrorOccurs = true,
+            AllowSqlServerDefaultDatabaseFallback = false,
         };
 
         return DbInterpreterHelper.GetDbInterpreter(dbType, connectionInfo, option);

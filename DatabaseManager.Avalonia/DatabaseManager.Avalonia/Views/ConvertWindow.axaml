@@ -29,16 +29,66 @@
                             </Border>
                         </Grid>
 
-                        <!-- 源/目标连接 -->
-                        <Grid ColumnDefinitions="90,*,40,90,*">
-                            <TextBlock Grid.Column="0" Text="源数据库" VerticalAlignment="Center" FontWeight="SemiBold" Foreground="{DynamicResource AppTextBrush}" />
-                            <ComboBox x:Name="ComboSource" Grid.Column="1" HorizontalAlignment="Stretch" IsEnabled="{Binding !IsBusy}" />
-
-                            <TextBlock Grid.Column="2" Text="→" FontSize="20" Foreground="{DynamicResource AppInfoBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" />
-
-                            <TextBlock Grid.Column="3" Text="目标数据库" VerticalAlignment="Center" FontWeight="SemiBold" Foreground="{DynamicResource AppTextBrush}" />
-                            <ComboBox x:Name="ComboTarget" Grid.Column="4" HorizontalAlignment="Stretch" IsEnabled="{Binding !IsBusy}" />
+                        <!-- 先选连接，再选实际数据库和 Schema；源、目标各自独立。 -->
+                        <Grid ColumnDefinitions="*,*" ColumnSpacing="18" IsEnabled="{Binding !IsBusy}">
+                            <Grid Grid.Column="0" ColumnDefinitions="80,*,Auto" RowDefinitions="Auto,Auto,Auto,Auto" RowSpacing="6" ColumnSpacing="6">
+                                <TextBlock Text="源连接" VerticalAlignment="Center" FontWeight="SemiBold" />
+                                <ComboBox x:Name="ComboSource" Grid.Column="1" Grid.ColumnSpan="2"
+                                          PlaceholderText="选择已保存连接" HorizontalAlignment="Stretch" />
+                                <TextBlock Grid.Row="1" Text="源数据库" VerticalAlignment="Center" />
+                                <ComboBox Grid.Row="1" Grid.Column="1" PlaceholderText="选择数据库" HorizontalAlignment="Stretch"
+                                          AutomationProperties.Name="源数据库"
+                                          ItemsSource="{Binding SourceEndpoint.Databases}"
+                                          SelectedItem="{Binding SourceEndpoint.SelectedDatabase, Mode=TwoWay}"
+                                          IsEnabled="{Binding SourceEndpoint.CanSelectDatabase}" />
+                                <Button Grid.Row="1" Grid.Column="2" Content="刷新"
+                                        IsEnabled="{Binding SourceEndpoint.CanSelectDatabase}"
+                                        Command="{Binding SourceEndpoint.ReloadDatabasesCommand}" />
+                                <TextBlock Grid.Row="2" IsVisible="{Binding !UseAdvancedSchemaMappings}" Text="源 Schema" VerticalAlignment="Center" />
+                                <ComboBox Grid.Row="2" Grid.Column="1" IsVisible="{Binding !UseAdvancedSchemaMappings}" PlaceholderText="选择 Schema" HorizontalAlignment="Stretch"
+                                          AutomationProperties.Name="源 Schema"
+                                          ItemsSource="{Binding SourceEndpoint.Schemas}"
+                                          SelectedItem="{Binding SourceEndpoint.SelectedSchema, Mode=TwoWay}"
+                                          IsEnabled="{Binding SourceEndpoint.CanSelectSchema}">
+                                    <ComboBox.ItemTemplate>
+                                        <DataTemplate x:DataType="vm:ConvertSchemaChoice"><TextBlock Text="{Binding Label}" /></DataTemplate>
+                                    </ComboBox.ItemTemplate>
+                                </ComboBox>
+                                <Button Grid.Row="2" Grid.Column="2" IsVisible="{Binding !UseAdvancedSchemaMappings}" Content="刷新" Command="{Binding SourceEndpoint.ReloadSchemasCommand}" />
+                                <TextBlock Grid.Row="3" Grid.ColumnSpan="3" Text="{Binding SourceEndpoint.MetadataStatus}"
+                                           TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding SourceEndpoint.MetadataStatus}" />
+                            </Grid>
+                            <Grid Grid.Column="1" ColumnDefinitions="80,*,Auto" RowDefinitions="Auto,Auto,Auto,Auto" RowSpacing="6" ColumnSpacing="6">
+                                <TextBlock Text="目标连接" VerticalAlignment="Center" FontWeight="SemiBold" />
+                                <ComboBox x:Name="ComboTarget" Grid.Column="1" Grid.ColumnSpan="2"
+                                          PlaceholderText="选择已保存连接" HorizontalAlignment="Stretch" />
+                                <TextBlock Grid.Row="1" Text="目标数据库" VerticalAlignment="Center" />
+                                <ComboBox Grid.Row="1" Grid.Column="1" PlaceholderText="选择数据库" HorizontalAlignment="Stretch"
+                                          AutomationProperties.Name="目标数据库"
+                                          ItemsSource="{Binding TargetEndpoint.Databases}"
+                                          SelectedItem="{Binding TargetEndpoint.SelectedDatabase, Mode=TwoWay}"
+                                          IsEnabled="{Binding TargetEndpoint.CanSelectDatabase}" />
+                                <Button Grid.Row="1" Grid.Column="2" Content="刷新"
+                                        IsEnabled="{Binding TargetEndpoint.CanSelectDatabase}"
+                                        Command="{Binding TargetEndpoint.ReloadDatabasesCommand}" />
+                                <TextBlock Grid.Row="2" IsVisible="{Binding !UseAdvancedSchemaMappings}" Text="目标 Schema" VerticalAlignment="Center" />
+                                <ComboBox Grid.Row="2" Grid.Column="1" IsVisible="{Binding !UseAdvancedSchemaMappings}" PlaceholderText="选择 Schema" HorizontalAlignment="Stretch"
+                                          AutomationProperties.Name="目标 Schema"
+                                          ItemsSource="{Binding TargetEndpoint.Schemas}"
+                                          SelectedItem="{Binding TargetEndpoint.SelectedSchema, Mode=TwoWay}"
+                                          IsEnabled="{Binding TargetEndpoint.CanSelectSchema}">
+                                    <ComboBox.ItemTemplate>
+                                        <DataTemplate x:DataType="vm:ConvertSchemaChoice"><TextBlock Text="{Binding Label}" /></DataTemplate>
+                                    </ComboBox.ItemTemplate>
+                                </ComboBox>
+                                <Button Grid.Row="2" Grid.Column="2" IsVisible="{Binding !UseAdvancedSchemaMappings}" Content="刷新" Command="{Binding TargetEndpoint.ReloadSchemasCommand}" />
+                                <TextBlock Grid.Row="3" Grid.ColumnSpan="3" Text="{Binding TargetEndpoint.MetadataStatus}"
+                                           TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding TargetEndpoint.MetadataStatus}" />
+                            </Grid>
                         </Grid>
+                        <CheckBox Content="高级：按 Schema 映射迁移多个架构"
+                                  IsEnabled="{Binding !IsBusy}" IsChecked="{Binding UseAdvancedSchemaMappings}"
+                                  ToolTip.Tip="启用后以 Schema 映射为准，不再限定到上面的一对 Schema。" />
 
                         <!-- 模式 -->
                         <Grid ColumnDefinitions="90,*,*">
@@ -203,7 +253,7 @@
 
         <ctrl:DialogFrame.Footer>
             <StackPanel Orientation="Horizontal" Spacing="8">
-                <Button Content="Schema 映射" Click="BtnSchemaMapping_Click" IsEnabled="{Binding !IsBusy}" />
+                <Button Content="Schema 映射" Click="BtnSchemaMapping_Click" IsEnabled="{Binding !IsBusy}" IsVisible="{Binding UseAdvancedSchemaMappings}" />
                 <Button Content="生成预览" Command="{Binding PreviewCommand}"
                              IsEnabled="{Binding CanPreviewSchema}" />
                 <Button Content="执行转换" Classes="Primary" Click="BtnExecute_Click"

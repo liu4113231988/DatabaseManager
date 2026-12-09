@@ -192,7 +192,8 @@ namespace DatabaseInterpreter.Core
                             dc.relname AS ""OwnedByTable"",a.attname AS ""OwnedByColumn""
                             FROM pg_catalog.pg_sequence ps
                             JOIN pg_catalog.pg_class c ON c.oid=ps.seqrelid
-                            JOIN information_schema.sequences s ON s.sequence_name=c.relname
+                            JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+                            JOIN information_schema.sequences s ON s.sequence_schema=n.nspname AND s.sequence_name=c.relname
                             LEFT JOIN pg_catalog.pg_depend d ON d.objid=c.oid AND d.deptype='a'
                             LEFT JOIN pg_catalog.pg_class dc ON d.refobjid=dc.oid
                             LEFT JOIN pg_catalog.pg_attribute a ON a.attrelid=dc.oid AND d.refobjsubid=a.attnum");
@@ -210,7 +211,8 @@ namespace DatabaseInterpreter.Core
                 start_value AS ""StartValue"",increment AS ""Increment"",minimum_value AS ""MinValue"",maximum_value AS ""MaxValue"",
                 CASE cycle_option WHEN 'YES' THEN 1 ELSE 0 END AS ""Cycled"",dc.relname AS ""OwnedByTable"",a.attname AS ""OwnedByColumn""{cacheClause}
                 FROM information_schema.sequences s
-                JOIN pg_catalog.pg_class c ON c.relname=s.sequence_name AND c.relkind = 'S' :: ""char""
+                JOIN pg_catalog.pg_namespace n ON n.nspname=s.sequence_schema
+                JOIN pg_catalog.pg_class c ON c.relnamespace=n.oid AND c.relname=s.sequence_name AND c.relkind = 'S' :: ""char""
                 LEFT JOIN pg_catalog.pg_depend d ON d.objid=c.oid AND d.deptype='a'
                 LEFT JOIN pg_catalog.pg_class dc ON d.refobjid=dc.oid
                 LEFT JOIN pg_catalog.pg_attribute a ON a.attrelid=dc.oid AND d.refobjsubid=a.attnum");

@@ -91,6 +91,10 @@ public partial class ConvertViewModel : ToolViewModelBase
         _connectionService = connectionService;
         _convertService = convertService;
         _taskCenter = taskCenter;
+        SourceEndpoint = new ConvertEndpointChoice(convertService);
+        TargetEndpoint = new ConvertEndpointChoice(convertService);
+        SourceEndpoint.ScopeChanged += OnSourceScopeChanged;
+        TargetEndpoint.ScopeChanged += ResetSchemaMappings;
 
         Modes = new[]
         {
@@ -111,8 +115,8 @@ public partial class ConvertViewModel : ToolViewModelBase
 
         return RefreshConnectionListAsync(_connectionService, Connections, () =>
         {
-            SourceConnection = FindConnection(previousSourceId) ?? Connections.FirstOrDefault();
-            TargetConnection = FindConnection(previousTargetId) ?? Connections.Skip(1).FirstOrDefault();
+            SourceConnection = previousSourceId is null ? null : FindConnection(previousSourceId);
+            TargetConnection = previousTargetId is null ? null : FindConnection(previousTargetId);
         }, cancellationToken);
     }
 
@@ -121,17 +125,12 @@ public partial class ConvertViewModel : ToolViewModelBase
 
     partial void OnSourceConnectionChanged(ConnectionItem? oldValue, ConnectionItem? newValue)
     {
-        if (!ReferenceEquals(oldValue, newValue))
-        {
-            ResetObjectCatalog();
-            ResetSchemaMappings();
-        }
+        SourceEndpoint.SetProfile(newValue);
     }
 
     partial void OnTargetConnectionChanged(ConnectionItem? oldValue, ConnectionItem? newValue)
     {
-        if (oldValue?.Id != newValue?.Id || oldValue?.Description != newValue?.Description)
-            ResetSchemaMappings();
+        TargetEndpoint.SetProfile(newValue);
     }
 
     private void ResetSchemaMappings()
@@ -148,18 +147,15 @@ public partial class ConvertViewModel : ToolViewModelBase
     [RelayCommand]
     private async Task LoadSchemaMappingsAsync()
     {
-        if (SourceConnection is null || TargetConnection is null)
-        {
-            StatusMessage = "请先选择源连接和目标连接。";
+        if (IsBusy || !UseAdvancedSchemaMappings || !TryGetEndpoints(out var source, out var target))
             return;
-        }
 
         IsBusy = true;
         StatusMessage = string.Empty;
 
         try
         {
-            var result = await _convertService.LoadSchemaMappingsAsync(SourceConnection, TargetConnection);
+            var result = await _convertService.LoadSchemaMappingsAsync(source, target);
 
             if (!result.IsSuccess)
             {
@@ -240,13 +236,12 @@ public partial class ConvertViewModel : ToolViewModelBase
     [RelayCommand]
     private async Task PreviewAsync()
     {
-        if (SourceConnection is null || TargetConnection is null)
+        if (IsBusy) return;
+        if (!TryGetEndpoints(out var source, out var target))
         {
-            PreviewMessage = StatusMessage = "请选择源连接和目标连接。";
+            PreviewMessage = StatusMessage;
             return;
         }
-
-        if (IsBusy) return;
         if (IsDataOnly)
         {
             PreviewMessage = StatusMessage = "仅数据模式没有结构预览。请选择「仅结构」或「结构 + 数据」。";
@@ -276,8 +271,8 @@ public partial class ConvertViewModel : ToolViewModelBase
             _previewMappings = GetSchemaMappings();
             AppendLog("正在生成 Schema 预览...");
             var result = await _convertService.PreviewAsync(
-                SourceConnection,
-                TargetConnection,
+                source,
+                target,
                 options,
                 CollectFeedback);
 
@@ -412,13 +407,7 @@ public partial class ConvertViewModel : ToolViewModelBase
             return;
         }
 
-        if (SourceConnection is null || TargetConnection is null)
-        {
-            StatusMessage = "请选择源连接和目标连接。";
-            return;
-        }
-
-        if (IsBusy || !ValidateSchemaMappings() || !ValidateObjectScope())
+        if (IsBusy || !TryGetEndpoints(out var source, out var target) || !ValidateSchemaMappings() || !ValidateObjectScope())
             return;
 
         InvalidatePreviewIfMappingsChanged();
@@ -432,11 +421,9 @@ public partial class ConvertViewModel : ToolViewModelBase
         StatusMessage = string.Empty;
         Logs.Clear();
 
-        var source = SourceConnection;
-        var target = TargetConnection;
         var mode = SelectedMode.Value;
-        var sourceDescription = SourceConnection.Description;
-        var targetDescription = TargetConnection.Description;
+        var sourceDescription = DescribeScope(source, CurrentSourceSchema);
+        var targetDescription = DescribeScope(target, CurrentTargetSchema);
         var modeName = SelectedMode.DisplayName;
 
         var options = BuildOptions();
@@ -519,7 +506,9 @@ public partial class ConvertViewModel : ToolViewModelBase
             VerifyMode = VerifyAfterConvert ? ConvertVerifyMode.Checksum : ConvertVerifyMode.None,
             NeedPreview = NeedPreview,
             ObjectSelection = CaptureObjectSelection(),
-            SchemaMappings = GetSchemaMappings(),
+            SourceSchema = CurrentSourceSchema,
+            TargetSchema = CurrentTargetSchema,
+            SchemaMappings = UseAdvancedSchemaMappings ? GetSchemaMappings() : new(),
         };
     }
 
@@ -535,6 +524,7 @@ public partial class ConvertViewModel : ToolViewModelBase
 
     private bool ValidateSchemaMappings()
     {
+        if (!UseAdvancedSchemaMappings) return true;
         if (SchemaMappings.Any(m => !string.IsNullOrWhiteSpace(m.SourceSchema) && string.IsNullOrWhiteSpace(m.TargetSchema)))
         {
             StatusMessage = "请为每个已填写的源 Schema 指定目标 Schema。";

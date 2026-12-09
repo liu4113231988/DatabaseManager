@@ -54,6 +54,7 @@ public partial class ConvertWindow : Window
     {
         _vm?.CancelConnectionRefresh();
         _vm?.LoadSourceObjectsCommand.Cancel();
+        _vm?.CancelEndpointMetadata();
         base.OnClosed(e);
 
         ComboSource.SelectionChanged -= ComboSource_SelectionChanged;
@@ -215,11 +216,8 @@ public partial class ConvertWindow : Window
     private async void BtnSchemaMapping_Click(object? sender, RoutedEventArgs e)
     {
         if (_vm is null) return;
-        if (_vm.SourceConnection is null || _vm.TargetConnection is null)
-        {
-            _vm.StatusMessage = "请先选择源连接和目标连接。";
+        if (!_vm.CanOpenAdvancedSchemaMapping())
             return;
-        }
 
         await _vm.EnsureSchemaMappingsLoadedAsync();
 
