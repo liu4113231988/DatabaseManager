@@ -19,6 +19,7 @@ public partial class ConvertWindow : Window
     private readonly ConvertViewModel? _vm;
     private bool _closeConfirmed;
     private bool _logScrollPending;
+    private bool _syncingConnections;
 
     public ConvertWindow()
     {
@@ -53,6 +54,7 @@ public partial class ConvertWindow : Window
     {
         _vm?.CancelConnectionRefresh();
         _vm?.LoadSourceObjectsCommand.Cancel();
+        _vm?.LoadTargetDatabasesCommand.Cancel();
         base.OnClosed(e);
 
         ComboSource.SelectionChanged -= ComboSource_SelectionChanged;
@@ -164,17 +166,22 @@ public partial class ConvertWindow : Window
     private void LoadConnections()
     {
         if (_vm is null) return;
-        ComboSource.ItemsSource = _vm.Connections;
-        ComboSource.ItemTemplate = new FuncDataTemplate<ConnectionItem>((item, _) =>
-            new TextBlock { Text = item?.Description ?? string.Empty });
+        _syncingConnections = true;
+        try
+        {
+            ComboSource.ItemsSource = _vm.Connections;
+            ComboSource.ItemTemplate = new FuncDataTemplate<ConnectionItem>((item, _) =>
+                new TextBlock { Text = item?.Description ?? string.Empty });
 
-        ComboTarget.ItemsSource = _vm.Connections;
-        ComboTarget.ItemTemplate = new FuncDataTemplate<ConnectionItem>((item, _) =>
-            new TextBlock { Text = item?.Description ?? string.Empty });
+            ComboTarget.ItemsSource = _vm.Connections;
+            ComboTarget.ItemTemplate = new FuncDataTemplate<ConnectionItem>((item, _) =>
+                new TextBlock { Text = item?.Description ?? string.Empty });
 
-        // 同步 VM 当前选中的连接。
-        ComboSource.SelectedItem = _vm.SourceConnection;
-        ComboTarget.SelectedItem = _vm.TargetConnection;
+            // 同步 VM 当前选中的连接。
+            ComboSource.SelectedItem = _vm.SourceConnection;
+            ComboTarget.SelectedItem = _vm.TargetConnection;
+        }
+        finally { _syncingConnections = false; }
     }
 
     private void LoadModes()
@@ -189,13 +196,13 @@ public partial class ConvertWindow : Window
 
     private void ComboSource_SelectionChanged(object? sender, SelectionChangedEventArgs e)
     {
-        if (_vm is null) return;
+        if (_vm is null || _syncingConnections) return;
         _vm.SourceConnection = ComboSource.SelectedItem as ConnectionItem;
     }
 
     private void ComboTarget_SelectionChanged(object? sender, SelectionChangedEventArgs e)
     {
-        if (_vm is null) return;
+        if (_vm is null || _syncingConnections) return;
         _vm.TargetConnection = ComboTarget.SelectedItem as ConnectionItem;
     }
 
@@ -209,13 +216,8 @@ public partial class ConvertWindow : Window
     private async void BtnSchemaMapping_Click(object? sender, RoutedEventArgs e)
     {
         if (_vm is null) return;
-        if (_vm.SourceConnection is null || _vm.TargetConnection is null)
-        {
-            _vm.StatusMessage = "请先选择源连接和目标连接。";
+        if (!await _vm.EnsureSchemaMappingsLoadedAsync())
             return;
-        }
-
-        await _vm.EnsureSchemaMappingsLoadedAsync();
 
         var dialog = new SchemaMappingWindow(_vm);
         await dialog.ShowDialog<object?>(this);

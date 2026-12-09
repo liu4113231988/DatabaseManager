@@ -36,8 +36,18 @@
 
                             <TextBlock Grid.Column="2" Text="→" FontSize="20" Foreground="{DynamicResource AppInfoBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" />
 
-                            <TextBlock Grid.Column="3" Text="目标数据库" VerticalAlignment="Center" FontWeight="SemiBold" Foreground="{DynamicResource AppTextBrush}" />
+                            <TextBlock Grid.Column="3" Text="目标连接" VerticalAlignment="Center" FontWeight="SemiBold" Foreground="{DynamicResource AppTextBrush}" />
                             <ComboBox x:Name="ComboTarget" Grid.Column="4" HorizontalAlignment="Stretch" IsEnabled="{Binding !IsBusy}" />
+                        </Grid>
+
+                        <Grid ColumnDefinitions="90,*,Auto" ColumnSpacing="8"
+                              IsVisible="{Binding RequiresTargetDatabase}" IsEnabled="{Binding !IsBusy}">
+                            <TextBlock Text="实际目标库" VerticalAlignment="Center" FontWeight="SemiBold" />
+                            <ComboBox Grid.Column="1" ItemsSource="{Binding TargetDatabaseChoices}"
+                                      SelectedItem="{Binding SelectedTargetDatabase, Mode=TwoWay}"
+                                      PlaceholderText="请选择实际写入的数据库" HorizontalAlignment="Stretch"
+                                      AutomationProperties.Name="实际目标库" />
+                            <Button Grid.Column="2" Content="加载数据库" Command="{Binding LoadTargetDatabasesCommand}" />
                         </Grid>
 
                         <!-- 模式 -->

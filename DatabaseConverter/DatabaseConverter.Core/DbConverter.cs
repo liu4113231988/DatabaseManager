@@ -436,7 +436,7 @@ namespace DatabaseConverter.Core
                         {
                             var first = existingTables.First();
                             preflightSource = failureContext.FindSource(targetTables[first].FirstOrDefault());
-                            throw new NotSupportedException($"Target table {first.Schema}.{first.Name} already exists. Use data-only mode or choose a new target table.");
+                            throw new NotSupportedException($"Target table {first.Schema}.{first.Name} already exists in target database '{targetDbInterpreter.ConnectionInfo.Database}'. Confirm the selected database. Use data-only mode or choose a new target table.");
                         }
                         if (!schemaModeOnly && existingTables.Count != 0)
                         {

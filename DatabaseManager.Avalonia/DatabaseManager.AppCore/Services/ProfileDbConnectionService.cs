@@ -90,7 +90,7 @@ public class ProfileDbConnectionService : IDbConnectionService, IConnectionImpor
                 throw new NotSupportedException(blockReason);
         }
 
-        var dbInterpreter = DbInterpreterHelper.GetDbInterpreter(dbType, connectionInfo, new DbInterpreterOption());
+        var dbInterpreter = DbInterpreterHelper.GetDbInterpreter(dbType, connectionInfo, new DbInterpreterOption { ThrowExceptionWhenErrorOccurs = true });
 
         var databases = await dbInterpreter.GetDatabasesAsync().WaitAsync(cancellationToken);
         return databases.Select(d => d.Name).OrderBy(n => n).ToList();

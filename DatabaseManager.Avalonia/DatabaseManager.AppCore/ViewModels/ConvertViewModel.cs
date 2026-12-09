@@ -106,7 +106,7 @@ public partial class ConvertViewModel : ToolViewModelBase
         return RefreshConnectionListAsync(_connectionService, Connections, () =>
         {
             SourceConnection = FindConnection(previousSourceId) ?? Connections.FirstOrDefault();
-            TargetConnection = FindConnection(previousTargetId) ?? Connections.Skip(1).FirstOrDefault();
+            TargetConnection = previousTargetId is null ? null : FindConnection(previousTargetId);
         }, cancellationToken);
     }
 
@@ -124,8 +124,11 @@ public partial class ConvertViewModel : ToolViewModelBase
 
     partial void OnTargetConnectionChanged(ConnectionItem? oldValue, ConnectionItem? newValue)
     {
-        if (oldValue?.Id != newValue?.Id || oldValue?.Description != newValue?.Description)
-            ResetSchemaMappings();
+        SelectedTargetDatabase = null;
+        TargetDatabaseChoices = newValue is { Database: { Length: > 0 } database } && IsSelectableCatalogName(database)
+            ? new[] { database } : Array.Empty<string>();
+        OnPropertyChanged(nameof(RequiresTargetDatabase));
+        ResetSchemaMappings();
     }
 
     private void ResetSchemaMappings()
@@ -135,25 +138,28 @@ public partial class ConvertViewModel : ToolViewModelBase
         InvalidatePreview();
     }
 
-    public Task EnsureSchemaMappingsLoadedAsync()
-        => _schemaMappingsLoaded ? Task.CompletedTask : LoadSchemaMappingsCommand.ExecuteAsync(null);
+    public async Task<bool> EnsureSchemaMappingsLoadedAsync()
+    {
+        if (IsBusy || !TryGetEndpoints(out _, out _))
+            return false;
+        if (!_schemaMappingsLoaded)
+            await LoadSchemaMappingsCommand.ExecuteAsync(null);
+        return true; // Allow manual mapping if automatic discovery failed.
+    }
 
     /// <summary>加载 Schema 映射（自动映射 + 可编辑）。</summary>
     [RelayCommand]
     private async Task LoadSchemaMappingsAsync()
     {
-        if (SourceConnection is null || TargetConnection is null)
-        {
-            StatusMessage = "请先选择源连接和目标连接。";
+        if (IsBusy || !TryGetEndpoints(out var source, out var target))
             return;
-        }
 
         IsBusy = true;
         StatusMessage = string.Empty;
 
         try
         {
-            var result = await _convertService.LoadSchemaMappingsAsync(SourceConnection, TargetConnection);
+            var result = await _convertService.LoadSchemaMappingsAsync(source, target);
 
             if (!result.IsSuccess)
             {
@@ -231,13 +237,8 @@ public partial class ConvertViewModel : ToolViewModelBase
     [RelayCommand]
     private async Task PreviewAsync()
     {
-        if (SourceConnection is null || TargetConnection is null)
-        {
-            StatusMessage = "请选择源连接和目标连接。";
+        if (IsBusy || !TryGetEndpoints(out var source, out var target))
             return;
-        }
-
-        if (IsBusy) return;
         if (IsDataOnly)
         {
             StatusMessage = "仅数据模式不生成结构预览。";
@@ -263,8 +264,8 @@ public partial class ConvertViewModel : ToolViewModelBase
             _previewMappings = GetSchemaMappings();
             AppendLog("正在生成 Schema 预览...");
             var result = await _convertService.PreviewAsync(
-                SourceConnection,
-                TargetConnection,
+                source,
+                target,
                 options,
                 CollectFeedback);
 
@@ -393,13 +394,7 @@ public partial class ConvertViewModel : ToolViewModelBase
             return;
         }
 
-        if (SourceConnection is null || TargetConnection is null)
-        {
-            StatusMessage = "请选择源连接和目标连接。";
-            return;
-        }
-
-        if (IsBusy || !ValidateSchemaMappings() || !ValidateObjectScope())
+        if (IsBusy || !TryGetEndpoints(out var source, out var target) || !ValidateSchemaMappings() || !ValidateObjectScope())
             return;
 
         InvalidatePreviewIfMappingsChanged();
@@ -413,11 +408,9 @@ public partial class ConvertViewModel : ToolViewModelBase
         StatusMessage = string.Empty;
         Logs.Clear();
 
-        var source = SourceConnection;
-        var target = TargetConnection;
         var mode = SelectedMode.Value;
-        var sourceDescription = SourceConnection.Description;
-        var targetDescription = TargetConnection.Description;
+        var sourceDescription = source.Description;
+        var targetDescription = target.Description;
         var modeName = SelectedMode.DisplayName;
 
         var options = BuildOptions();
