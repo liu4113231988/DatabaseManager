@@ -228,14 +228,17 @@ $@"
 ALTER TABLE {this.GetQuotedFullTableName(foreignKey)} ADD CONSTRAINT {fkName} FOREIGN KEY ({columnNames})
 REFERENCES {this.GetQuotedDbObjectNameWithSchema(foreignKey.ReferencedSchema, foreignKey.ReferencedTableName)}({referenceColumnName})");
 
-            if (foreignKey.UpdateCascade)
+            string updateAction = NormalizeReferentialAction(foreignKey.UpdateAction, foreignKey.UpdateCascade);
+            string deleteAction = NormalizeReferentialAction(foreignKey.DeleteAction, foreignKey.DeleteCascade);
+
+            if (updateAction != "NO ACTION")
             {
-                sb.AppendLine("ON UPDATE CASCADE");
+                sb.AppendLine($"ON UPDATE {updateAction}");
             }
 
-            if (foreignKey.DeleteCascade)
+            if (deleteAction != "NO ACTION")
             {
-                sb.AppendLine("ON DELETE CASCADE");
+                sb.AppendLine($"ON DELETE {deleteAction}");
             }
 
             sb.Append(this.scriptsDelimiter);
@@ -255,7 +258,13 @@ REFERENCES {this.GetQuotedDbObjectNameWithSchema(foreignKey.ReferencedSchema, fo
 
         public override Script AddIndex(TableIndex index)
         {
-            string columnNames = string.Join(",", index.Columns.Select(item => $"{this.GetQuotedString(item.ColumnName)}"));
+            var keyColumns = (index.Columns ?? new List<IndexColumn>()).Where(c => !c.IsInclude).ToList();
+            var includedColumns = (index.Columns ?? new List<IndexColumn>()).Where(c => c.IsInclude).ToList();
+
+            string columnNames = string.Join(",", keyColumns.Select(item => $"{this.GetQuotedString(item.ColumnName)}{(item.IsDesc ? " DESC" : "")}"));
+            string includeClause = includedColumns.Count > 0
+                ? $" INCLUDE ({string.Join(",", includedColumns.Select(item => this.GetQuotedString(item.ColumnName)))})"
+                : "";
 
             string indexName = index.Name;
 
@@ -294,7 +303,7 @@ REFERENCES {this.GetQuotedDbObjectNameWithSchema(foreignKey.ReferencedSchema, fo
                 }
                 else
                 {
-                    sql = $"CREATE INDEX {this.GetQuotedString(indexName)} ON {this.GetQuotedFullTableName(index)}({columnNames});";
+                    sql = $"CREATE INDEX {this.GetQuotedString(indexName)} ON {this.GetQuotedFullTableName(index)}({columnNames}){includeClause};";
                 }
             };
 
@@ -306,7 +315,7 @@ REFERENCES {this.GetQuotedDbObjectNameWithSchema(foreignKey.ReferencedSchema, fo
             {
                 if ((indexType | this.dbInterpreter.IndexType) == this.dbInterpreter.IndexType)
                 {
-                    sql = $"CREATE INDEX {this.GetQuotedString(indexName)} ON {this.GetQuotedFullTableName(index)} USING {indexType.ToString().ToUpper()}({columnNames});";
+                    sql = $"CREATE INDEX {this.GetQuotedString(indexName)} ON {this.GetQuotedFullTableName(index)} USING {indexType.ToString().ToUpper()}({columnNames}){includeClause};";
                 }
                 else
                 {

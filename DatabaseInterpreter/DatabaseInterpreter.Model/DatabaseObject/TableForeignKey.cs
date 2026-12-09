@@ -10,6 +10,17 @@ namespace DatabaseInterpreter.Model
         public bool UpdateCascade { get; set; }
         public bool DeleteCascade { get; set; }
 
+        /// <summary>
+        /// ON UPDATE 引用动作：NO ACTION / RESTRICT / CASCADE / SET NULL / SET DEFAULT。
+        /// 为空时按历史的 UpdateCascade 布尔值生成 CASTCADE/NO ACTION。
+        /// </summary>
+        public string UpdateAction { get; set; }
+        /// <summary>
+        /// ON DELETE 引用动作：NO ACTION / RESTRICT / CASCADE / SET NULL / SET DEFAULT。
+        /// 为空时按历史的 DeleteCascade 布尔值生成 CASTCADE/NO ACTION。
+        /// </summary>
+        public string DeleteAction { get; set; }
+
         public List<ForeignKeyColumn> Columns { get; set; } = new List<ForeignKeyColumn>();
 
         /// <summary>无反射深拷贝，供 native AOT 元数据克隆使用。</summary>

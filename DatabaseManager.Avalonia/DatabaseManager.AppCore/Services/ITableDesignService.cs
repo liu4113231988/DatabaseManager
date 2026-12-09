@@ -49,6 +49,16 @@ public interface ITableDesignService
         string databaseName,
         TableDesignInfo design,
         CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// 执行用户显式提供的 DDL 脚本（用于分区 ALTER 等无法可靠自动生成的场景）。
+    /// 语句边界由数据库方言的分隔符确定，逐条执行。
+    /// </summary>
+    Task<TableDesignSaveResult> ExecuteScriptAsync(
+        string connectionName,
+        string databaseName,
+        string script,
+        CancellationToken cancellationToken = default);
 }
 
 /// <summary>表设计加载结果。</summary>

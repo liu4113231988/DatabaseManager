@@ -33,8 +33,10 @@ namespace DatabaseInterpreter.Model
     }
 
     public class IndexColumn : SimpleColumn
-    {       
-        public bool IsDesc { get; set; }     
+    {
+        /// <summary>是否为 INCLUDE 包含列（不参与键排序，仅用于覆盖索引）。</summary>
+        public bool IsInclude { get; set; }
+        public bool IsDesc { get; set; }
     }
 
     public class TableIndexItem : TableColumnChild

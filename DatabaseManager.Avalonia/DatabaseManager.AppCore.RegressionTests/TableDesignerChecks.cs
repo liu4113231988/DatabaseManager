@@ -15,12 +15,15 @@ internal static class TableDesignerChecks
         await VerifyViewModelNotificationsAsync();
         await VerifyValidationAndCapabilitiesAsync();
         await VerifyDataTypeOptionsAsync();
+        VerifyExtendedColumnAttributes();
+        VerifyIndexAndForeignKeyOptions();
+        await VerifyExtendedValidationAndPartitionScriptAsync();
         await VerifyPartitionCapabilityAsync();
         VerifyNativeDefaultScripts();
         await VerifySqliteCreateAndUnsupportedAlterAsync();
         if (Environment.GetEnvironmentVariable("DBM_OBJECT_SCOPE_POSTGRES") is { Length: > 0 } pg)
             await VerifyPostgresDesignSaveAsync(pg);
-        Console.WriteLine("Table designer checks passed: column parsing, inline editing, validation, dialect capabilities, data type options, change tracking and partition capability.");
+        Console.WriteLine("Table designer checks passed: column parsing, inline editing, validation, dialect capabilities, computed/charset/index/FK attributes, partition scripts and change tracking.");
     }
 
     private static void VerifyColumnParser()
@@ -180,6 +183,124 @@ internal static class TableDesignerChecks
         column.DataType = "numeric(10,3)";
         Check(column.DataType == "numeric" && column.Precision == 10 && column.Scale == 3,
             "Inline type with precision/scale must be normalized into parameter fields.");
+    }
+
+    private static void VerifyExtendedColumnAttributes()
+    {
+        var computed = new TableDesignColumn { ComputeExp = "price * qty", IsComputedPersisted = true, CharacterSet = "utf8mb4", Collation = "utf8mb4_bin" };
+        Check(computed.IsComputed && computed.IsComputedPersisted && computed.CharacterSet == "utf8mb4"
+              && computed.Collation == "utf8mb4_bin",
+            "Computed expression, persistence and column charset/collation must be editable.");
+
+        var indexed = new TableDesignIndex { Name = "IX_test" };
+        indexed.DescendingDisplay = "id, created_at";
+        indexed.IncludedColumnsDisplay = "label, note";
+        Check(indexed.DescendingColumns.SetEquals(new[] { "id", "created_at" })
+              && indexed.IncludedColumns.SequenceEqual(new[] { "label", "note" })
+              && indexed.DescendingDisplay == "id, created_at"
+              && indexed.IncludedColumnsDisplay == "label, note",
+            "Index descending and included columns must round-trip through display strings.");
+    }
+
+    private static void VerifyIndexAndForeignKeyOptions()
+    {
+        var fk = new TableDesignForeignKey { Name = "FK_test" };
+        fk.UpdateAction = "SET NULL";
+        Check(fk.UpdateAction == "SET NULL" && !fk.UpdateCascade,
+            "Referential action SET NULL must not be represented as cascade.");
+        fk.DeleteAction = "CASCADE";
+        Check(fk.DeleteAction == "CASCADE" && fk.DeleteCascade,
+            "Referential action CASCADE must keep the cascade flag in sync.");
+        fk.UpdateCascade = true;
+        Check(fk.UpdateAction == "CASCADE", "Setting cascade flag must update the referential action.");
+        fk.UpdateAction = "invalid action";
+        Check(fk.UpdateAction == "NO ACTION", "Unknown referential actions must fall back to NO ACTION.");
+
+        Check(TableDesignCapabilities.SupportsColumnCharset(DatabaseType.MySql)
+              && !TableDesignCapabilities.SupportsColumnCharset(DatabaseType.Sqlite),
+            "Column charset capability must be dialect-aware.");
+        Check(TableDesignCapabilities.SupportsPartitionAlter(DatabaseType.Postgres)
+              && !TableDesignCapabilities.SupportsPartitionAlter(DatabaseType.Sqlite),
+            "Partition script editing must be gated by dialect.");
+
+        var generator = DbScriptGeneratorHelper.GetDbScriptGenerator(
+            DbInterpreterHelper.GetDbInterpreter(DatabaseType.SqlServer, new ConnectionInfo(), new DbInterpreterOption()));
+        var index = new TableIndex
+        {
+            Name = "IX_orders", TableName = "orders",
+            Columns = new List<IndexColumn>
+            {
+                new() { ColumnName = "tenant_id" },
+                new() { ColumnName = "created_at", IsDesc = true },
+                new() { ColumnName = "label", IsInclude = true },
+            },
+        };
+        string indexSql = generator.AddIndex(index).Content;
+        Check(indexSql.Contains("[created_at] DESC", StringComparison.Ordinal)
+              && indexSql.Contains("INCLUDE ([label])", StringComparison.Ordinal),
+            "Index script must render descending key and INCLUDE columns: " + indexSql);
+
+        var fkModel = new TableForeignKey
+        {
+            Name = "FK_orders", TableName = "orders", ReferencedTableName = "customers",
+            UpdateAction = "RESTRICT", DeleteAction = "SET NULL",
+            Columns = new List<ForeignKeyColumn> { new() { ColumnName = "customer_id", ReferencedColumnName = "id" } },
+        };
+        string fkSql = generator.AddForeignKey(fkModel).Content;
+        Check(fkSql.Contains("ON UPDATE RESTRICT", StringComparison.Ordinal)
+              && fkSql.Contains("ON DELETE SET NULL", StringComparison.Ordinal),
+            "Foreign key script must render full referential actions: " + fkSql);
+
+        string oldStyle = generator.AddForeignKey(new TableForeignKey
+        {
+            Name = "FK_old", TableName = "orders", ReferencedTableName = "customers", DeleteCascade = true,
+            Columns = new List<ForeignKeyColumn> { new() { ColumnName = "customer_id", ReferencedColumnName = "id" } },
+        }).Content;
+        Check(oldStyle.Contains("ON DELETE CASCADE", StringComparison.Ordinal)
+              && !oldStyle.Contains("ON UPDATE", StringComparison.Ordinal),
+            "Empty actions must preserve the legacy cascade behavior.");
+    }
+
+    private static async Task VerifyExtendedValidationAndPartitionScriptAsync()
+    {
+        var vm = new TableDesignerViewModel(new DesignServiceStub());
+        Check(await vm.LoadAsync("conn", "db", "orders", "public", isNew: true),
+            "New table load must succeed.");
+        vm.Columns.Clear();
+        vm.AddColumnCommand.Execute(null);
+        vm.Columns[0].Name = "amount";
+        vm.Columns[0].DataType = "integer";
+        vm.Columns[0].ComputeExp = "1 + 2";
+        vm.Columns[0].DefaultValue = "3";
+        await vm.GeneratePreviewCommand.ExecuteAsync(null);
+        Check(vm.StatusMessage.Contains("计算列", StringComparison.Ordinal),
+            "Computed column with a default must be rejected during validation.");
+
+        vm.Columns[0].DefaultValue = string.Empty;
+        vm.Columns[0].ComputeExp = string.Empty;
+        vm.IdentitySeed = -1;
+        await vm.GeneratePreviewCommand.ExecuteAsync(null);
+        Check(vm.StatusMessage.Contains("自增种子", StringComparison.Ordinal),
+            "Invalid identity seed must be rejected for new tables.");
+
+        vm.IdentitySeed = null;
+        vm.AddColumnCommand.Execute(null);
+        vm.Columns[1].Name = "tenant_id";
+        vm.Columns[1].DataType = "integer";
+        vm.Columns[1].CharacterSet = "utf8mb4'; DROP TABLE x--";
+        await vm.GeneratePreviewCommand.ExecuteAsync(null);
+        Check(vm.StatusMessage.Contains("字符集", StringComparison.Ordinal),
+            "Character set with injected SQL must be rejected.");
+
+        var existing = new TableDesignerViewModel(new DesignServiceStub());
+        Check(await existing.LoadAsync("conn", "db", "orders", "public", isNew: false),
+            "Existing table load must succeed.");
+        Check(existing.IsPartitionDefinitionEditable,
+            "Postgres partition definition must be editable for script execution.");
+        existing.PartitionDefinition = "ALTER TABLE orders ADD PARTITION p_new VALUES LESS THAN (100);";
+        await existing.ApplyPartitionScriptCommand.ExecuteAsync(null);
+        Check(existing.StatusMessage.Contains("执行成功", StringComparison.Ordinal),
+            "Partition script execution must report its result: " + existing.StatusMessage);
     }
 
     private static async Task VerifyPartitionCapabilityAsync()
@@ -421,5 +542,10 @@ internal static class TableDesignerChecks
             string connectionName, string databaseName, TableDesignInfo design,
             CancellationToken cancellationToken = default)
             => Task.FromResult(new TableDesignSaveResult { IsSuccess = true });
+
+        public Task<TableDesignSaveResult> ExecuteScriptAsync(
+            string connectionName, string databaseName, string script,
+            CancellationToken cancellationToken = default)
+            => Task.FromResult(new TableDesignSaveResult { IsSuccess = true, ScriptCount = 1 });
     }
 }

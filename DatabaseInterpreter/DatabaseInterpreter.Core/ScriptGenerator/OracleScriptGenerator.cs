@@ -247,9 +247,14 @@ $@"
 ALTER TABLE {this.GetQuotedFullTableName(foreignKey)} ADD CONSTRAINT {fkName} FOREIGN KEY ({columnNames})
 REFERENCES {this.GetQuotedString(foreignKey.ReferencedTableName)}({referenceColumnName})");
 
-            if (foreignKey.DeleteCascade)
+            // Oracle 仅支持 ON DELETE 动作，且不支持 SET DEFAULT。
+            string deleteAction = NormalizeReferentialAction(foreignKey.DeleteAction, foreignKey.DeleteCascade);
+            if (deleteAction == "SET DEFAULT")
+                deleteAction = "NO ACTION";
+
+            if (deleteAction != "NO ACTION")
             {
-                sb.Append(" ON DELETE CASCADE");
+                sb.Append($" ON DELETE {deleteAction}");
             }
 
             sb.Append(this.scriptsDelimiter);
@@ -269,7 +274,13 @@ REFERENCES {this.GetQuotedString(foreignKey.ReferencedTableName)}({referenceColu
 
         public override Script AddIndex(TableIndex index)
         {
-            string columnNames = string.Join(",", index.Columns.Select(item => $"{this.GetQuotedString(item.ColumnName)}"));
+            var keyColumns = (index.Columns ?? new List<IndexColumn>()).Where(c => !c.IsInclude).ToList();
+            var includedColumns = (index.Columns ?? new List<IndexColumn>()).Where(c => c.IsInclude).ToList();
+
+            string columnNames = string.Join(",", keyColumns.Select(item => $"{this.GetQuotedString(item.ColumnName)}{(item.IsDesc ? " DESC" : "")}"));
+            string includeClause = includedColumns.Count > 0
+                ? $" INCLUDE ({string.Join(",", includedColumns.Select(item => this.GetQuotedString(item.ColumnName)))})"
+                : "";
             bool isUnique = index.Type == IndexType.Unique.ToString();
 
             string type = "";
@@ -321,7 +332,7 @@ REFERENCES {this.GetQuotedString(foreignKey.ReferencedTableName)}({referenceColu
 
             string strType = string.IsNullOrEmpty(type) ? "" : $" {type}";
 
-            string script = $"CREATE{strType} INDEX {this.GetQuotedString(indexName)} ON {this.GetQuotedFullTableName(index)} ({columnNames}){reverse}{strTablespace}{strCompression}{strLocal}";
+            string script = $"CREATE{strType} INDEX {this.GetQuotedString(indexName)} ON {this.GetQuotedFullTableName(index)} ({columnNames}){includeClause}{reverse}{strTablespace}{strCompression}{strLocal}";
 
             sb.AppendLine(script);
 

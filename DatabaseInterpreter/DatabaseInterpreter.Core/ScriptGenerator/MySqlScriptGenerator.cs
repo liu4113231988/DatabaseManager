@@ -172,23 +172,11 @@ namespace DatabaseInterpreter.Core
 
             string sql = $"ALTER TABLE {this.GetQuotedString(foreignKey.TableName)} ADD CONSTRAINT {fkName} FOREIGN KEY ({columnNames}) REFERENCES {this.GetQuotedDbObjectNameWithSchema(foreignKey.ReferencedSchema, foreignKey.ReferencedTableName)}({referenceColumnName})";
 
-            if (foreignKey.UpdateCascade)
-            {
-                sql += " ON UPDATE CASCADE";
-            }
-            else
-            {
-                sql += " ON UPDATE NO ACTION";
-            }
+            string updateAction = NormalizeReferentialAction(foreignKey.UpdateAction, foreignKey.UpdateCascade);
+            string deleteAction = NormalizeReferentialAction(foreignKey.DeleteAction, foreignKey.DeleteCascade);
 
-            if (foreignKey.DeleteCascade)
-            {
-                sql += " ON DELETE CASCADE";
-            }
-            else
-            {
-                sql += " ON DELETE NO ACTION";
-            }
+            sql += $" ON UPDATE {updateAction}";
+            sql += $" ON DELETE {deleteAction}";
 
             return new CreateDbObjectScript<TableForeignKey>(sql + this.scriptsDelimiter);
         }
@@ -199,7 +187,9 @@ namespace DatabaseInterpreter.Core
         }
         public override Script AddIndex(TableIndex index)
         {
-            string columnNames = string.Join(",", index.Columns.Select(item => $"{this.GetQuotedString(item.ColumnName)}"));
+            // MySQL 8+ 支持索引列 DESC；INCLUDE 不是 MySQL 语法，包含列在此忽略。
+            var keyColumns = (index.Columns ?? new List<IndexColumn>()).Where(c => !c.IsInclude).ToList();
+            string columnNames = string.Join(",", keyColumns.Select(item => $"{this.GetQuotedString(item.ColumnName)}{(item.IsDesc ? " DESC" : "")}"));
             bool isUnique = index.IsUnique;
 
             string type = "";

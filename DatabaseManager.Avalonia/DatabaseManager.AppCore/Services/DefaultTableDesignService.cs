@@ -79,6 +79,8 @@ public class DefaultTableDesignService : ITableDesignService
             design.Schema = table.Schema;
             design.Name = table.Name;
             design.Comment = table.Comment ?? string.Empty;
+            design.IdentitySeed = table.IdentitySeed;
+            design.IdentityIncrement = table.IdentityIncrement;
             var defaults = interpreter is SqlServerInterpreter sqlServer
                 ? (await sqlServer.GetTableDefaultValueConstraintsAsync(
                     new SchemaInfoFilter { Schema = table.Schema, TableNames = new[] { table.Name } }))
@@ -102,8 +104,10 @@ public class DefaultTableDesignService : ITableDesignService
                     DefaultConstraintName = defaults.GetValueOrDefault(c.Name),
                     ColumnExtra = c.ColumnExtra,
                     NativeColumnType = c.NativeColumnType,
-                    CharacterSet = c.CharacterSet,
-                    Collation = c.Collation,
+                    OriginalCharacterSet = c.CharacterSet,
+                    OriginalCollation = c.Collation,
+                    CharacterSet = c.CharacterSet ?? string.Empty,
+                    Collation = c.Collation ?? string.Empty,
                     GeneratedAlways = c.IsGeneratedAlways,
                     CanEditStructure = dbType != DatabaseType.Sqlite && !c.IsIdentity && !c.IsComputed && !c.IsGeneratedAlways
                         && (dbType != DatabaseType.MySql || CanModifyMySqlColumn(c.ColumnExtra)),
@@ -118,6 +122,7 @@ public class DefaultTableDesignService : ITableDesignService
                     IsIdentity = c.IsIdentity,
                     DefaultValue = FormatLoadedDefault(dbType, c),
                     ComputeExp = c.ComputeExp ?? string.Empty,
+                    IsComputedPersisted = c.IsPersisted,
                     Comment = c.Comment ?? string.Empty,
                     Order = c.Order,
                 })
@@ -142,7 +147,12 @@ public class DefaultTableDesignService : ITableDesignService
                 {
                     Name = i.Name,
                     IsUnique = i.IsUnique,
-                    Columns = i.Columns.Select(c => c.ColumnName).ToList(),
+                    IndexType = i.IsUnique ? "UNIQUE" : (i.Type ?? string.Empty),
+                    Columns = i.Columns.Where(c => !c.IsInclude).Select(c => c.ColumnName).ToList(),
+                    DescendingColumns = new HashSet<string>(
+                        i.Columns.Where(c => c.IsDesc && !c.IsInclude).Select(c => c.ColumnName),
+                        TableDesignCapabilities.NameComparer(dbType)),
+                    IncludedColumns = i.Columns.Where(c => c.IsInclude).Select(c => c.ColumnName).ToList(),
                 })
                 .ToList();
 
@@ -156,6 +166,8 @@ public class DefaultTableDesignService : ITableDesignService
                     ReferencedTableName = fk.ReferencedTableName,
                     UpdateCascade = fk.UpdateCascade,
                     DeleteCascade = fk.DeleteCascade,
+                    UpdateAction = fk.UpdateAction is { Length: > 0 } ua ? ua : (fk.UpdateCascade ? "CASCADE" : "NO ACTION"),
+                    DeleteAction = fk.DeleteAction is { Length: > 0 } da ? da : (fk.DeleteCascade ? "CASCADE" : "NO ACTION"),
                     Columns = fk.Columns.Select(c => new ForeignKeyMapping
                     {
                         ColumnName = c.ColumnName,
@@ -403,6 +415,84 @@ public class DefaultTableDesignService : ITableDesignService
         {
             return new TableDesignScriptResult { ErrorMessage = ex.Message };
         }
+    }
+
+    public async Task<TableDesignSaveResult> ExecuteScriptAsync(
+        string connectionName,
+        string databaseName,
+        string script,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(script))
+            return new TableDesignSaveResult { IsSuccess = true, ScriptCount = 0 };
+
+        var connection = await _connectionService.FindSavedConnectionAsync(connectionName, cancellationToken);
+        if (connection is null)
+            return new TableDesignSaveResult { IsSuccess = false, ErrorMessage = $"未找到连接 '{connectionName}'。" };
+
+        var interpreter = CreateInterpreter(connection, databaseName);
+        var statements = SplitScript(script, interpreter.ScriptsDelimiter);
+        if (statements.Count == 0)
+            return new TableDesignSaveResult { IsSuccess = true, ScriptCount = 0 };
+
+        try
+        {
+            using var dbConnection = interpreter.CreateConnection();
+            if (dbConnection.State != ConnectionState.Open)
+                await dbConnection.OpenAsync(cancellationToken);
+
+            var transaction = await dbConnection.BeginTransactionAsync(cancellationToken);
+            int count = 0;
+            try
+            {
+                foreach (string sql in statements)
+                {
+                    var commandInfo = new CommandInfo
+                    {
+                        CommandText = sql,
+                        Transaction = transaction,
+                        CancellationToken = cancellationToken,
+                    };
+
+                    var exec = await interpreter.ExecuteNonQueryAsync(dbConnection, commandInfo);
+                    if (exec is not null && exec.HasError)
+                        throw new Exception(exec.Message);
+                    count++;
+                }
+
+                await transaction.CommitAsync(cancellationToken);
+                return new TableDesignSaveResult { IsSuccess = true, ScriptCount = count };
+            }
+            catch
+            {
+                try { await transaction.RollbackAsync(cancellationToken); } catch { /* 忽略 */ }
+                throw;
+            }
+        }
+        catch (Exception ex)
+        {
+            return new TableDesignSaveResult { IsSuccess = false, ErrorMessage = ex.Message };
+        }
+    }
+
+    /// <summary>按方言分隔符切分脚本。分号分隔符仅按分号切分，GO 分隔符按整行切分。</summary>
+    private static List<string> SplitScript(string script, string delimiter)
+    {
+        var result = new List<string>();
+        bool isSemicolon = string.IsNullOrWhiteSpace(delimiter) || delimiter.Trim() == ";";
+
+        string[] parts = isSemicolon
+            ? script.Split(';')
+            : script.Split(new[] { delimiter, "\r\n", "\n" }, StringSplitOptions.None);
+
+        foreach (string part in parts)
+        {
+            string sql = part.Trim();
+            if (sql.Length == 0)
+                continue;
+            result.Add(isSemicolon ? sql.TrimEnd(';') : sql);
+        }
+        return result;
     }
 
     public async Task<TableDesignSaveResult> SaveAsync(
@@ -904,14 +994,20 @@ public class DefaultTableDesignService : ITableDesignService
 
     private static bool IsIndexSame(TableDesignIndex a, TableDesignIndex b)
     {
-        return a.IsUnique == b.IsUnique
-            && a.Columns.SequenceEqual(b.Columns, StringComparer.Ordinal);
+        if (a.IsUnique != b.IsUnique
+            || !string.Equals(a.IndexType, b.IndexType, StringComparison.OrdinalIgnoreCase)
+            || !a.Columns.SequenceEqual(b.Columns, StringComparer.Ordinal)
+            || !a.IncludedColumns.SequenceEqual(b.IncludedColumns, StringComparer.OrdinalIgnoreCase))
+            return false;
+
+        return a.Columns.All(c => a.DescendingColumns.Contains(c, StringComparer.OrdinalIgnoreCase)
+            == b.DescendingColumns.Contains(c, StringComparer.OrdinalIgnoreCase));
     }
 
     private static bool IsForeignKeySame(TableDesignForeignKey a, TableDesignForeignKey b)
     {
-        return a.UpdateCascade == b.UpdateCascade
-            && a.DeleteCascade == b.DeleteCascade
+        return string.Equals(NormalizeAction(a.UpdateAction), NormalizeAction(b.UpdateAction), StringComparison.Ordinal)
+            && string.Equals(NormalizeAction(a.DeleteAction), NormalizeAction(b.DeleteAction), StringComparison.Ordinal)
             && string.Equals(a.ReferencedSchema, b.ReferencedSchema, StringComparison.Ordinal)
             && string.Equals(a.ReferencedTableName, b.ReferencedTableName, StringComparison.Ordinal)
             && a.Columns.Count == b.Columns.Count
@@ -919,6 +1015,14 @@ public class DefaultTableDesignService : ITableDesignService
                 string.Equals(x.ColumnName, y.ColumnName, StringComparison.Ordinal)
                 && string.Equals(x.ReferencedColumnName, y.ReferencedColumnName, StringComparison.Ordinal))
                 .All(ok => ok);
+    }
+
+    private static string NormalizeAction(string? action)
+    {
+        string value = string.IsNullOrWhiteSpace(action) ? "NO ACTION" : action.Trim().ToUpperInvariant();
+        return value is "NO ACTION" or "RESTRICT" or "CASCADE" or "SET NULL" or "SET DEFAULT"
+            ? value
+            : "NO ACTION";
     }
 
     private static void AddScript(List<string> scripts, Script script)
@@ -948,6 +1052,8 @@ public class DefaultTableDesignService : ITableDesignService
             Schema = design.Schema,
             Name = design.Name,
             Comment = design.Comment,
+            IdentitySeed = design.IdentitySeed,
+            IdentityIncrement = design.IdentityIncrement,
         };
     }
 
@@ -967,6 +1073,9 @@ public class DefaultTableDesignService : ITableDesignService
             DefaultValue = string.IsNullOrWhiteSpace(col.DefaultValue) ? null : col.DefaultValue.Trim(),
             UseRawDefaultExpression = true,
             ComputeExp = col.ComputeExp,
+            IsPersisted = col.IsComputedPersisted,
+            CharacterSet = string.IsNullOrWhiteSpace(col.CharacterSet) ? null : col.CharacterSet.Trim(),
+            Collation = string.IsNullOrWhiteSpace(col.Collation) ? null : col.Collation.Trim(),
             Comment = col.Comment,
         };
     }
@@ -991,8 +1100,17 @@ public class DefaultTableDesignService : ITableDesignService
             Schema = design.Schema,
             TableName = design.Name,
             Name = idx.Name,
-            IsUnique = idx.IsUnique,
-            Columns = idx.Columns.Select(c => new IndexColumn { ColumnName = c }).ToList(),
+            IsUnique = string.IsNullOrWhiteSpace(idx.IndexType)
+                ? idx.IsUnique
+                : idx.IndexType.Equals("UNIQUE", StringComparison.OrdinalIgnoreCase) || idx.IsUnique,
+            Type = string.IsNullOrWhiteSpace(idx.IndexType) ? null : idx.IndexType,
+            Columns = idx.Columns.Select(c => new IndexColumn
+            {
+                ColumnName = c,
+                IsDesc = idx.DescendingColumns.Contains(c, StringComparer.OrdinalIgnoreCase),
+            })
+            .Concat(idx.IncludedColumns.Select(c => new IndexColumn { ColumnName = c, IsInclude = true }))
+            .ToList(),
         };
     }
 
@@ -1007,6 +1125,8 @@ public class DefaultTableDesignService : ITableDesignService
             ReferencedTableName = fk.ReferencedTableName,
             UpdateCascade = fk.UpdateCascade,
             DeleteCascade = fk.DeleteCascade,
+            UpdateAction = string.IsNullOrWhiteSpace(fk.UpdateAction) ? null : fk.UpdateAction.Trim().ToUpperInvariant(),
+            DeleteAction = string.IsNullOrWhiteSpace(fk.DeleteAction) ? null : fk.DeleteAction.Trim().ToUpperInvariant(),
             Columns = fk.Columns.Select(c => new ForeignKeyColumn
             {
                 ColumnName = c.ColumnName,

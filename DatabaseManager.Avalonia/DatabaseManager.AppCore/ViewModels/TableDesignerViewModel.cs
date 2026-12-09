@@ -68,6 +68,14 @@ public partial class TableDesignerViewModel : ViewModelBase
     [ObservableProperty]
     private string _comment = string.Empty;
 
+    /// <summary>自增种子（仅 CREATE 生效）。</summary>
+    [ObservableProperty]
+    private int? _identitySeed;
+
+    /// <summary>自增增量（仅 CREATE 生效）。</summary>
+    [ObservableProperty]
+    private int? _identityIncrement;
+
     /// <summary>是否为新建表。</summary>
     [ObservableProperty]
     private bool _isNew;
@@ -108,13 +116,24 @@ public partial class TableDesignerViewModel : ViewModelBase
     [ObservableProperty]
     private string _partitionSummary = string.Empty;
 
-    /// <summary>可回放的分区 DDL。</summary>
+    /// <summary>可回放/可编辑的分区 DDL。</summary>
     [ObservableProperty]
     private string _partitionDefinition = string.Empty;
+
+    partial void OnPartitionDefinitionChanged(string value)
+    {
+        if (_isApplyingDesign || !_isPartitionDefinitionEditable)
+            return;
+        MarkEdited();
+    }
 
     /// <summary>是否读取到分区信息。</summary>
     [ObservableProperty]
     private bool _hasPartitionInfo;
+
+    /// <summary>分区 DDL 是否处于可编辑状态（默认只读回放）。</summary>
+    [ObservableProperty]
+    private bool _isPartitionDefinitionEditable;
 
     private TableDesignKey? _observedPrimaryKey;
 
@@ -318,6 +337,7 @@ public partial class TableDesignerViewModel : ViewModelBase
         }
 
         CanEditTableComment = TableDesignCapabilities.SupportsComment(DatabaseDialect);
+        IsPartitionDefinitionEditable = TableDesignCapabilities.SupportsPartitionAlter(DatabaseDialect);
         OnPropertyChanged(nameof(CanEditPrimaryKeyName));
     }
 
@@ -329,6 +349,8 @@ public partial class TableDesignerViewModel : ViewModelBase
             TableName = design.Name;
             Schema = design.Schema ?? string.Empty;
             Comment = design.Comment;
+            IdentitySeed = design.IdentitySeed;
+            IdentityIncrement = design.IdentityIncrement;
             IsNew = design.IsNew;
 
             Columns.Clear();
@@ -648,6 +670,33 @@ public partial class TableDesignerViewModel : ViewModelBase
                 StatusMessage = $"列 {col.Name} 的精度/小数位无效：精度与小数位不得为负，且小数位不得大于精度。";
                 return false;
             }
+
+            if (col.IsComputed && !string.IsNullOrWhiteSpace(col.DefaultValue))
+            {
+                StatusMessage = $"计算列 {col.Name} 不能同时设置默认值，请修正。";
+                return false;
+            }
+
+            if (!string.IsNullOrWhiteSpace(col.CharacterSet) && !IsSimpleIdentifier(col.CharacterSet))
+            {
+                StatusMessage = $"列 {col.Name} 的字符集包含非法字符。";
+                return false;
+            }
+
+            if (!string.IsNullOrWhiteSpace(col.Collation) && !IsSimpleIdentifier(col.Collation))
+            {
+                StatusMessage = $"列 {col.Name} 的排序规则包含非法字符。";
+                return false;
+            }
+        }
+
+        if (IsNew && (IdentitySeed.HasValue || IdentityIncrement.HasValue))
+        {
+            if (IdentitySeed is <= 0 || IdentityIncrement is <= 0)
+            {
+                StatusMessage = "自增种子与增量必须为正整数。";
+                return false;
+            }
         }
 
         if (PrimaryKey is not null)
@@ -681,6 +730,29 @@ public partial class TableDesignerViewModel : ViewModelBase
                 if (!columnNames.Contains(name))
                 {
                     StatusMessage = $"索引 {index.Name} 引用了不存在的列 {name}，请修正。";
+                    return false;
+                }
+            }
+
+            foreach (string name in index.IncludedColumns)
+            {
+                if (!columnNames.Contains(name))
+                {
+                    StatusMessage = $"索引 {index.Name} 的包含列引用了不存在的列 {name}，请修正。";
+                    return false;
+                }
+                if (index.Columns.Contains(name, comparer))
+                {
+                    StatusMessage = $"索引 {index.Name} 的包含列 {name} 与键列重复，请修正。";
+                    return false;
+                }
+            }
+
+            foreach (string name in index.DescendingColumns)
+            {
+                if (!index.Columns.Contains(name, comparer))
+                {
+                    StatusMessage = $"索引 {index.Name} 的降序列 {name} 不在键列中，请修正。";
                     return false;
                 }
             }
@@ -734,6 +806,10 @@ public partial class TableDesignerViewModel : ViewModelBase
         return true;
     }
 
+    /// <summary>字符集/排序规则等方言标识符仅允许字母、数字、下划线，防止注入 DDL。</summary>
+    private static bool IsSimpleIdentifier(string value)
+        => value.All(c => char.IsLetterOrDigit(c) || c == '_');
+
     /// <summary>构建 <see cref="TableDesignInfo"/> 用于生成脚本。</summary>
     private TableDesignInfo BuildDesign()
     {
@@ -744,6 +820,8 @@ public partial class TableDesignerViewModel : ViewModelBase
             Name = TableName,
             IsNew = IsNew,
             Comment = Comment,
+            IdentitySeed = IdentitySeed,
+            IdentityIncrement = IdentityIncrement,
             Columns = new(Columns),
             PrimaryKey = PrimaryKey,
             Indexes = new(Indexes),
@@ -791,6 +869,50 @@ public partial class TableDesignerViewModel : ViewModelBase
     {
         await LoadPartitionAsync();
         StatusMessage = "已刷新分区信息。";
+    }
+
+    /// <summary>执行用户在分区页编辑的 DDL 脚本（显式提交，失败不自动回滚全部语句）。</summary>
+    [RelayCommand]
+    private async Task ApplyPartitionScriptAsync()
+    {
+        if (IsBusy || IsNew)
+            return;
+        if (!IsPartitionDefinitionEditable)
+        {
+            StatusMessage = "当前方言不支持在此编辑分区脚本。";
+            return;
+        }
+        if (string.IsNullOrWhiteSpace(PartitionDefinition))
+        {
+            StatusMessage = "分区脚本为空，无需执行。";
+            return;
+        }
+
+        IsBusy = true;
+        StatusMessage = "正在执行分区脚本...";
+        try
+        {
+            var result = await _designService.ExecuteScriptAsync(
+                ConnectionName, DatabaseName, PartitionDefinition);
+
+            if (!result.IsSuccess)
+            {
+                StatusMessage = $"分区脚本执行失败：{result.ErrorMessage}";
+                return;
+            }
+
+            StatusMessage = $"分区脚本执行成功，已执行 {result.ScriptCount} 条语句。";
+            HasChanges = false;
+            await LoadPartitionAsync();
+        }
+        catch (Exception ex)
+        {
+            StatusMessage = $"分区脚本执行失败：{ex.Message}";
+        }
+        finally
+        {
+            IsBusy = false;
+        }
     }
 
     private void ResetPartitionState()

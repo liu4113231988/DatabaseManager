@@ -77,6 +77,20 @@
                                       ToolTip.Tip="当前方言不支持修改表注释时自动只读。" />
                     </Grid>
 
+                    <!-- 自增种子/增量：仅新建表且方言支持时生效 -->
+                    <Grid ColumnDefinitions="Auto,120,Auto,120,*">
+                        <TextBlock Text="自增种子" VerticalAlignment="Center"
+                                   Foreground="{DynamicResource AppTextSecondaryBrush}" FontSize="12" />
+                        <TextBox Grid.Column="1" Text="{Binding IdentitySeed}" VerticalContentAlignment="Center"
+                                 Margin="8,0,0,0" ToolTip.Tip="IDENTITY 起始值；留空使用方言默认值 1。仅 CREATE 时生效。" />
+                        <TextBlock Grid.Column="2" Text="自增增量" Margin="14,0,0,0" VerticalAlignment="Center"
+                                   Foreground="{DynamicResource AppTextSecondaryBrush}" FontSize="12" />
+                        <TextBox Grid.Column="3" Text="{Binding IdentityIncrement}" VerticalContentAlignment="Center"
+                                 Margin="8,0,0,0" ToolTip.Tip="IDENTITY 每次递增步长；留空使用方言默认值 1。仅 CREATE 时生效。" />
+                        <TextBlock Grid.Column="4" Margin="14,0,0,0" VerticalAlignment="Center" FontSize="11" Opacity="0.6"
+                                   Text="仅 SQL Server 等支持 IDENTITY(seed,increment) 的方言使用。" />
+                    </Grid>
+
                     <!-- 上下文与状态行 -->
                     <Grid ColumnDefinitions="Auto,Auto,Auto,Auto,Auto,*,Auto,Auto">
                         <Ellipse Width="7" Height="7" VerticalAlignment="Center"
@@ -234,6 +248,32 @@
                                             </DataTemplate>
                                         </DataGridTemplateColumn.CellTemplate>
                                     </DataGridTemplateColumn>
+                                    <DataGridTemplateColumn Header="计算表达式" Width="1.2*" MinWidth="130">
+                                        <DataGridTemplateColumn.CellTemplate>
+                                            <DataTemplate x:DataType="models:TableDesignColumn">
+                                                <TextBox Text="{Binding ComputeExp, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                                         IsReadOnly="{Binding !CanEditStructure}"
+                                                         ToolTip.Tip="填写表达式可将此列设为计算列，例如 price*qty；计算列不能同时设置默认值。现有计算列不可直接改表达式。" />
+                                            </DataTemplate>
+                                        </DataGridTemplateColumn.CellTemplate>
+                                    </DataGridTemplateColumn>
+                                    <DataGridCheckBoxColumn Header="持久" Binding="{Binding IsComputedPersisted}" IsReadOnly="True" Width="Auto" />
+                                    <DataGridTemplateColumn Header="字符集" Width="0.9*" MinWidth="100">
+                                        <DataGridTemplateColumn.CellTemplate>
+                                            <DataTemplate x:DataType="models:TableDesignColumn">
+                                                <TextBox Text="{Binding CharacterSet, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                                         ToolTip.Tip="列级字符集（MySQL，如 utf8mb4）；留空使用数据库默认。" />
+                                            </DataTemplate>
+                                        </DataGridTemplateColumn.CellTemplate>
+                                    </DataGridTemplateColumn>
+                                    <DataGridTemplateColumn Header="排序规则" Width="0.9*" MinWidth="100">
+                                        <DataGridTemplateColumn.CellTemplate>
+                                            <DataTemplate x:DataType="models:TableDesignColumn">
+                                                <TextBox Text="{Binding Collation, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                                         ToolTip.Tip="列级排序规则（如 utf8mb4_bin）；留空使用数据库默认。" />
+                                            </DataTemplate>
+                                        </DataGridTemplateColumn.CellTemplate>
+                                    </DataGridTemplateColumn>
                                 </DataGrid.Columns>
                             </DataGrid>
                         </Border>
@@ -319,16 +359,26 @@
                                       CanUserResizeColumns="True"
                                       ScrollViewer.VerticalScrollBarVisibility="Auto">
                                 <DataGrid.Columns>
-                                    <DataGridTextColumn Header="索引名" Binding="{Binding Name}" Width="1.5*" MinWidth="100" />
+                                    <DataGridTextColumn Header="索引名" Binding="{Binding Name}" Width="1.4*" MinWidth="100" />
                                     <DataGridCheckBoxColumn Header="唯一" Binding="{Binding IsUnique}" Width="Auto" />
-                                    <DataGridTextColumn Header="列" Binding="{Binding ColumnsDisplay, Mode=TwoWay}" Width="3*" MinWidth="140" />
+                                    <DataGridTemplateColumn Header="类型" Width="0.9*" MinWidth="90">
+                                        <DataGridTemplateColumn.CellTemplate>
+                                            <DataTemplate x:DataType="models:TableDesignIndex">
+                                                <ComboBox ItemsSource="{Binding IndexTypeOptions}" SelectedItem="{Binding IndexType, Mode=TwoWay}"
+                                                          VerticalAlignment="Stretch" VerticalContentAlignment="Center" />
+                                            </DataTemplate>
+                                        </DataGridTemplateColumn.CellTemplate>
+                                    </DataGridTemplateColumn>
+                                    <DataGridTextColumn Header="键列" Binding="{Binding ColumnsDisplay, Mode=TwoWay}" Width="2.2*" MinWidth="130" />
+                                    <DataGridTextColumn Header="降序列" Binding="{Binding DescendingDisplay, Mode=TwoWay}" Width="1.1*" MinWidth="90" />
+                                    <DataGridTextColumn Header="包含列" Binding="{Binding IncludedColumnsDisplay, Mode=TwoWay}" Width="1.1*" MinWidth="90" />
                                 </DataGrid.Columns>
                             </DataGrid>
                         </Border>
 
                         <Grid Grid.Row="1" ColumnDefinitions="*,Auto" Margin="0,8,0,0">
                             <TextBlock Grid.Column="0" VerticalAlignment="Center" FontSize="11" Opacity="0.6"
-                                       Text="双击「列」单元格可直接编辑（逗号分隔），或使用列选择器排序。" TextTrimming="CharacterEllipsis" />
+                                       Text="键列/降序列/包含列均为逗号分隔；包含列对应 SQL Server/PostgreSQL/Oracle 的 INCLUDE。" TextTrimming="CharacterEllipsis" />
                             <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6">
                                 <Button Content="＋ 新增索引" Command="{Binding AddIndexCommand}" />
                                 <Button Content="选择列..." Click="BtnIndexPickColumns_Click" />
@@ -353,8 +403,22 @@
                                     <DataGridTextColumn Header="外键名" Binding="{Binding Name}" Width="1.2*" MinWidth="100" />
                                     <DataGridTextColumn Header="引用 Schema" Binding="{Binding ReferencedSchema, Mode=TwoWay}" Width="1.1*" MinWidth="110" />
                                     <DataGridTextColumn Header="引用表" Binding="{Binding ReferencedTableName}" Width="1.5*" MinWidth="110" />
-                                    <DataGridCheckBoxColumn Header="更新级联" Binding="{Binding UpdateCascade}" Width="Auto" />
-                                    <DataGridCheckBoxColumn Header="删除级联" Binding="{Binding DeleteCascade}" Width="Auto" />
+                                    <DataGridTemplateColumn Header="更新动作" Width="1.1*" MinWidth="100">
+                                        <DataGridTemplateColumn.CellTemplate>
+                                            <DataTemplate x:DataType="models:TableDesignForeignKey">
+                                                <ComboBox ItemsSource="{Binding ActionOptions}" SelectedItem="{Binding UpdateAction, Mode=TwoWay}"
+                                                          VerticalAlignment="Stretch" VerticalContentAlignment="Center" />
+                                            </DataTemplate>
+                                        </DataGridTemplateColumn.CellTemplate>
+                                    </DataGridTemplateColumn>
+                                    <DataGridTemplateColumn Header="删除动作" Width="1.1*" MinWidth="100">
+                                        <DataGridTemplateColumn.CellTemplate>
+                                            <DataTemplate x:DataType="models:TableDesignForeignKey">
+                                                <ComboBox ItemsSource="{Binding ActionOptions}" SelectedItem="{Binding DeleteAction, Mode=TwoWay}"
+                                                          VerticalAlignment="Stretch" VerticalContentAlignment="Center" />
+                                            </DataTemplate>
+                                        </DataGridTemplateColumn.CellTemplate>
+                                    </DataGridTemplateColumn>
                                     <DataGridTextColumn Header="列映射" Binding="{Binding ColumnsDisplay, Mode=TwoWay}" Width="3*" MinWidth="140" />
                                 </DataGrid.Columns>
                             </DataGrid>
@@ -424,18 +488,24 @@
                                    IsVisible="{Binding !HasPartitionInfo}" Margin="0,4,0,0" />
                         <Border Grid.Row="2" BorderBrush="{DynamicResource AppBorderBrush}" BorderThickness="1"
                                 CornerRadius="4" Margin="0,8,0,0" IsVisible="{Binding HasPartitionInfo}">
-                            <TextBox Text="{Binding PartitionDefinition}" AcceptsReturn="True"
-                                          Classes="multiline" IsReadOnly="True" MinHeight="130"
+                            <TextBox Text="{Binding PartitionDefinition, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" AcceptsReturn="True"
+                                          Classes="multiline" IsReadOnly="{Binding !IsPartitionDefinitionEditable}" MinHeight="130"
                                           VerticalContentAlignment="Top" TextWrapping="NoWrap"
                                           FontFamily="Consolas, Menlo, monospace" FontSize="12"
                                           ScrollViewer.VerticalScrollBarVisibility="Auto"
-                                          ScrollViewer.HorizontalScrollBarVisibility="Auto" />
+                                          ScrollViewer.HorizontalScrollBarVisibility="Auto"
+                                          ToolTip.Tip="分区 DDL 默认只读回放；可编辑后点击「执行分区脚本」提交。请务必先核对语法与影响范围。" />
                         </Border>
                         <Grid Grid.Row="3" ColumnDefinitions="*,Auto" Margin="0,8,0,0">
                             <TextBlock Grid.Column="0" VerticalAlignment="Center" FontSize="11" Opacity="0.6"
-                                       Text="分区信息为只读元数据；DDL 由对应方言脚本生成器回放，当前版本不生成分区 ALTER 脚本。"
+                                       Text="分区元数据只读；DDL 可编辑后显式执行。分区 ALTER 方言差异大，执行前请人工复核（含破坏性语句二次确认）。"
                                        TextTrimming="CharacterEllipsis" />
-                            <Button Grid.Column="1" Content="刷新分区" Command="{Binding RefreshPartitionCommand}" />
+                            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6">
+                                <Button Content="刷新分区" Command="{Binding RefreshPartitionCommand}" />
+                                <Button Content="执行分区脚本" Click="ApplyPartitionScript_Click"
+                                        IsEnabled="{Binding IsPartitionDefinitionEditable}"
+                                        ToolTip.Tip="执行当前编辑的分区 DDL；执行前会二次确认。" />
+                            </StackPanel>
                         </Grid>
                     </Grid>
                 </TabItem>

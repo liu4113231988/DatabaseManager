@@ -27,6 +27,21 @@ namespace DatabaseInterpreter.Core
         protected DatabaseType databaseType;
         protected string scriptsDelimiter;
 
+        /// <summary>
+        /// 规范化外键引用动作。空值时沿用旧的 cascade 布尔值（保持向后兼容）；
+        /// 非空时仅接受 SQL 标准允许的动作，非法值回退为 NO ACTION。
+        /// </summary>
+        protected static string NormalizeReferentialAction(string action, bool cascade)
+        {
+            if (string.IsNullOrWhiteSpace(action))
+                return cascade ? "CASCADE" : "NO ACTION";
+
+            string normalized = action.Trim().ToUpperInvariant();
+            return normalized is "NO ACTION" or "RESTRICT" or "CASCADE" or "SET NULL" or "SET DEFAULT"
+                ? normalized
+                : "NO ACTION";
+        }
+
         // Set while generating table DDL or reading table data, retained on failure.
         public Table CurrentTable { get; private set; }
 

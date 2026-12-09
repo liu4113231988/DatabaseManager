@@ -98,7 +98,29 @@ public partial class TableDesignerWindow : Window
     }
 
     private static bool ContainsDestructiveDdl(string script)
-        => Regex.IsMatch(script, @"\bDROP\s+(COLUMN|CONSTRAINT|TABLE|INDEX)\b", RegexOptions.IgnoreCase);
+        => Regex.IsMatch(script, @"\bDROP\s+(COLUMN|CONSTRAINT|TABLE|INDEX|PARTITION)\b", RegexOptions.IgnoreCase);
+
+    private async void ApplyPartitionScript_Click(object? sender, RoutedEventArgs e)
+    {
+        if (_vm is null || _vm.IsBusy || !CommitGridEdits())
+            return;
+
+        if (string.IsNullOrWhiteSpace(_vm.PartitionDefinition))
+        {
+            _vm.StatusMessage = "分区脚本为空，无需执行。";
+            return;
+        }
+
+        bool confirmed = await ConfirmDialog.ShowAsync(
+            this,
+            "确认执行分区脚本",
+            "将按当前方言逐条执行以下分区 DDL。分区变更可能导致数据重分布或不可用，且部分数据库的 DDL 隐式提交、失败时无法完整回滚。\n\n"
+            + _vm.PartitionDefinition);
+        if (!confirmed)
+            return;
+
+        await _vm.ApplyPartitionScriptCommand.ExecuteAsync(null);
+    }
 
     #region 列操作
 

@@ -46,6 +46,12 @@ public class TableDesignInfo
     /// <summary>表注释。</summary>
     public string Comment { get; set; } = string.Empty;
 
+    /// <summary>自增种子（SQL Server 等方言在 CREATE TABLE 的 IDENTITY 子句使用；为空表示方言默认 1）。</summary>
+    public int? IdentitySeed { get; set; }
+
+    /// <summary>自增增量（为空表示方言默认 1）。</summary>
+    public int? IdentityIncrement { get; set; }
+
     /// <summary>列定义列表。</summary>
     public List<TableDesignColumn> Columns { get; set; } = new();
 
@@ -72,8 +78,8 @@ public class TableDesignColumn : TableDesignObservable
     internal string? DefaultConstraintName { get; init; }
     internal string? ColumnExtra { get; init; }
     internal string? NativeColumnType { get; init; }
-    internal string? CharacterSet { get; init; }
-    internal string? Collation { get; init; }
+    internal string? OriginalCharacterSet { get; init; }
+    internal string? OriginalCollation { get; init; }
     internal bool GeneratedAlways { get; init; }
     public bool CanEditDefault { get; init; } = true;
     public bool CanEditStructure { get; init; } = true;
@@ -86,6 +92,11 @@ public class TableDesignColumn : TableDesignObservable
     private bool _isIdentity;
     private string _defaultValue = string.Empty;
     private string _computeExp = string.Empty;
+    private bool _isComputedPersisted;
+    private string _characterSet = string.Empty;
+    private string _collation = string.Empty;
+    private int? _identitySeed;
+    private int? _identityIncrement;
     private string _comment = string.Empty;
     private int _order;
     private bool _supportsLength = true;
@@ -129,6 +140,21 @@ public class TableDesignColumn : TableDesignObservable
                 OnPropertyChanged(nameof(IsComputed));
         }
     }
+
+    /// <summary>计算列是否持久化（SQL Server PERSISTED）。</summary>
+    public bool IsComputedPersisted { get => _isComputedPersisted; set => SetProperty(ref _isComputedPersisted, value); }
+
+    /// <summary>列级字符集（MySQL）。原始值由 ColumnExtra 保留，此处为可编辑值。</summary>
+    public string CharacterSet { get => _characterSet; set => SetProperty(ref _characterSet, value); }
+
+    /// <summary>列级排序规则。原始值由 Collation 保留，此处为可编辑值。</summary>
+    public string Collation { get => _collation; set => SetProperty(ref _collation, value); }
+
+    /// <summary>自增种子（仅新建列可设置）。</summary>
+    public int? IdentitySeed { get => _identitySeed; set => SetProperty(ref _identitySeed, value); }
+
+    /// <summary>自增增量（仅新建列可设置）。</summary>
+    public int? IdentityIncrement { get => _identityIncrement; set => SetProperty(ref _identityIncrement, value); }
 
     /// <summary>列注释。</summary>
     public string Comment { get => _comment; set => SetProperty(ref _comment, value); }
@@ -196,7 +222,57 @@ public class TableDesignIndex : TableDesignObservable
     private bool _isUnique;
     public bool IsUnique { get => _isUnique; set => SetProperty(ref _isUnique, value); }
 
-    /// <summary>索引包含的列名。</summary>
+    /// <summary>索引类型候选（供界面下拉绑定）。</summary>
+    public static readonly string[] IndexTypes = { "NORMAL", "UNIQUE", "BITMAP", "FULLTEXT", "HASH" };
+
+    /// <summary>实例级索引类型候选，便于 XAML 绑定。</summary>
+    public string[] IndexTypeOptions => IndexTypes;
+
+    /// <summary>索引类型：NORMAL / UNIQUE / BITMAP / FULLTEXT / HASH（留空表示默认）。</summary>
+    private string _indexType = string.Empty;
+    public string IndexType { get => _indexType; set => SetProperty(ref _indexType, value); }
+
+    /// <summary>降序列名集合（大小写规则与 NameComparer 一致）。</summary>
+    private HashSet<string> _descendingColumns = new(StringComparer.OrdinalIgnoreCase);
+    public HashSet<string> DescendingColumns
+    {
+        get => _descendingColumns;
+        set
+        {
+            _descendingColumns = value ?? new(StringComparer.OrdinalIgnoreCase);
+            OnPropertyChanged();
+        }
+    }
+
+    /// <summary>INCLUDE 包含列（SQL Server/PostgreSQL/Oracle，不参与键排序）。</summary>
+    private List<string> _includedColumns = new();
+    public List<string> IncludedColumns
+    {
+        get => _includedColumns;
+        set
+        {
+            _includedColumns = value ?? new();
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(IncludedColumnsDisplay));
+        }
+    }
+
+    /// <summary>包含列显示（逗号分隔，可直接内联编辑）。</summary>
+    public string IncludedColumnsDisplay
+    {
+        get => TableDesignColumnParser.ToDisplay(IncludedColumns);
+        set => IncludedColumns = TableDesignColumnParser.ParseColumns(value, NameComparer);
+    }
+
+    /// <summary>降序列显示（逗号分隔，可直接内联编辑）。</summary>
+    public string DescendingDisplay
+    {
+        get => TableDesignColumnParser.ToDisplay(DescendingColumns);
+        set => DescendingColumns = new HashSet<string>(
+            TableDesignColumnParser.ParseColumns(value, NameComparer), NameComparer);
+    }
+
+    /// <summary>索引包含的键列名。</summary>
     private List<string> _columns = new();
 
     /// <summary>内联编辑列名时使用的比较规则（由表设计器按方言设置）。</summary>
@@ -253,13 +329,77 @@ public class TableDesignForeignKey : TableDesignObservable
     private string _referencedTableName = string.Empty;
     public string ReferencedTableName { get => _referencedTableName; set => SetProperty(ref _referencedTableName, value); }
 
-    /// <summary>更新级联。</summary>
+    /// <summary>更新级联（兼容属性；首选 UpdateAction）。</summary>
     private bool _updateCascade;
-    public bool UpdateCascade { get => _updateCascade; set => SetProperty(ref _updateCascade, value); }
+    public bool UpdateCascade
+    {
+        get => _updateCascade;
+        set
+        {
+            if (SetProperty(ref _updateCascade, value))
+            {
+                if (value) UpdateAction = "CASCADE";
+                else if (UpdateAction == "CASCADE") UpdateAction = "NO ACTION";
+            }
+        }
+    }
 
-    /// <summary>删除级联。</summary>
+    /// <summary>删除级联（兼容属性；首选 DeleteAction）。</summary>
     private bool _deleteCascade;
-    public bool DeleteCascade { get => _deleteCascade; set => SetProperty(ref _deleteCascade, value); }
+    public bool DeleteCascade
+    {
+        get => _deleteCascade;
+        set
+        {
+            if (SetProperty(ref _deleteCascade, value))
+            {
+                if (value) DeleteAction = "CASCADE";
+                else if (DeleteAction == "CASCADE") DeleteAction = "NO ACTION";
+            }
+        }
+    }
+
+    /// <summary>ON UPDATE 引用动作：NO ACTION / RESTRICT / CASCADE / SET NULL / SET DEFAULT。</summary>
+    private string _updateAction = "NO ACTION";
+    public string UpdateAction
+    {
+        get => _updateAction;
+        set
+        {
+            if (SetProperty(ref _updateAction, NormalizeAction(value)))
+            {
+                bool cascade = _updateAction == "CASCADE";
+                if (_updateCascade != cascade) SetProperty(ref _updateCascade, cascade, nameof(UpdateCascade));
+            }
+        }
+    }
+
+    /// <summary>ON DELETE 引用动作：NO ACTION / RESTRICT / CASCADE / SET NULL / SET DEFAULT。</summary>
+    private string _deleteAction = "NO ACTION";
+    public string DeleteAction
+    {
+        get => _deleteAction;
+        set
+        {
+            if (SetProperty(ref _deleteAction, NormalizeAction(value)))
+            {
+                bool cascade = _deleteAction == "CASCADE";
+                if (_deleteCascade != cascade) SetProperty(ref _deleteCascade, cascade, nameof(DeleteCascade));
+            }
+        }
+    }
+
+    /// <summary>可用的引用动作清单（供界面下拉绑定）。</summary>
+    public static readonly string[] ReferentialActions = { "NO ACTION", "RESTRICT", "CASCADE", "SET NULL", "SET DEFAULT" };
+
+    /// <summary>实例级动作候选，便于 XAML 绑定。</summary>
+    public string[] ActionOptions => ReferentialActions;
+
+    private static string NormalizeAction(string? value)
+    {
+        string normalized = string.IsNullOrWhiteSpace(value) ? "NO ACTION" : value.Trim().ToUpperInvariant();
+        return ReferentialActions.Contains(normalized, StringComparer.Ordinal) ? normalized : "NO ACTION";
+    }
 
     /// <summary>列映射显示（本表列=引用列，可直接内联编辑）。</summary>
     public string ColumnsDisplay
