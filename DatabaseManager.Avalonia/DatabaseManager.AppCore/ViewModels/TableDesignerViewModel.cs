@@ -128,11 +128,23 @@ public partial class TableDesignerViewModel : ViewModelBase
         {
             value.PropertyChanged += OnDesignItemPropertyChanged;
         }
+        MarkEdited();
+    }
+
+    partial void OnTableNameChanged(string value) => MarkEdited();
+    partial void OnSchemaChanged(string value) => MarkEdited();
+    partial void OnCommentChanged(string value) => MarkEdited();
+
+    private void MarkEdited()
+    {
+        if (_isApplyingDesign) return;
+        HasChanges = true;
+        PreviewScript = string.Empty;
     }
 
     private void OnDesignCollectionChanged(object? sender, NotifyCollectionChangedEventArgs e)
     {
-        HasChanges = true;
+        MarkEdited();
         if (e.OldItems is not null)
         {
             foreach (object item in e.OldItems) UnsubscribeDesignItem(item);
@@ -175,7 +187,7 @@ public partial class TableDesignerViewModel : ViewModelBase
             ColumnDataTypeCatalog.ApplyType(column, FindSpecification(column.DataType));
         }
 
-        HasChanges = true;
+        MarkEdited();
     }
 
     /// <summary>为列挂接当前方言的候选类型与参数可用性（不修改已有取值）。</summary>
@@ -447,6 +459,7 @@ public partial class TableDesignerViewModel : ViewModelBase
             return;
 
         IsBusy = true;
+        PreviewScript = string.Empty;
         StatusMessage = "正在生成脚本...";
 
         try

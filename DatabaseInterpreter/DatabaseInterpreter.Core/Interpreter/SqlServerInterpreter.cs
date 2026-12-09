@@ -1,4 +1,4 @@
-using DatabaseInterpreter.Geometry;
+﻿using DatabaseInterpreter.Geometry;
 using DatabaseInterpreter.Model;
 using DatabaseInterpreter.Utility;
 using Microsoft.Data.SqlClient;
@@ -245,7 +245,7 @@ namespace DatabaseInterpreter.Core
                             c.scale AS [Scale],                           
                             c.is_identity AS [IsIdentity]";
 
-            string detailsColumns = @"sco.text As [DefaultValue], 
+            string detailsColumns = @"OBJECT_DEFINITION(c.default_object_id) As [DefaultValue],
                             ext.value AS [Comment],                           
                             sty.is_user_defined AS [IsUserDefined],
                             schema_name(sty.schema_id) AS [DataTypeSchema],
@@ -266,7 +266,6 @@ namespace DatabaseInterpreter.Core
                             FROM sys.columns c 
                             JOIN sys.systypes st ON c.user_type_id = st.xusertype
                             {joinTable}
-                            LEFT JOIN sys.syscomments sco ON c.default_object_id=sco.id
                             LEFT JOIN sys.extended_properties ext on c.column_id=ext.minor_id AND c.object_id=ext.major_id AND ext.class_desc='OBJECT_OR_COLUMN' AND ext.name='MS_Description'
 						    LEFT JOIN sys.types sty on c.user_type_id = sty.user_type_id
                             LEFT JOIN sys.computed_columns cc on cc.object_id=c.object_id AND c.column_id= cc.column_id");

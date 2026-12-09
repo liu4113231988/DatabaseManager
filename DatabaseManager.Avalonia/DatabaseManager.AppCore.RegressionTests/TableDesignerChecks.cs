@@ -1,3 +1,7 @@
+using Microsoft.Data.Sqlite;
+using Npgsql;
+using DatabaseInterpreter.Core;
+using DatabaseInterpreter.Model;
 using DatabaseManager.AppCore.Models;
 using DatabaseManager.AppCore.Services;
 using DatabaseManager.AppCore.ViewModels;
@@ -11,6 +15,10 @@ internal static class TableDesignerChecks
         await VerifyViewModelNotificationsAsync();
         await VerifyDataTypeOptionsAsync();
         await VerifyPartitionCapabilityAsync();
+        VerifyNativeDefaultScripts();
+        await VerifySqliteCreateAndUnsupportedAlterAsync();
+        if (Environment.GetEnvironmentVariable("DBM_OBJECT_SCOPE_POSTGRES") is { Length: > 0 } pg)
+            await VerifyPostgresDesignSaveAsync(pg);
         Console.WriteLine("Table designer checks passed: column parsing, inline editing, data type options, change tracking and partition capability.");
     }
 
@@ -144,6 +152,151 @@ internal static class TableDesignerChecks
         var missing = await service.LoadPartitionAsync("missing", "main", "orders", null);
         Check(!missing.IsSuccess && missing.ErrorMessage.Contains("未找到连接", StringComparison.Ordinal),
             "Missing connections must be reported before partition loading.");
+    }
+
+    private static void VerifyNativeDefaultScripts()
+    {
+        var table = new Table { Schema = "scope", Name = "test" };
+        var sqlServer = DbInterpreterHelper.GetDbInterpreter(DatabaseType.SqlServer, new ConnectionInfo(), new DbInterpreterOption());
+        var oldCol = new TableDesignColumn { Name = "label", DataType = "nvarchar(30)", DefaultValue = "N'old'", DefaultConstraintName = "DF_custom]name" };
+        var newCol = new TableDesignColumn { Name = "label", DataType = "nvarchar(30)", DefaultValue = "N'now;GO'", Comment = "注释;GO" };
+        var statements = new List<string>();
+        DefaultTableDesignService.BuildColumnChanges(sqlServer, statements, table, oldCol, newCol);
+        Check(statements.Count == 3 && statements[0].Contains("DROP CONSTRAINT [DF_custom]]name]")
+            && statements[1].Contains("DEFAULT (N'now;GO') FOR [label]")
+            && statements[2].Contains("sp_updateextendedproperty") && statements[2].Contains("N'注释;GO'"),
+            "SQL Server default change must preserve the actual constraint name, literal and separate comment DDL.");
+        statements.Clear();
+        newCol.Comment = "";
+        newCol.DefaultValue = "";
+        DefaultTableDesignService.BuildColumnChanges(sqlServer, statements, table, oldCol, newCol);
+        Check(statements.Count == 1 && statements[0].Contains("DROP CONSTRAINT"),
+            "Clearing a SQL Server default must remove only its constraint.");
+
+        var mysql = DbInterpreterHelper.GetDbInterpreter(DatabaseType.MySql, new ConnectionInfo(), new DbInterpreterOption());
+        statements.Clear();
+        newCol.DefaultValue = "'now;again'";
+        DefaultTableDesignService.BuildColumnChanges(mysql, statements, table, oldCol, newCol);
+        Check(statements.Count == 1 && statements[0] == "ALTER TABLE `scope`.`test` ALTER COLUMN `label` SET DEFAULT 'now;again'",
+            "A MySQL default-only change must not rebuild the column.");
+    }
+
+    private static async Task VerifySqliteCreateAndUnsupportedAlterAsync()
+    {
+        var folder = Directory.CreateTempSubdirectory();
+        try
+        {
+            string file = Path.Combine(folder.FullName, "design.db");
+            using (File.Create(file)) { }
+            var service = new DefaultTableDesignService(new QueryExecutionChecks.Connections(new ConnectionItem
+            {
+                Name = "sqlite-design", DatabaseType = "Sqlite", Database = file,
+            }));
+            var design = new TableDesignInfo
+            {
+                Name = "items", IsNew = true, Columns =
+                [
+                    new() { Name = "id", DataType = "integer" },
+                    new() { Name = "label", DataType = "text", DefaultValue = "'alpha;beta'" },
+                ],
+            };
+            var created = await service.SaveAsync("sqlite-design", file, design);
+            Check(created.IsSuccess, "SQLite create with semicolon in default must succeed: " + created.ErrorMessage);
+            await using var db = new SqliteConnection(new Microsoft.Data.Sqlite.SqliteConnectionStringBuilder { DataSource = file, Pooling = false }.ToString());
+            await db.OpenAsync();
+            await using var insert = new SqliteCommand("INSERT INTO items(id) VALUES (1) RETURNING label", db);
+            Check((string?)await insert.ExecuteScalarAsync() == "alpha;beta", "SQLite must retain the default literal unchanged.");
+            var loaded = await service.LoadTableAsync("sqlite-design", file, "items", null, false);
+            Check(loaded.IsSuccess && loaded.Design.Columns.Count == 2, "SQLite table and exact columns must load: " + loaded.ErrorMessage);
+            loaded.Design.Columns[1].DefaultValue = "'different'";
+            var preview = await service.GenerateScriptsAsync("sqlite-design", file, loaded.Design);
+            Check(!preview.IsSuccess && preview.ErrorMessage.Contains("不会自动重建表"),
+                "SQLite alteration must explicitly refuse to rebuild rather than claim no changes.");
+        }
+        finally
+        {
+            SqliteConnection.ClearAllPools();
+            folder.Delete(true);
+        }
+    }
+
+    private static async Task VerifyPostgresDesignSaveAsync(string connectionString)
+    {
+        var info = new NpgsqlConnectionStringBuilder(connectionString);
+        var service = new DefaultTableDesignService(new QueryExecutionChecks.Connections(new ConnectionItem
+        {
+            Name = "pg-design", DatabaseType = "Postgres", Database = info.Database!,
+            Server = info.Host!, Port = info.Port.ToString(), UserId = info.Username, Password = info.Password,
+        }));
+        await using var db = new NpgsqlConnection(connectionString);
+        await db.OpenAsync();
+        async Task<object?> Sql(string text)
+        {
+            await using var cmd = new NpgsqlCommand(text, db);
+            return await cmd.ExecuteScalarAsync();
+        }
+
+        string schema = "design_" + Guid.NewGuid().ToString("N")[..12], other = schema + "_other";
+        try
+        {
+            await Sql($"CREATE SCHEMA {schema}; CREATE SCHEMA {other}; CREATE TABLE {schema}.items(id int CONSTRAINT items_pk PRIMARY KEY, label varchar(20) DEFAULT 'old'); " +
+                $"CREATE TABLE {other}.items(id int, label varchar(20) DEFAULT 'untouched'); INSERT INTO {schema}.items VALUES (1, 'existing');");
+            async Task<TableDesignInfo> Load()
+            {
+                var result = await service.LoadTableAsync("pg-design", info.Database!, "items", schema, false);
+                Check(result.IsSuccess && result.Design.Columns.Count == 2, "Load exact PostgreSQL table: " + result.ErrorMessage);
+                return result.Design;
+            }
+
+            var design = await Load();
+            var clean = await service.GenerateScriptsAsync("pg-design", info.Database!, design);
+            Check(clean.IsSuccess && !clean.HasScripts, "An unchanged table must not generate DDL.");
+            var label = design.Columns.Single(c => c.Name == "label");
+            label.MaxLength = 50;
+            label.IsNullable = false;
+            label.DefaultValue = "'新;值''引号'";
+            label.Comment = "注释;保留 '引号'";
+            design.Comment = "表;说明";
+            var preview = await service.GenerateScriptsAsync("pg-design", info.Database!, design);
+            Check(preview.IsSuccess && preview.Script.Contains($"\"{schema}\".\"items\"") && preview.Script.Contains("SET DEFAULT")
+                && preview.Script.Contains("SET NOT NULL") && preview.Script.Contains("TYPE") && preview.Script.Contains("COMMENT ON COLUMN"),
+                "PostgreSQL preview must include every changed property with explicit schema: " + preview.ErrorMessage + preview.Script);
+            Check((string?)await Sql($"INSERT INTO {schema}.items(id) VALUES (2) RETURNING label") == "old", "Preview must not write.");
+            var saved = await service.SaveAsync("pg-design", info.Database!, design);
+            Check(saved.IsSuccess && saved.ScriptCount >= 5, "PostgreSQL save failed: " + saved.ErrorMessage);
+            Check((string?)await Sql($"INSERT INTO {schema}.items(id) VALUES (3) RETURNING label") == "新;值'引号", "Changed default must take effect.");
+            Check((string?)await Sql($"SELECT label FROM {schema}.items WHERE id=1") == "existing", "Existing data must not change.");
+            Check((string?)await Sql($"INSERT INTO {other}.items(id) VALUES (1) RETURNING label") == "untouched", "Other schema must not change.");
+            design = await Load();
+            label = design.Columns.Single(c => c.Name == "label");
+            Check(label.MaxLength == 50 && !label.IsNullable && label.Comment == "注释;保留 '引号'" && design.Comment == "表;说明", "Reload must show saved type, nullability and comments.");
+            label.DefaultValue = " ";
+            label.Comment = "";
+            label.IsNullable = true;
+            saved = await service.SaveAsync("pg-design", info.Database!, design);
+            Check(saved.IsSuccess, "Removing default and comment failed: " + saved.ErrorMessage);
+            Check(await Sql($"INSERT INTO {schema}.items(id) VALUES (4) RETURNING label") is DBNull, "Cleared default must produce NULL.");
+            design = await Load();
+            Check(design.Columns.Single(c => c.Name == "label").Comment == "", "Column comment must be cleared.");
+            label = design.Columns.Single(c => c.Name == "label");
+            label.DefaultValue = "upper('ab;cd')";
+            saved = await service.SaveAsync("pg-design", info.Database!, design);
+            Check(saved.IsSuccess && (string?)await Sql($"INSERT INTO {schema}.items(id) VALUES (5) RETURNING label") == "AB;CD",
+                "SQL expression defaults must be executed as expressions, not quoted or split.");
+            design = await Load();
+            await Sql($"CREATE TABLE {other}.child(id int REFERENCES {schema}.items(id));");
+            design.PrimaryKey!.Name = "items_pk_renamed";
+            var renamed = await service.GenerateScriptsAsync("pg-design", info.Database!, design);
+            Check(renamed.IsSuccess && renamed.Script.Contains("RENAME CONSTRAINT") && !renamed.Script.Contains("DROP"),
+                "Primary key name edits must not drop references.");
+            saved = await service.SaveAsync("pg-design", info.Database!, design);
+            Check(saved.IsSuccess && (await Load()).PrimaryKey?.Name == "items_pk_renamed",
+                "Primary key rename must retain child foreign key: " + saved.ErrorMessage);
+        }
+        finally
+        {
+            await Sql($"DROP SCHEMA IF EXISTS {schema} CASCADE; DROP SCHEMA IF EXISTS {other} CASCADE;");
+        }
     }
 
     private static void Check(bool condition, string message)

@@ -52,6 +52,36 @@ public partial class TableDesignerWindow : Window
         Close();
     }
 
+    private bool CommitGridEdits()
+    {
+        foreach (var grid in FindDescendantDataGrids(this))
+        {
+            if (grid.CommitEdit())
+                continue;
+            if (_vm is not null)
+                _vm.StatusMessage = "当前编辑值未通过校验，请修正后再继续。";
+            return false;
+        }
+        return true;
+    }
+
+    private async void GeneratePreview_Click(object? sender, RoutedEventArgs e)
+    {
+        if (_vm is null || _vm.IsBusy || !CommitGridEdits())
+            return;
+
+        await _vm.GeneratePreviewCommand.ExecuteAsync(null);
+        if (!string.IsNullOrEmpty(_vm.PreviewScript))
+            DesignTabs.SelectedItem = ScriptPreviewTab;
+    }
+
+    private async void SaveDesign_Click(object? sender, RoutedEventArgs e)
+    {
+        if (_vm is null || _vm.IsBusy || !CommitGridEdits())
+            return;
+        await _vm.SaveCommand.ExecuteAsync(null);
+    }
+
     #region 列操作
 
     private void ColumnsGrid_SelectionChanged(object? sender, SelectionChangedEventArgs e)
