@@ -197,9 +197,16 @@ public static class P2SmokeHarness
             Require(!vm.IsNew && vm.PrimaryKey?.Columns.SequenceEqual(new[] { "id" }) == true && vm.Columns.Count == 2, vm.StatusMessage);
             await RunSqlAsync("INSERT INTO aot_source VALUES (1, '中文, ''quoted'''), (2, 'second');");
 
+            await Task.Delay(100); // Let the visible grid materialize the saved rows.
+            Require(vm.Columns.Single(c => c.Name == "id").DataType == "INTEGER" && !vm.HasChanges,
+                "Showing existing SQLite columns must not rewrite the declared type or set the dirty flag.");
+
             vm.Columns.Add(new TableDesignColumn { Name = "note", DataType = "TEXT", DefaultValue = "'added'" });
             await vm.GeneratePreviewCommand.ExecuteAsync(null);
-            Require(vm.PreviewScript.Contains("ALTER TABLE", StringComparison.OrdinalIgnoreCase), vm.StatusMessage);
+            Require(vm.PreviewScript.Contains("ALTER TABLE", StringComparison.OrdinalIgnoreCase)
+                && vm.PreviewScript.Contains("ADD", StringComparison.OrdinalIgnoreCase)
+                && !vm.PreviewScript.Contains("DROP", StringComparison.OrdinalIgnoreCase)
+                && !vm.PreviewScript.Contains("ALTER COLUMN", StringComparison.OrdinalIgnoreCase), vm.StatusMessage);
             await vm.SaveCommand.ExecuteAsync(null);
             Require(vm.Columns.Any(c => c.Name == "note"), vm.StatusMessage);
             await capture(window, string.IsNullOrEmpty(item.Password) ? "sqlite-table-designer" : "sqlcipher-table-designer");

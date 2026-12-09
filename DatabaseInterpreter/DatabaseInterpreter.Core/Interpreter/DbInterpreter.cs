@@ -1387,6 +1387,8 @@ namespace DatabaseInterpreter.Core
 
         public virtual string GetColumnDefaultValue(TableColumn column)
         {
+            if (column.UseRawDefaultExpression)
+                return column.DefaultValue?.Trim();
             bool isChar = DataTypeHelper.IsCharType(column.DataType, this.DatabaseType);
 
             if (isChar && column.DefaultValue != null)

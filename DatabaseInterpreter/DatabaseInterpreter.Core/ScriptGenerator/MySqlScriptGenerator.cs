@@ -170,7 +170,7 @@ namespace DatabaseInterpreter.Core
             string referenceColumnName = string.Join(",", foreignKey.Columns.Select(item => $"{this.GetQuotedString(item.ReferencedColumnName)}"));
             string fkName = string.IsNullOrEmpty(foreignKey.Name) ? this.GetQuotedString(this.GetRestrictedLengthName(this.GetTableObjectDefaultName(foreignKey))) : this.GetQuotedString(foreignKey.Name);
 
-            string sql = $"ALTER TABLE {this.GetQuotedString(foreignKey.TableName)} ADD CONSTRAINT {fkName} FOREIGN KEY ({columnNames}) REFERENCES {this.GetQuotedString(foreignKey.ReferencedTableName)}({referenceColumnName})";
+            string sql = $"ALTER TABLE {this.GetQuotedString(foreignKey.TableName)} ADD CONSTRAINT {fkName} FOREIGN KEY ({columnNames}) REFERENCES {this.GetQuotedDbObjectNameWithSchema(foreignKey.ReferencedSchema, foreignKey.ReferencedTableName)}({referenceColumnName})";
 
             if (foreignKey.UpdateCascade)
             {

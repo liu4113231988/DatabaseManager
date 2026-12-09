@@ -10,7 +10,14 @@
         public long? MaxLength { get; set; }
         public long? Precision { get; set; }
         public long? Scale { get; set; }       
-        public string DefaultValue { get; set; }      
+        public string DefaultValue { get; set; }
+        public bool IsDefaultExpression { get; set; }
+        public bool UseRawDefaultExpression { get; set; }
+        public bool IsDefaultSqlLiteral { get; set; }
+        public string ColumnExtra { get; set; }
+        public string NativeColumnType { get; set; }
+        public string CharacterSet { get; set; }
+        public string Collation { get; set; }
         public bool IsUserDefined { get; set; }  
         public bool IsPersisted { get; set; }
         public bool IsComputed => !string.IsNullOrEmpty(this.ComputeExp);

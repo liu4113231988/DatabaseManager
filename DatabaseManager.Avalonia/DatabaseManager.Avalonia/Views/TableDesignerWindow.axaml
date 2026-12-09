@@ -65,10 +65,10 @@
                     <Grid ColumnDefinitions="Auto,170,Auto,*,Auto,200">
                         <TextBlock Text="表名" VerticalAlignment="Center"
                                    Foreground="{DynamicResource AppTextSecondaryBrush}" FontSize="12" />
-                        <TextBox Grid.Column="1" Text="{Binding TableName}" VerticalContentAlignment="Center" />
+                        <TextBox Grid.Column="1" Text="{Binding TableName}" IsReadOnly="{Binding !IsNew}" VerticalContentAlignment="Center" />
                         <TextBlock Grid.Column="2" Text="Schema" Margin="14,0,0,0" VerticalAlignment="Center"
                                    Foreground="{DynamicResource AppTextSecondaryBrush}" FontSize="12" />
-                        <TextBox Grid.Column="3" Text="{Binding Schema}" VerticalContentAlignment="Center"
+                        <TextBox Grid.Column="3" Text="{Binding Schema}" IsReadOnly="{Binding !IsNew}" VerticalContentAlignment="Center"
                                       Margin="8,0,0,0" />
                         <TextBlock Grid.Column="4" Text="注释" Margin="14,0,0,0" VerticalAlignment="Center"
                                    Foreground="{DynamicResource AppTextSecondaryBrush}" FontSize="12" />
@@ -90,7 +90,7 @@
                         <TextBlock Grid.Column="4" Text="{Binding ConnectionName}" Margin="4,0,0,0"
                                    VerticalAlignment="Center" FontWeight="SemiBold" FontSize="11"
                                    Foreground="{DynamicResource AppTextBrush}" />
-                        <TextBlock Grid.Column="6" Text="{Binding StatusMessage}" HorizontalAlignment="Right"
+                        <TextBlock Grid.Column="6" Text="{Binding StatusMessage}" ToolTip.Tip="{Binding StatusMessage}" HorizontalAlignment="Right"
                                    VerticalAlignment="Center" FontSize="11" TextTrimming="CharacterEllipsis"
                                    Foreground="{DynamicResource AppTextSecondaryBrush}" />
                         <TextBlock Grid.Column="7" Text=" ●" VerticalAlignment="Center" FontSize="11"
@@ -105,12 +105,12 @@
                 <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="6">
                     <Button Content="＋ 新增列" Command="{Binding AddColumnCommand}" />
                     <Separator Margin="4,0" />
-                    <Button Content="👁 预览脚本" Command="{Binding GeneratePreviewCommand}"
+                    <Button Content="👁 预览脚本" Click="GeneratePreview_Click"
                                  IsEnabled="{Binding !IsBusy}"
                                  ToolTip.Tip="生成 CREATE/ALTER DDL 预览（不执行）" />
                 </StackPanel>
                 <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6">
-                    <Button Content="✓ 保存结构" Classes="Primary" Command="{Binding SaveCommand}"
+                    <Button Content="✓ 保存结构" Classes="Primary" Click="SaveDesign_Click"
                                  IsEnabled="{Binding !IsBusy}"
                                  ToolTip.Tip="生成并执行 DDL，保存后自动重载最新结构" />
                 </StackPanel>
@@ -125,7 +125,7 @@
             </Grid>
 
             <!-- 主体：Tabs（DockPanel 的填充子元素，必须最后声明） -->
-            <TabControl x:Name="DesignTabs" Margin="0,0,0,10">
+            <TabControl x:Name="DesignTabs" Margin="0,0,0,10" IsEnabled="{Binding !IsBusy}">
 
                 <!-- 列 Tab -->
                 <TabItem Header="列">
@@ -139,15 +139,30 @@
                                       HeadersVisibility="Column"
                                       CanUserResizeColumns="True"
                                       SelectionChanged="ColumnsGrid_SelectionChanged"
+                                      BeginningEdit="ColumnsGrid_BeginningEdit"
                                       ScrollViewer.VerticalScrollBarVisibility="Auto">
                                 <DataGrid.Columns>
-                                    <DataGridTextColumn Header="列名" Binding="{Binding Name}" Width="1.2*" MinWidth="100"
-                                                        IsReadOnly="False" />
+                                    <DataGridTemplateColumn Header="列名" Width="1.2*" MinWidth="100">
+                                        <DataGridTemplateColumn.CellTemplate>
+                                            <DataTemplate x:DataType="models:TableDesignColumn">
+                                                <TextBox Text="{Binding Name, Mode=TwoWay}" IsReadOnly="{Binding IsExisting}"
+                                                         ToolTip.Tip="新列可命名；现有列不通过删除再重建来改名。" />
+                                            </DataTemplate>
+                                        </DataGridTemplateColumn.CellTemplate>
+                                    </DataGridTemplateColumn>
                                     <DataGridTemplateColumn Header="数据类型" Width="1.2*" MinWidth="130">
                                         <DataGridTemplateColumn.CellTemplate>
                                             <DataTemplate x:DataType="models:TableDesignColumn">
+                                                <TextBlock Text="{Binding DataType, Mode=OneWay}" Margin="8,0"
+                                                           VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
+                                                           ToolTip.Tip="可修改的列可双击选择或输入类型。" />
+                                            </DataTemplate>
+                                        </DataGridTemplateColumn.CellTemplate>
+                                        <DataGridTemplateColumn.CellEditingTemplate>
+                                            <DataTemplate x:DataType="models:TableDesignColumn">
                                                 <ComboBox ItemsSource="{Binding DataTypeOptions}"
                                                           Text="{Binding DataType, Mode=TwoWay}"
+                                                          IsEnabled="{Binding CanEditStructure}"
                                                           IsEditable="True"
                                                           HorizontalAlignment="Stretch"
                                                           VerticalAlignment="Stretch"
@@ -156,13 +171,13 @@
                                                           PlaceholderText="选择或输入类型"
                                                           ToolTip.Tip="候选类型来自当前连接的数据库方言；也可直接输入自定义类型。" />
                                             </DataTemplate>
-                                        </DataGridTemplateColumn.CellTemplate>
+                                        </DataGridTemplateColumn.CellEditingTemplate>
                                     </DataGridTemplateColumn>
                                     <DataGridTemplateColumn Header="长度" Width="0.55*" MinWidth="72">
                                         <DataGridTemplateColumn.CellTemplate>
                                             <DataTemplate x:DataType="models:TableDesignColumn">
                                                 <TextBox Text="{Binding MaxLength, Mode=TwoWay}"
-                                                         IsEnabled="{Binding SupportsLength}"
+                                                         IsEnabled="{Binding SupportsLength}" IsReadOnly="{Binding !CanEditStructure}"
                                                          VerticalContentAlignment="Center"
                                                          ToolTip.Tip="当前数据类型不使用长度参数时自动禁用。" />
                                             </DataTemplate>
@@ -172,7 +187,7 @@
                                         <DataGridTemplateColumn.CellTemplate>
                                             <DataTemplate x:DataType="models:TableDesignColumn">
                                                 <TextBox Text="{Binding Precision, Mode=TwoWay}"
-                                                         IsEnabled="{Binding SupportsPrecision}"
+                                                         IsEnabled="{Binding SupportsPrecision}" IsReadOnly="{Binding !CanEditStructure}"
                                                          VerticalContentAlignment="Center"
                                                          ToolTip.Tip="当前数据类型不使用精度参数时自动禁用。" />
                                             </DataTemplate>
@@ -182,16 +197,42 @@
                                         <DataGridTemplateColumn.CellTemplate>
                                             <DataTemplate x:DataType="models:TableDesignColumn">
                                                 <TextBox Text="{Binding Scale, Mode=TwoWay}"
-                                                         IsEnabled="{Binding SupportsScale}"
+                                                         IsEnabled="{Binding SupportsScale}" IsReadOnly="{Binding !CanEditStructure}"
                                                          VerticalContentAlignment="Center"
                                                          ToolTip.Tip="当前数据类型不使用小数位参数时自动禁用。" />
                                             </DataTemplate>
                                         </DataGridTemplateColumn.CellTemplate>
                                     </DataGridTemplateColumn>
-                                    <DataGridCheckBoxColumn Header="可空" Binding="{Binding IsNullable}" Width="Auto" />
-                                    <DataGridCheckBoxColumn Header="自增" Binding="{Binding IsIdentity}" Width="Auto" />
-                                    <DataGridTextColumn Header="默认值" Binding="{Binding DefaultValue}" Width="1*" MinWidth="90" />
-                                    <DataGridTextColumn Header="注释" Binding="{Binding Comment}" Width="1*" MinWidth="90" />
+                                    <DataGridTemplateColumn Header="可空" Width="Auto">
+                                        <DataGridTemplateColumn.CellTemplate>
+                                            <DataTemplate x:DataType="models:TableDesignColumn">
+                                                <CheckBox IsChecked="{Binding IsNullable, Mode=TwoWay}" IsEnabled="{Binding CanEditStructure}" />
+                                            </DataTemplate>
+                                        </DataGridTemplateColumn.CellTemplate>
+                                    </DataGridTemplateColumn>
+                                    <DataGridTemplateColumn Header="自增" Width="Auto">
+                                        <DataGridTemplateColumn.CellTemplate>
+                                            <DataTemplate x:DataType="models:TableDesignColumn">
+                                                <CheckBox IsChecked="{Binding IsIdentity, Mode=TwoWay}" IsEnabled="{Binding !IsExisting}" />
+                                            </DataTemplate>
+                                        </DataGridTemplateColumn.CellTemplate>
+                                    </DataGridTemplateColumn>
+                                    <DataGridTemplateColumn Header="默认值" Width="1*" MinWidth="120">
+                                        <DataGridTemplateColumn.CellTemplate>
+                                            <DataTemplate x:DataType="models:TableDesignColumn">
+                                                <TextBox Text="{Binding DefaultValue, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" IsReadOnly="{Binding !CanEditDefault}"
+                                                         ToolTip.Tip="输入 SQL 默认表达式，例如 0、'文本'、CURRENT_TIMESTAMP；留空移除默认值。" />
+                                            </DataTemplate>
+                                        </DataGridTemplateColumn.CellTemplate>
+                                    </DataGridTemplateColumn>
+                                    <DataGridTemplateColumn Header="注释" Width="1*" MinWidth="120">
+                                        <DataGridTemplateColumn.CellTemplate>
+                                            <DataTemplate x:DataType="models:TableDesignColumn">
+                                                <TextBox Text="{Binding Comment, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" IsReadOnly="{Binding !CanEditComment}"
+                                                         ToolTip.Tip="输入列注释，留空清除。" />
+                                            </DataTemplate>
+                                        </DataGridTemplateColumn.CellTemplate>
+                                    </DataGridTemplateColumn>
                                 </DataGrid.Columns>
                             </DataGrid>
                         </Border>
@@ -307,6 +348,7 @@
                                       ScrollViewer.VerticalScrollBarVisibility="Auto">
                                 <DataGrid.Columns>
                                     <DataGridTextColumn Header="外键名" Binding="{Binding Name}" Width="1.2*" MinWidth="100" />
+                                    <DataGridTextColumn Header="引用 Schema" Binding="{Binding ReferencedSchema, Mode=TwoWay}" Width="1.1*" MinWidth="110" />
                                     <DataGridTextColumn Header="引用表" Binding="{Binding ReferencedTableName}" Width="1.5*" MinWidth="110" />
                                     <DataGridCheckBoxColumn Header="更新级联" Binding="{Binding UpdateCascade}" Width="Auto" />
                                     <DataGridCheckBoxColumn Header="删除级联" Binding="{Binding DeleteCascade}" Width="Auto" />
@@ -396,7 +438,7 @@
                 </TabItem>
 
                 <!-- 脚本预览 Tab -->
-                <TabItem Header="脚本预览">
+                <TabItem x:Name="ScriptPreviewTab" Header="脚本预览">
                     <Border BorderBrush="{DynamicResource AppBorderBrush}"
                             BorderThickness="1" CornerRadius="4" ClipToBounds="True" Margin="0,10,0,0"
                             Background="{DynamicResource AppSubtleBrush}">

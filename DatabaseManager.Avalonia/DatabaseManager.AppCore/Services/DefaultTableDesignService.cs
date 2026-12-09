@@ -70,22 +70,52 @@ public class DefaultTableDesignService : ITableDesignService
 
             var schemaInfo = await interpreter.GetSchemaInfoAsync(filter);
 
-            var table = schemaInfo.Tables.FirstOrDefault();
-            design.Comment = table?.Comment ?? string.Empty;
+            var table = schemaInfo.Tables.SingleOrDefault(t => string.Equals(t.Name, tableName, StringComparison.Ordinal)
+                && (string.IsNullOrEmpty(schema) || string.Equals(t.Schema, schema, StringComparison.Ordinal)));
+            if (table is null && string.IsNullOrEmpty(schema))
+                table = schemaInfo.Tables.SingleOrDefault(t => string.Equals(t.Name, tableName, StringComparison.OrdinalIgnoreCase));
+            if (table is null)
+                return new TableDesignLoadResult { ErrorMessage = $"未找到表 {schema}.{tableName}。" };
+            design.Schema = table.Schema;
+            design.Name = table.Name;
+            design.Comment = table.Comment ?? string.Empty;
+            var defaults = interpreter is SqlServerInterpreter sqlServer
+                ? (await sqlServer.GetTableDefaultValueConstraintsAsync(
+                    new SchemaInfoFilter { Schema = table.Schema, TableNames = new[] { table.Name } }))
+                    .Where(c => c.TableName == table.Name && c.Schema == table.Schema)
+                    .ToDictionary(c => c.ColumnName, c => c.Name, StringComparer.Ordinal)
+                : new Dictionary<string, string>(StringComparer.Ordinal);
+
+            // 驱动的目录过滤可能不区分大小写；按解析出来的真实表限定子对象。
+            bool BelongsToTable(TableChild child) =>
+                string.Equals(child.TableName, table.Name, StringComparison.Ordinal)
+                && string.Equals(child.Schema, table.Schema, StringComparison.Ordinal);
 
             // 列
             design.Columns = schemaInfo.TableColumns
+                .Where(BelongsToTable)
                 .OrderBy(c => c.Order)
                 .Select(c => new TableDesignColumn
                 {
                     Name = c.Name,
+                    OriginalName = c.Name,
+                    DefaultConstraintName = defaults.GetValueOrDefault(c.Name),
+                    ColumnExtra = c.ColumnExtra,
+                    NativeColumnType = c.NativeColumnType,
+                    CharacterSet = c.CharacterSet,
+                    Collation = c.Collation,
+                    GeneratedAlways = c.IsGeneratedAlways,
+                    CanEditStructure = dbType != DatabaseType.Sqlite && !c.IsIdentity && !c.IsComputed && !c.IsGeneratedAlways
+                        && (dbType != DatabaseType.MySql || CanModifyMySqlColumn(c.ColumnExtra)),
+                    CanEditDefault = dbType != DatabaseType.Sqlite && !c.IsIdentity && !c.IsComputed && !c.IsGeneratedAlways,
+                    CanEditComment = dbType != DatabaseType.Sqlite && (dbType != DatabaseType.MySql || CanModifyMySqlColumn(c.ColumnExtra)),
                     DataType = c.DataType ?? string.Empty,
                     MaxLength = c.MaxLength,
                     Precision = c.Precision,
                     Scale = c.Scale,
                     IsNullable = c.IsNullable,
                     IsIdentity = c.IsIdentity,
-                    DefaultValue = c.DefaultValue ?? string.Empty,
+                    DefaultValue = FormatLoadedDefault(dbType, c),
                     ComputeExp = c.ComputeExp ?? string.Empty,
                     Comment = c.Comment ?? string.Empty,
                     Order = c.Order,
@@ -93,7 +123,7 @@ public class DefaultTableDesignService : ITableDesignService
                 .ToList();
 
             // 主键
-            var pk = schemaInfo.TablePrimaryKeys.FirstOrDefault();
+            var pk = schemaInfo.TablePrimaryKeys.FirstOrDefault(BelongsToTable);
             if (pk is not null)
             {
                 design.PrimaryKey = new TableDesignKey
@@ -106,7 +136,7 @@ public class DefaultTableDesignService : ITableDesignService
 
             // 索引
             design.Indexes = schemaInfo.TableIndexes
-                .Where(i => !i.IsPrimary)
+                .Where(i => BelongsToTable(i) && !i.IsPrimary)
                 .Select(i => new TableDesignIndex
                 {
                     Name = i.Name,
@@ -117,6 +147,7 @@ public class DefaultTableDesignService : ITableDesignService
 
             // 外键
             design.ForeignKeys = schemaInfo.TableForeignKeys
+                .Where(BelongsToTable)
                 .Select(fk => new TableDesignForeignKey
                 {
                     Name = fk.Name,
@@ -134,6 +165,7 @@ public class DefaultTableDesignService : ITableDesignService
 
             // 约束
             design.Constraints = schemaInfo.TableConstraints
+                .Where(BelongsToTable)
                 .Select(c => new TableDesignConstraint
                 {
                     Name = c.Name,
@@ -315,6 +347,9 @@ public class DefaultTableDesignService : ITableDesignService
 
         try
         {
+            if (design.Columns.Any(c => (design.IsNew || !c.IsExisting) && (c.IsIdentity || c.IsComputed)
+                && !string.IsNullOrWhiteSpace(c.DefaultValue)))
+                throw new NotSupportedException("新增的自增列或计算列不能同时设置默认值。");
             var interpreter = CreateInterpreter(connection, databaseName);
             var scriptGenerator = DbScriptGeneratorHelper.GetDbScriptGenerator(interpreter);
 
@@ -340,6 +375,8 @@ public class DefaultTableDesignService : ITableDesignService
                     return new TableDesignScriptResult { ErrorMessage = current.ErrorMessage };
                 }
 
+                design.Schema = current.Design.Schema;
+                design.Name = current.Design.Name;
                 scriptContents = BuildAlterScripts(interpreter, scriptGenerator, current.Design, design);
             }
 
@@ -349,13 +386,16 @@ public class DefaultTableDesignService : ITableDesignService
             }
 
             string delimiter = interpreter.ScriptsDelimiter;
-            string script = string.Join(Environment.NewLine + delimiter + Environment.NewLine, scriptContents);
+            string script = delimiter.Trim() == ";"
+                ? string.Join(Environment.NewLine, scriptContents.Select(sql => sql.TrimEnd().TrimEnd(';') + ";"))
+                : string.Join(Environment.NewLine + delimiter.Trim() + Environment.NewLine, scriptContents);
 
             return new TableDesignScriptResult
             {
                 IsSuccess = true,
                 HasScripts = true,
                 Script = script,
+                Statements = scriptContents,
             };
         }
         catch (Exception ex)
@@ -403,10 +443,8 @@ public class DefaultTableDesignService : ITableDesignService
 
             try
             {
-                // 按分隔符拆分为多条脚本，在单事务内顺序执行。
-                var statements = SplitStatements(result.Script, interpreter.ScriptsDelimiter);
-
-                foreach (var sql in statements)
+                // 执行生成器的语句边界，而不是按分号/GO 拆分输入的默认值或注释。
+                foreach (var sql in result.Statements)
                 {
                     if (string.IsNullOrWhiteSpace(sql))
                         continue;
@@ -448,7 +486,7 @@ public class DefaultTableDesignService : ITableDesignService
     private static List<string> BuildCreateScripts(DbScriptGenerator scriptGenerator, TableDesignInfo design)
     {
         var table = ToTable(design);
-        var columns = design.Columns.Select(ToTableColumn).ToList();
+        var columns = design.Columns.Select(col => ToTableColumn(table, col)).ToList();
         var pk = design.PrimaryKey is not null ? ToPrimaryKey(design) : null;
         var fks = design.ForeignKeys.Select(fk => ToForeignKey(design, fk)).ToList();
         var indexes = design.Indexes.Select(idx => ToIndex(design, idx)).ToList();
@@ -456,12 +494,13 @@ public class DefaultTableDesignService : ITableDesignService
 
         var builder = scriptGenerator.CreateTable(table, columns, pk, fks, indexes, constraints);
 
-        var full = builder.ToString();
-        if (string.IsNullOrWhiteSpace(full))
-            return new List<string>();
-
-        // 将完整的 CREATE 脚本作为一条返回（包含表、注释、默认值、主键、外键、索引、约束）。
-        return new List<string> { full };
+        var scripts = new List<string>();
+        foreach (var item in builder.Scripts)
+        {
+            if (item is not SpliterScript and not NewLineScript)
+                AddScript(scripts, item);
+        }
+        return scripts;
     }
 
     private static List<string> BuildAlterScripts(
@@ -473,67 +512,66 @@ public class DefaultTableDesignService : ITableDesignService
         var scripts = new List<string>();
         var table = ToTable(newDesign);
 
-        // 表名修改。
-        if (!string.Equals(oldDesign.Name, newDesign.Name, StringComparison.OrdinalIgnoreCase))
-        {
-            var rename = scriptGenerator.RenameTable(ToTable(oldDesign), newDesign.Name);
-            AddScript(scripts, rename);
-        }
+        var qualified = QuoteTable(interpreter, table);
+        if (!string.Equals(oldDesign.Comment, newDesign.Comment, StringComparison.Ordinal))
+            AddComment(interpreter, scripts, table, null, newDesign.Comment);
 
-        // 表注释。
-        if (!string.Equals(oldDesign.Comment ?? string.Empty, newDesign.Comment ?? string.Empty, StringComparison.Ordinal))
-        {
-            var setComment = scriptGenerator.SetTableComment(table);
-            AddScript(scripts, setComment);
-        }
-
-        // 列差异。
-        var oldCols = oldDesign.Columns.ToDictionary(c => c.Name, StringComparer.OrdinalIgnoreCase);
-        var newCols = newDesign.Columns.ToDictionary(c => c.Name, StringComparer.OrdinalIgnoreCase);
+        var nameComparer = interpreter.DatabaseType is DatabaseType.Postgres or DatabaseType.KingbaseES or DatabaseType.Oracle
+            ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase;
+        if (interpreter.DatabaseType == DatabaseType.Sqlite &&
+            (!string.Equals(oldDesign.PrimaryKey?.ColumnsDisplay, newDesign.PrimaryKey?.ColumnsDisplay, StringComparison.Ordinal)
+                || oldDesign.PrimaryKey?.Name != newDesign.PrimaryKey?.Name
+                || oldDesign.ForeignKeys.Count != newDesign.ForeignKeys.Count
+                || oldDesign.ForeignKeys.Zip(newDesign.ForeignKeys).Any(f => f.First.Name != f.Second.Name || !IsForeignKeySame(f.First, f.Second))
+                || oldDesign.Constraints.Count != newDesign.Constraints.Count
+                || oldDesign.Constraints.Zip(newDesign.Constraints).Any(c => c.First.Name != c.Second.Name || c.First.Definition != c.Second.Definition)))
+            throw new NotSupportedException("SQLite 不支持直接修改现有表的主键、外键或检查约束，表设计器不会自动重建表。");
+        var oldCols = oldDesign.Columns.ToDictionary(c => c.Name, nameComparer);
+        var newCols = newDesign.Columns.ToDictionary(c => c.Name, nameComparer);
 
         foreach (var col in newDesign.Columns)
         {
-            // 新增列。
-            if (!oldCols.ContainsKey(col.Name))
+            if (col.OriginalName is not null && !string.Equals(col.OriginalName, col.Name, StringComparison.Ordinal))
+                throw new NotSupportedException("现有列不能在此处重命名；请使用数据库的重命名语句，避免丢失列数据。");
+            if (!oldCols.TryGetValue(col.Name, out var oldCol))
             {
-                AddScript(scripts, scriptGenerator.AddTableColumn(table, ToTableColumn(col)));
+                var added = ToTableColumn(table, col);
+                AddScript(scripts, scriptGenerator.AddTableColumn(table, added));
+                if (interpreter.DatabaseType == DatabaseType.SqlServer && added.DefaultValue is not null)
+                    scripts.Add($"ALTER TABLE {qualified} ADD DEFAULT ({added.DefaultValue}) FOR {QuoteIdentifier(interpreter, col.Name)}");
+                if (!string.IsNullOrEmpty(col.Comment) && interpreter.DatabaseType != DatabaseType.MySql)
+                    AddComment(interpreter, scripts, table, col, col.Comment);
             }
             else
-            {
-                // 修改列（比较关键属性）。
-                var oldCol = oldCols[col.Name];
-                if (IsColumnChanged(oldCol, col))
-                {
-                    AddScript(scripts, scriptGenerator.AlterTableColumn(table, ToTableColumn(col), ToTableColumn(oldCol)));
-                }
-            }
+                BuildColumnChanges(interpreter, scripts, table, oldCol, col);
         }
 
-        // 删除列。
         foreach (var oldCol in oldDesign.Columns)
         {
-            if (!newCols.ContainsKey(oldCol.Name))
-            {
-                AddScript(scripts, scriptGenerator.DropTableColumn(ToTableColumn(oldCol)));
-            }
+            if (newCols.ContainsKey(oldCol.Name))
+                continue;
+            if (interpreter.DatabaseType == DatabaseType.SqlServer && oldCol.DefaultConstraintName is { Length: > 0 } constraint)
+                scripts.Add($"ALTER TABLE {qualified} DROP CONSTRAINT {QuoteIdentifier(interpreter, constraint)}");
+            scripts.Add($"ALTER TABLE {qualified} DROP COLUMN {QuoteIdentifier(interpreter, oldCol.Name)}");
         }
 
         // 主键差异。
-        BuildPrimaryKeyScripts(scriptGenerator, oldDesign, newDesign, scripts);
+        BuildPrimaryKeyScripts(interpreter, scriptGenerator, oldDesign, newDesign, scripts);
 
         // 索引差异。
-        BuildIndexScripts(scriptGenerator, oldDesign, newDesign, scripts);
+        BuildIndexScripts(scriptGenerator, oldDesign, newDesign, scripts, nameComparer);
 
         // 外键差异。
-        BuildForeignKeyScripts(scriptGenerator, oldDesign, newDesign, scripts);
+        BuildForeignKeyScripts(scriptGenerator, oldDesign, newDesign, scripts, nameComparer);
 
         // 约束差异。
-        BuildConstraintScripts(scriptGenerator, oldDesign, newDesign, scripts);
+        BuildConstraintScripts(scriptGenerator, oldDesign, newDesign, scripts, nameComparer);
 
         return scripts;
     }
 
     private static void BuildPrimaryKeyScripts(
+        DbInterpreter interpreter,
         DbScriptGenerator scriptGenerator,
         TableDesignInfo oldDesign,
         TableDesignInfo newDesign,
@@ -545,12 +583,19 @@ public class DefaultTableDesignService : ITableDesignService
         if (oldPk is null && newPk is null)
             return;
 
-        bool same = oldPk is not null && newPk is not null
-            && oldPk.Columns.SequenceEqual(newPk.Columns, StringComparer.OrdinalIgnoreCase)
-            && oldPk.Clustered == newPk.Clustered;
-
-        if (same)
+        if (oldPk is not null && newPk is not null
+            && oldPk.Columns.SequenceEqual(newPk.Columns, StringComparer.Ordinal)
+            && oldPk.Clustered == newPk.Clustered)
+        {
+            string newName = ToPrimaryKey(newDesign).Name;
+            if (string.Equals(oldPk.Name, newName, StringComparison.Ordinal))
+                return;
+            if (interpreter.DatabaseType is not (DatabaseType.Postgres or DatabaseType.KingbaseES or DatabaseType.Oracle))
+                throw new NotSupportedException("当前方言不在表设计器中直接重命名主键，以免影响引用它的外键。");
+            var table = ToTable(newDesign);
+            scripts.Add($"ALTER TABLE {QuoteTable(interpreter, table)} RENAME CONSTRAINT {QuoteIdentifier(interpreter, oldPk.Name)} TO {QuoteIdentifier(interpreter, newName)}");
             return;
+        }
 
         // 有旧主键先删除，再按新定义添加。
         if (oldPk is not null)
@@ -568,10 +613,10 @@ public class DefaultTableDesignService : ITableDesignService
         DbScriptGenerator scriptGenerator,
         TableDesignInfo oldDesign,
         TableDesignInfo newDesign,
-        List<string> scripts)
+        List<string> scripts, StringComparer nameComparer)
     {
-        var oldIndexes = oldDesign.Indexes.ToDictionary(i => i.Name, StringComparer.OrdinalIgnoreCase);
-        var newIndexes = newDesign.Indexes.ToDictionary(i => i.Name, StringComparer.OrdinalIgnoreCase);
+        var oldIndexes = oldDesign.Indexes.ToDictionary(i => i.Name, nameComparer);
+        var newIndexes = newDesign.Indexes.ToDictionary(i => i.Name, nameComparer);
 
         // 新增 / 修改索引。
         foreach (var idx in newDesign.Indexes)
@@ -607,10 +652,10 @@ public class DefaultTableDesignService : ITableDesignService
         DbScriptGenerator scriptGenerator,
         TableDesignInfo oldDesign,
         TableDesignInfo newDesign,
-        List<string> scripts)
+        List<string> scripts, StringComparer nameComparer)
     {
-        var oldFks = oldDesign.ForeignKeys.ToDictionary(f => f.Name, StringComparer.OrdinalIgnoreCase);
-        var newFks = newDesign.ForeignKeys.ToDictionary(f => f.Name, StringComparer.OrdinalIgnoreCase);
+        var oldFks = oldDesign.ForeignKeys.ToDictionary(f => f.Name, nameComparer);
+        var newFks = newDesign.ForeignKeys.ToDictionary(f => f.Name, nameComparer);
 
         foreach (var fk in newDesign.ForeignKeys)
         {
@@ -644,17 +689,17 @@ public class DefaultTableDesignService : ITableDesignService
         DbScriptGenerator scriptGenerator,
         TableDesignInfo oldDesign,
         TableDesignInfo newDesign,
-        List<string> scripts)
+        List<string> scripts, StringComparer nameComparer)
     {
-        var oldC = oldDesign.Constraints.ToDictionary(c => c.Name, StringComparer.OrdinalIgnoreCase);
-        var newC = newDesign.Constraints.ToDictionary(c => c.Name, StringComparer.OrdinalIgnoreCase);
+        var oldC = oldDesign.Constraints.ToDictionary(c => c.Name, nameComparer);
+        var newC = newDesign.Constraints.ToDictionary(c => c.Name, nameComparer);
 
         foreach (var c in newDesign.Constraints)
         {
             if (string.IsNullOrWhiteSpace(c.Name))
                 continue;
 
-            if (!oldC.ContainsKey(c.Name) || !string.Equals(oldC[c.Name].Definition, c.Definition, StringComparison.OrdinalIgnoreCase))
+            if (!oldC.ContainsKey(c.Name) || !string.Equals(oldC[c.Name].Definition, c.Definition, StringComparison.Ordinal))
             {
                 if (oldC.ContainsKey(c.Name))
                 {
@@ -677,32 +722,194 @@ public class DefaultTableDesignService : ITableDesignService
         }
     }
 
-    private static bool IsColumnChanged(TableDesignColumn oldCol, TableDesignColumn newCol)
+    private static string FormatLoadedDefault(DatabaseType type, TableColumn column)
     {
-        return !string.Equals(oldCol.DataType, newCol.DataType, StringComparison.OrdinalIgnoreCase)
-            || oldCol.MaxLength != newCol.MaxLength
-            || oldCol.Precision != newCol.Precision
-            || oldCol.Scale != newCol.Scale
-            || oldCol.IsNullable != newCol.IsNullable
-            || oldCol.IsIdentity != newCol.IsIdentity
-            || !string.Equals(oldCol.DefaultValue ?? string.Empty, newCol.DefaultValue ?? string.Empty, StringComparison.Ordinal);
+        var value = column.DefaultValue;
+        if (value is null)
+            return string.Empty;
+        // MySQL exposes literal character defaults without SQL quotes. Expressions
+        // are identified by EXTRA in the catalog and are left intact.
+        if (type == DatabaseType.Oracle && value.Trim().Equals("NULL", StringComparison.OrdinalIgnoreCase))
+            return string.Empty;
+        if (type != DatabaseType.MySql || column.IsDefaultSqlLiteral)
+            return value;
+        if (column.IsDefaultExpression)
+            return value.StartsWith('(') || value.StartsWith("CURRENT_TIMESTAMP", StringComparison.OrdinalIgnoreCase)
+                ? value : $"({value})";
+        return value.Length == 0 || !string.IsNullOrEmpty(column.CharacterSet)
+            || DatabaseInterpreter.Utility.DataTypeHelper.IsDateOrTimeType(column.DataType)
+            ? MySqlLiteral(value) : value;
+    }
+
+    private static bool CanModifyMySqlColumn(string? extra) =>
+        string.IsNullOrWhiteSpace(extra) || extra.Trim().Equals("DEFAULT_GENERATED", StringComparison.OrdinalIgnoreCase);
+
+    private static string QuoteIdentifier(DbInterpreter interpreter, string name)
+    {
+        var (left, right) = interpreter.DatabaseType switch
+        {
+            DatabaseType.SqlServer => ("[", "]"),
+            DatabaseType.MySql => ("`", "`"),
+            _ => ("\"", "\""),
+        };
+        return left + name.Replace(right, right + right, StringComparison.Ordinal) + right;
+    }
+
+    private static string QuoteTable(DbInterpreter interpreter, Table table) =>
+        string.IsNullOrEmpty(table.Schema) || interpreter.DatabaseType == DatabaseType.Sqlite
+            ? QuoteIdentifier(interpreter, table.Name)
+            : $"{QuoteIdentifier(interpreter, table.Schema)}.{QuoteIdentifier(interpreter, table.Name)}";
+
+    private static string MySqlLiteral(string value) =>
+        SqlLiteral(value.Replace("\\", "\\\\", StringComparison.Ordinal));
+
+    private static string SqlLiteral(string value) => $"'{value.Replace("'", "''", StringComparison.Ordinal)}'";
+
+    internal static void BuildColumnChanges(DbInterpreter interpreter,
+        List<string> scripts, Table table, TableDesignColumn oldCol, TableDesignColumn newCol)
+    {
+        var previous = ToTableColumn(table, oldCol);
+        var next = ToTableColumn(table, newCol);
+        string? oldDefault = previous.DefaultValue, newDefault = next.DefaultValue;
+        bool defaultChanged = oldDefault != newDefault;
+        bool commentChanged = oldCol.Comment != newCol.Comment;
+        bool nullableChanged = oldCol.IsNullable != newCol.IsNullable;
+        bool identityChanged = oldCol.IsIdentity != newCol.IsIdentity;
+        string oldType = interpreter.ParseDataType(previous);
+        string newType = interpreter.ParseDataType(next);
+        // SQLite type declarations are case-insensitive; other dialects can have quoted type names.
+        var typeComparison = interpreter.DatabaseType == DatabaseType.Sqlite
+            ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        bool typeChanged = !string.Equals(oldType, newType, typeComparison);
+        if (!(defaultChanged || commentChanged || typeChanged || nullableChanged || identityChanged))
+            return;
+
+        var dialect = interpreter.DatabaseType;
+        var label = $"{table.Schema}.{table.Name}.{newCol.Name}";
+        if (identityChanged)
+            throw new NotSupportedException($"{label}：表设计器不直接切换现有列的自增属性，请使用对应数据库的专用 DDL。");
+        if ((previous.IsIdentity || previous.IsComputed || oldCol.GeneratedAlways) && (defaultChanged || typeChanged || nullableChanged))
+            throw new NotSupportedException($"{label}：不直接修改计算列或自增列的类型、默认值或可空性。");
+        string qualified = QuoteTable(interpreter, table);
+        string col = QuoteIdentifier(interpreter, newCol.Name);
+        string alter = $"ALTER TABLE {qualified} ALTER COLUMN {col}";
+
+        switch (dialect)
+        {
+            case DatabaseType.Postgres:
+            case DatabaseType.KingbaseES:
+                if (typeChanged && defaultChanged && oldDefault is not null)
+                    scripts.Add($"{alter} DROP DEFAULT");
+                if (typeChanged)
+                    scripts.Add($"{alter} TYPE {newType}");
+                if (nullableChanged)
+                    scripts.Add($"{alter} {(newCol.IsNullable ? "DROP" : "SET")} NOT NULL");
+                if (defaultChanged && (newDefault is not null || !typeChanged || oldDefault is null))
+                    scripts.Add(newDefault is null ? $"{alter} DROP DEFAULT" : $"{alter} SET DEFAULT {newDefault}");
+                break;
+            case DatabaseType.SqlServer:
+                var constraint = oldCol.DefaultConstraintName;
+                if (defaultChanged && (oldDefault is not null || constraint is not null))
+                {
+                    if (string.IsNullOrEmpty(constraint))
+                        throw new NotSupportedException($"{label}：找不到默认约束名称，可能使用旧式绑定默认值，未执行修改。");
+                    scripts.Add($"ALTER TABLE {qualified} DROP CONSTRAINT {QuoteIdentifier(interpreter, constraint)}");
+                }
+                if (typeChanged || nullableChanged)
+                    scripts.Add($"{alter} {newType} {(newCol.IsNullable ? "NULL" : "NOT NULL")}");
+                if (defaultChanged && newDefault is not null)
+                    scripts.Add($"ALTER TABLE {qualified} ADD {(constraint is null ? "" : $"CONSTRAINT {QuoteIdentifier(interpreter, constraint)} ")}DEFAULT ({newDefault}) FOR {col}");
+                break;
+            case DatabaseType.MySql:
+                if (typeChanged || nullableChanged || commentChanged)
+                {
+                    if (!CanModifyMySqlColumn(oldCol.ColumnExtra) || string.IsNullOrEmpty(oldCol.NativeColumnType))
+                        throw new NotSupportedException($"{label}：此 MySQL 列含特殊属性，请使用完整的 MODIFY COLUMN DDL，以免丢失属性。");
+                    string type = typeChanged ? newType : oldCol.NativeColumnType;
+                    bool hasCharset = !string.IsNullOrEmpty(oldCol.CharacterSet) &&
+                        (!typeChanged || DatabaseInterpreter.Utility.DataTypeHelper.IsCharType(next.DataType, dialect)
+                            || DatabaseInterpreter.Utility.DataTypeHelper.IsTextType(next.DataType));
+                    string character = hasCharset
+                        ? $" CHARACTER SET {QuoteIdentifier(interpreter, oldCol.CharacterSet!)} COLLATE {QuoteIdentifier(interpreter, oldCol.Collation!)}"
+                        : "";
+                    scripts.Add($"ALTER TABLE {qualified} MODIFY COLUMN {col} {type}{character}" +
+                        (newCol.IsNullable ? " NULL" : " NOT NULL") +
+                        (newDefault is null ? "" : $" DEFAULT {newDefault}") +
+                        $" COMMENT {MySqlLiteral(newCol.Comment)}");
+                    return;
+                }
+                if (defaultChanged)
+                    scripts.Add(newDefault is null ? $"{alter} DROP DEFAULT" : $"{alter} SET DEFAULT {newDefault}");
+                break;
+            case DatabaseType.Oracle:
+                if (typeChanged || nullableChanged || defaultChanged)
+                {
+                    string parts = (typeChanged ? $" {newType}" : "")
+                        + (defaultChanged ? $" DEFAULT {newDefault ?? "NULL"}" : "")
+                        + (nullableChanged ? (newCol.IsNullable ? " NULL" : " NOT NULL") : "");
+                    scripts.Add($"ALTER TABLE {qualified} MODIFY ({col}{parts})");
+                }
+                break;
+            default:
+                throw new NotSupportedException($"{label}：当前方言不支持在表设计器中修改现有列属性，不会自动重建表。");
+        }
+
+        if (commentChanged)
+            AddComment(interpreter, scripts, table, newCol, newCol.Comment);
+    }
+
+    private static void AddComment(DbInterpreter interpreter, List<string> scripts, Table table, TableDesignColumn? column, string comment)
+    {
+        string tableName = QuoteTable(interpreter, table);
+        string value = string.IsNullOrEmpty(comment) ? "NULL" : SqlLiteral(comment);
+        switch (interpreter.DatabaseType)
+        {
+            case DatabaseType.Postgres:
+            case DatabaseType.KingbaseES:
+            case DatabaseType.Oracle:
+                scripts.Add(column is null ? $"COMMENT ON TABLE {tableName} IS {value}"
+                    : $"COMMENT ON COLUMN {tableName}.{QuoteIdentifier(interpreter, column.Name)} IS {value}");
+                break;
+            case DatabaseType.MySql when column is null:
+                scripts.Add($"ALTER TABLE {tableName} COMMENT = {MySqlLiteral(comment)}");
+                break;
+            case DatabaseType.SqlServer:
+                string schema = SqlLiteral(table.Schema ?? interpreter.DefaultSchema);
+                string tableArg = SqlLiteral(table.Name);
+                string levels = $"N'SCHEMA', N{schema}, N'TABLE', N{tableArg}";
+                string minorId = "0";
+                if (column is not null)
+                {
+                    string col = SqlLiteral(column.Name);
+                    levels += $", N'COLUMN', N{col}";
+                    minorId = $"COLUMNPROPERTY(OBJECT_ID(N{SqlLiteral(tableName)}), N{col}, 'ColumnId')";
+                }
+                string exists = $"EXISTS (SELECT 1 FROM sys.extended_properties WHERE class = 1 AND major_id = OBJECT_ID(N{SqlLiteral(tableName)}) AND minor_id = {minorId} AND name = N'MS_Description')";
+                scripts.Add(string.IsNullOrEmpty(comment)
+                    ? $"IF {exists} EXEC sys.sp_dropextendedproperty N'MS_Description', {levels}"
+                    : $"IF {exists} EXEC sys.sp_updateextendedproperty N'MS_Description', N{value}, {levels}\nELSE EXEC sys.sp_addextendedproperty N'MS_Description', N{value}, {levels}");
+                break;
+            default:
+                throw new NotSupportedException("当前方言不支持修改此注释。");
+        }
     }
 
     private static bool IsIndexSame(TableDesignIndex a, TableDesignIndex b)
     {
         return a.IsUnique == b.IsUnique
-            && a.Columns.SequenceEqual(b.Columns, StringComparer.OrdinalIgnoreCase);
+            && a.Columns.SequenceEqual(b.Columns, StringComparer.Ordinal);
     }
 
     private static bool IsForeignKeySame(TableDesignForeignKey a, TableDesignForeignKey b)
     {
         return a.UpdateCascade == b.UpdateCascade
             && a.DeleteCascade == b.DeleteCascade
-            && string.Equals(a.ReferencedTableName, b.ReferencedTableName, StringComparison.OrdinalIgnoreCase)
+            && string.Equals(a.ReferencedSchema, b.ReferencedSchema, StringComparison.Ordinal)
+            && string.Equals(a.ReferencedTableName, b.ReferencedTableName, StringComparison.Ordinal)
             && a.Columns.Count == b.Columns.Count
             && a.Columns.Zip(b.Columns, (x, y) =>
-                string.Equals(x.ColumnName, y.ColumnName, StringComparison.OrdinalIgnoreCase)
-                && string.Equals(x.ReferencedColumnName, y.ReferencedColumnName, StringComparison.OrdinalIgnoreCase))
+                string.Equals(x.ColumnName, y.ColumnName, StringComparison.Ordinal)
+                && string.Equals(x.ReferencedColumnName, y.ReferencedColumnName, StringComparison.Ordinal))
                 .All(ok => ok);
     }
 
@@ -722,28 +929,6 @@ public class DefaultTableDesignService : ITableDesignService
         scripts.Add(content);
     }
 
-    private static List<string> SplitStatements(string script, string delimiter)
-    {
-        var result = new List<string>();
-
-        if (string.IsNullOrWhiteSpace(script))
-            return result;
-
-        string sep = string.IsNullOrEmpty(delimiter) ? ";" : delimiter;
-
-        // 按分隔符拆分，保留内容。
-        var parts = script.Split(new[] { sep }, StringSplitOptions.RemoveEmptyEntries);
-        foreach (var part in parts)
-        {
-            var trimmed = part.Trim();
-            if (string.IsNullOrWhiteSpace(trimmed))
-                continue;
-            result.Add(trimmed.TrimEnd(';'));
-        }
-
-        return result;
-    }
-
     #endregion
 
     #region Model Mapping
@@ -758,18 +943,21 @@ public class DefaultTableDesignService : ITableDesignService
         };
     }
 
-    private static TableColumn ToTableColumn(TableDesignColumn col)
+    private static TableColumn ToTableColumn(Table table, TableDesignColumn col)
     {
         return new TableColumn
         {
             Name = col.Name,
+            Schema = table.Schema,
+            TableName = table.Name,
             DataType = col.DataType,
             MaxLength = col.MaxLength,
             Precision = col.Precision,
             Scale = col.Scale,
             IsNullable = col.IsNullable,
             IsIdentity = col.IsIdentity,
-            DefaultValue = string.IsNullOrEmpty(col.DefaultValue) ? null : col.DefaultValue,
+            DefaultValue = string.IsNullOrWhiteSpace(col.DefaultValue) ? null : col.DefaultValue.Trim(),
+            UseRawDefaultExpression = true,
             ComputeExp = col.ComputeExp,
             Comment = col.Comment,
         };

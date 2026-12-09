@@ -66,6 +66,18 @@ public class TableDesignInfo
 public class TableDesignColumn : TableDesignObservable
 {
     private string _name = string.Empty;
+
+    public string? OriginalName { get; init; }
+    public bool IsExisting => OriginalName is not null;
+    internal string? DefaultConstraintName { get; init; }
+    internal string? ColumnExtra { get; init; }
+    internal string? NativeColumnType { get; init; }
+    internal string? CharacterSet { get; init; }
+    internal string? Collation { get; init; }
+    internal bool GeneratedAlways { get; init; }
+    public bool CanEditDefault { get; init; } = true;
+    public bool CanEditStructure { get; init; } = true;
+    public bool CanEditComment { get; init; } = true;
     private string _dataType = string.Empty;
     private long? _maxLength;
     private long? _precision;
@@ -141,7 +153,8 @@ public class TableDesignColumn : TableDesignObservable
 public class TableDesignKey : TableDesignObservable
 {
     /// <summary>主键名称。</summary>
-    public string Name { get; set; } = string.Empty;
+    private string _name = string.Empty;
+    public string Name { get => _name; set => SetProperty(ref _name, value); }
 
     /// <summary>主键包含的列名。</summary>
     private List<string> _columns = new();
@@ -158,7 +171,8 @@ public class TableDesignKey : TableDesignObservable
     }
 
     /// <summary>是否聚集。</summary>
-    public bool Clustered { get; set; } = true;
+    private bool _clustered = true;
+    public bool Clustered { get => _clustered; set => SetProperty(ref _clustered, value); }
 
     /// <summary>列显示（英文逗号连接，可直接内联编辑）。</summary>
     public string ColumnsDisplay
@@ -172,10 +186,12 @@ public class TableDesignKey : TableDesignObservable
 public class TableDesignIndex : TableDesignObservable
 {
     /// <summary>索引名称。</summary>
-    public string Name { get; set; } = string.Empty;
+    private string _name = string.Empty;
+    public string Name { get => _name; set => SetProperty(ref _name, value); }
 
     /// <summary>是否唯一。</summary>
-    public bool IsUnique { get; set; }
+    private bool _isUnique;
+    public bool IsUnique { get => _isUnique; set => SetProperty(ref _isUnique, value); }
 
     /// <summary>索引包含的列名。</summary>
     private List<string> _columns = new();
@@ -203,7 +219,8 @@ public class TableDesignIndex : TableDesignObservable
 public class TableDesignForeignKey : TableDesignObservable
 {
     /// <summary>外键名称。</summary>
-    public string Name { get; set; } = string.Empty;
+    private string _name = string.Empty;
+    public string Name { get => _name; set => SetProperty(ref _name, value); }
 
     /// <summary>外键列 → 引用列 映射。</summary>
     private List<ForeignKeyMapping> _columns = new();
@@ -220,16 +237,20 @@ public class TableDesignForeignKey : TableDesignObservable
     }
 
     /// <summary>引用表 Schema。</summary>
-    public string ReferencedSchema { get; set; } = string.Empty;
+    private string _referencedSchema = string.Empty;
+    public string ReferencedSchema { get => _referencedSchema; set => SetProperty(ref _referencedSchema, value); }
 
     /// <summary>引用表名。</summary>
-    public string ReferencedTableName { get; set; } = string.Empty;
+    private string _referencedTableName = string.Empty;
+    public string ReferencedTableName { get => _referencedTableName; set => SetProperty(ref _referencedTableName, value); }
 
     /// <summary>更新级联。</summary>
-    public bool UpdateCascade { get; set; }
+    private bool _updateCascade;
+    public bool UpdateCascade { get => _updateCascade; set => SetProperty(ref _updateCascade, value); }
 
     /// <summary>删除级联。</summary>
-    public bool DeleteCascade { get; set; }
+    private bool _deleteCascade;
+    public bool DeleteCascade { get => _deleteCascade; set => SetProperty(ref _deleteCascade, value); }
 
     /// <summary>列映射显示（本表列=引用列，可直接内联编辑）。</summary>
     public string ColumnsDisplay
@@ -257,13 +278,15 @@ public class ForeignKeyMapping
 }
 
 /// <summary>表设计器检查约束定义。</summary>
-public class TableDesignConstraint
+public class TableDesignConstraint : TableDesignObservable
 {
     /// <summary>约束名称。</summary>
-    public string Name { get; set; } = string.Empty;
+    private string _name = string.Empty;
+    public string Name { get => _name; set => SetProperty(ref _name, value); }
 
     /// <summary>约束表达式（Check 定义）。</summary>
-    public string Definition { get; set; } = string.Empty;
+    private string _definition = string.Empty;
+    public string Definition { get => _definition; set => SetProperty(ref _definition, value); }
 }
 
 /// <summary>表分区只读展示项。</summary>

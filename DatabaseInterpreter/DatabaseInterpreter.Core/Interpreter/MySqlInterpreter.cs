@@ -237,7 +237,9 @@ namespace DatabaseInterpreter.Core
             bool supportComputeColumn = this.IsSupportComputeColumn();
 
             string computeExp = !supportComputeColumn ? "NULL":$"REPLACE(REPLACE(REPLACE(C.GENERATION_EXPRESSION,'\\\\',''),(SELECT CONCAT('_',DEFAULT_CHARACTER_SET_NAME) FROM INFORMATION_SCHEMA.SCHEMATA WHERE SCHEMA_NAME = \"INFORMATION_SCHEMA\"),''),\r\n                        (SELECT CONCAT('_',DEFAULT_CHARACTER_SET_NAME) FROM INFORMATION_SCHEMA.SCHEMATA WHERE SCHEMA_NAME = '{this.ConnectionInfo.Database}'),'')";
-            string detailColums = (isForView || isSimpleMode) ? "" : $@",COLUMN_DEFAULT AS `DefaultValue`,COLUMN_COMMENT AS `Comment`, {computeExp} AS `ComputeExp`";
+            bool isMariaDb = this.GetDbVersion()?.IndexOf("MariaDB", StringComparison.OrdinalIgnoreCase) >= 0;
+            string detailColums = (isForView || isSimpleMode) ? "" : $@",COLUMN_DEFAULT AS `DefaultValue`, CASE WHEN EXTRA LIKE '%DEFAULT_GENERATED%' THEN 1 ELSE 0 END AS `IsDefaultExpression`, {(isMariaDb ? 1 : 0)} AS `IsDefaultSqlLiteral`, EXTRA AS `ColumnExtra`, COLUMN_TYPE AS `NativeColumnType`,
+                CHARACTER_SET_NAME AS `CharacterSet`, COLLATION_NAME AS `Collation`, COLUMN_COMMENT AS `Comment`, {computeExp} AS `ComputeExp`";
 
             string joinTable = !isForView ? "JOIN INFORMATION_SCHEMA.`TABLES` AS T ON T.`TABLE_NAME`= C.`TABLE_NAME` AND T.TABLE_TYPE='BASE TABLE' AND T.TABLE_SCHEMA=C.TABLE_SCHEMA" :
                               "JOIN INFORMATION_SCHEMA.`VIEWS` AS V ON V.`TABLE_NAME`= C.`TABLE_NAME` AND V.TABLE_SCHEMA=C.TABLE_SCHEMA";

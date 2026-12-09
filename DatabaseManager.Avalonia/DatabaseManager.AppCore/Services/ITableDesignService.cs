@@ -86,6 +86,8 @@ public class TableDesignScriptResult
 
     /// <summary>是否包含需要执行的脚本（false 表示无改动）。</summary>
     public bool HasScripts { get; set; }
+
+    internal IReadOnlyList<string> Statements { get; set; } = System.Array.Empty<string>();
 }
 
 /// <summary>表设计保存结果。</summary>
