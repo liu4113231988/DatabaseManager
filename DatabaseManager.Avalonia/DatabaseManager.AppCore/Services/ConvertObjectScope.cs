@@ -30,12 +30,16 @@ internal static class ConvertObjectScope
          !schema.StartsWith("pg_temp_", StringComparison.Ordinal) &&
          !schema.StartsWith("pg_toast_temp_", StringComparison.Ordinal));
 
-    internal static void Apply(SchemaInfo schema, DatabaseType dbType, DatabaseObjectType types, IReadOnlySet<ConvertObjectKey>? requested)
+    internal static bool IsInSchema(string? expected, string? actual) =>
+        expected is null || string.Equals(expected, actual ?? string.Empty, StringComparison.Ordinal);
+
+    internal static void Apply(SchemaInfo schema, DatabaseType dbType, DatabaseObjectType types,
+        IReadOnlySet<ConvertObjectKey>? requested, string? sourceSchema = null)
     {
         if (requested != null)
         {
             var expected = requested.Where(o => types.HasFlag(o.Kind)).ToHashSet();
-            var found = Enumerate(schema).Where(o => IsUserObject(dbType, o.Schema) && expected.Contains(o)).GroupBy(o => o).ToDictionary(g => g.Key, g => g.Count());
+            var found = Enumerate(schema).Where(o => IsUserObject(dbType, o.Schema) && IsInSchema(sourceSchema, o.Schema) && expected.Contains(o)).GroupBy(o => o).ToDictionary(g => g.Key, g => g.Count());
             var mismatches = expected.Where(o => !found.TryGetValue(o, out var count) || count != 1)
                 .Select(o => o.DisplayName).Take(5).ToArray();
             if (mismatches.Length != 0)
@@ -43,7 +47,7 @@ internal static class ConvertObjectScope
         }
 
         void Filter<T>(List<T> values, DatabaseObjectType kind) where T : DatabaseObject =>
-            values.RemoveAll(o => !types.HasFlag(kind) || !IsUserObject(dbType, o.Schema ?? "") ||
+            values.RemoveAll(o => !types.HasFlag(kind) || !IsUserObject(dbType, o.Schema ?? "") || !IsInSchema(sourceSchema, o.Schema) ||
                 (requested != null && !requested.Contains(ConvertObjectKey.From(kind, o))));
 
         Filter(schema.Tables, DatabaseObjectType.Table);

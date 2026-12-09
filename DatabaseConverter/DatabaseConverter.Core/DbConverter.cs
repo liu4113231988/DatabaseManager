@@ -14,7 +14,7 @@ using System.Threading.Tasks;
 
 namespace DatabaseConverter.Core
 {
-    public class DbConverter : IDisposable
+    public partial class DbConverter : IDisposable
     {
         private bool hasError = false;
         private bool isBusy = false;
@@ -388,6 +388,10 @@ namespace DatabaseConverter.Core
                 #endregion
             }
 
+            // Use the same target session for the preflight and the actual DDL/data.
+            // Opening a second connection can see a different catalog through routing/failover.
+            using DbConnection targetConnection = executeScriptOnTargetServer && !onlyForTranslate
+                ? targetDbInterpreter.CreateConnection() : null;
             SchemaInfo ddlSchema = targetSchemaInfo;
             DatabaseObject preflightSource = null;
             try
@@ -419,6 +423,7 @@ namespace DatabaseConverter.Core
                     if (targetDbType == DatabaseType.MySql && targetSchemaInfo.Tables.Any(t =>
                         !string.Equals(t.Schema, targetDbInterpreter.DefaultSchema, StringComparison.Ordinal)))
                         throw new NotSupportedException("Select a connection to the mapped MySQL database before converting; its catalog is scoped to that database.");
+                    await targetConnection.OpenAsync(cancellationToken);
                     var groups = targetSchemaInfo.Tables.GroupBy(t => targetDbType == DatabaseType.Oracle ? t.Schema : null);
                     var targetFilters = groups.Select(group => new SchemaInfoFilter
                     {
@@ -428,21 +433,46 @@ namespace DatabaseConverter.Core
                     targetInterpreterOption.ObjectFetchMode = DatabaseObjectFetchMode.Details;
                     try
                     {
-                        foreach (var filterForTarget in targetFilters)
-                            existingTables.UnionWith((await targetDbInterpreter.GetTablesAsync(filterForTarget))
-                                .Select(t => MigrationColumnMap.TableKey(targetDbType, t.Schema, t.Name)));
-                        existingTables.IntersectWith(targetTables.Select(group => group.Key));
+                        // PostgreSQL uses one namespace for relations of several types, not
+                        // just the BASE TABLE entries visible in information_schema.
+                        string databaseName = targetConnection.Database;
+                        if (targetDbType == DatabaseType.Postgres)
+                        {
+                            databaseName = await RequirePostgresTargetDatabaseAsync(targetConnection,
+                                targetDbInterpreter.ConnectionInfo.Database, cancellationToken);
+                            var relations = await ReadPostgresTargetRelationsAsync(targetConnection,
+                                targetTables.Select(group => group.Key).ToArray(), cancellationToken);
+                            foreach (var relation in relations)
+                            {
+                                if (relation.Kind is "r" or "p")
+                                    existingTables.Add(relation.Key);
+                                else
+                                {
+                                    preflightSource = failureContext.FindSource(targetTables[relation.Key].First());
+                                    throw new NotSupportedException($"Target object {relation.Key.Schema}.{relation.Key.Name} already exists as {DescribePostgresRelation(relation.Kind)} in database '{databaseName}'. No objects were overwritten.");
+                                }
+                            }
+                        }
+                        else
+                        {
+                            foreach (var filterForTarget in targetFilters)
+                                existingTables.UnionWith((await targetDbInterpreter.GetTablesAsync(targetConnection, filterForTarget))
+                                    .Select(t => MigrationColumnMap.TableKey(targetDbType, t.Schema, t.Name)));
+                            existingTables.IntersectWith(targetTables.Select(group => group.Key));
+                        }
+
                         if (!dataModeOnly && !DbInterpreter.Setting.NotCreateIfExists && existingTables.Count != 0)
                         {
-                            var first = existingTables.First();
+                            var first = existingTables.OrderBy(t => t.Schema, StringComparer.Ordinal)
+                                .ThenBy(t => t.Name, StringComparer.Ordinal).First();
                             preflightSource = failureContext.FindSource(targetTables[first].FirstOrDefault());
-                            throw new NotSupportedException($"Target table {first.Schema}.{first.Name} already exists. Use data-only mode or choose a new target table.");
+                            throw new NotSupportedException($"Target table {first.Schema}.{first.Name} already exists in database '{databaseName}' ({existingTables.Count} selected table(s) already exist). No changes were made by this run. Refresh the target catalog; an earlier non-transactional run may have left tables behind. Use data-only mode only if the target structure is complete and ready for data.");
                         }
                         if (!schemaModeOnly && existingTables.Count != 0)
                         {
                             var existingColumns = new SchemaInfo();
                             foreach (var filterForTarget in targetFilters)
-                                existingColumns.TableColumns.AddRange(await targetDbInterpreter.GetTableColumnsAsync(filterForTarget));
+                                existingColumns.TableColumns.AddRange(await targetDbInterpreter.GetTableColumnsAsync(targetConnection, filterForTarget));
                             var translator = new ColumnTranslator(sourceDbInterpreter, targetDbInterpreter, Array.Empty<TableColumn>());
                             foreach (var table in targetSchemaInfo.Tables.Where(t => existingTables.Contains(MigrationColumnMap.TableKey(targetDbType, t.Schema, t.Name))))
                             {
@@ -582,8 +612,8 @@ namespace DatabaseConverter.Core
 
             Script currentScript = null;
 
-            using (DbConnection dbConnection = executeScriptOnTargetServer ? targetDbInterpreter.CreateConnection() : null)
             {
+                DbConnection dbConnection = targetConnection;
                 ScriptBuilder scriptBuilder = null;
 
                 if (!dataModeOnly)

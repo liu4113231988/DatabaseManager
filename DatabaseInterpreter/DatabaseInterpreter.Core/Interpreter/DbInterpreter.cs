@@ -29,7 +29,7 @@ namespace DatabaseInterpreter.Core
         public virtual string STR_CONCAT_CHARS { get; }
         public virtual string ScriptsDelimiter => ";";
         public abstract string CommentString { get; }
-        public bool ShowBuiltinDatabase => Setting.ShowBuiltinDatabase;
+        public bool ShowBuiltinDatabase => this.Option.IncludeBuiltinDatabases ?? Setting.ShowBuiltinDatabase;
         public DbObjectNameMode DbObjectNameMode => Setting.DbObjectNameMode;
         public int DataBatchSize => Setting.DataBatchSize;
         public bool NotCreateIfExists => Setting.NotCreateIfExists;
@@ -501,7 +501,7 @@ namespace DatabaseInterpreter.Core
                 {
                     await connection.OpenAsync();
                 }
-                catch (SqlException ex) when (ex.Number == 4060 && connection is SqlConnection)
+                catch (SqlException ex) when (this.Option.AllowSqlServerDefaultDatabaseFallback && ex.Number == 4060 && connection is SqlConnection)
                 {
                     var sqlConnection = (SqlConnection)connection;
                     var builder = new SqlConnectionStringBuilder(sqlConnection.ConnectionString)
@@ -522,7 +522,7 @@ namespace DatabaseInterpreter.Core
                 {
                     connection.Open();
                 }
-                catch (SqlException ex) when (ex.Number == 4060 && connection is SqlConnection)
+                catch (SqlException ex) when (this.Option.AllowSqlServerDefaultDatabaseFallback && ex.Number == 4060 && connection is SqlConnection)
                 {
                     var sqlConnection = (SqlConnection)connection;
                     sqlConnection.ConnectionString = new SqlConnectionStringBuilder(sqlConnection.ConnectionString)

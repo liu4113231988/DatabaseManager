@@ -34,6 +34,12 @@ public class ConvertOptions
     /// </summary>
     public ConvertVerifyMode VerifyMode { get; set; } = ConvertVerifyMode.None;
 
+    /// <summary>明确选中的源 Schema；空字符串表示无独立 Schema，null 表示高级映射范围。</summary>
+    public string? SourceSchema { get; set; }
+
+    /// <summary>明确选中的目标 Schema；空字符串表示无独立 Schema，null 表示高级映射范围。</summary>
+    public string? TargetSchema { get; set; }
+
     /// <summary>Schema 映射（源 Schema → 目标 Schema）。</summary>
     public List<SchemaMappingInfo> SchemaMappings { get; set; } = new();
 

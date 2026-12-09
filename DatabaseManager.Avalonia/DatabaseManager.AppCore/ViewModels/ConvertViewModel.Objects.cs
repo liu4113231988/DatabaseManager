@@ -69,18 +69,16 @@ public partial class ConvertViewModel
     [RelayCommand]
     private async Task LoadSourceObjectsAsync(CancellationToken cancellationToken)
     {
-        if (IsBusy || SourceConnection is not { } source)
-        {
-            if (!IsBusy) StatusMessage = "请先选择源数据库。";
+        if (IsBusy || !TryGetSource(out var source))
             return;
-        }
-
+        var scopeVersion = SourceEndpoint.Version;
+        var schema = CurrentSourceSchema;
         IsBusy = true;
         StatusMessage = "正在加载源库对象...";
         try
         {
-            var objects = await _convertService.LoadSourceObjectsAsync(source, cancellationToken);
-            if (!ReferenceEquals(source, SourceConnection)) return;
+            var objects = await _convertService.LoadSourceObjectsAsync(source, cancellationToken, schema);
+            if (scopeVersion != SourceEndpoint.Version || schema != CurrentSourceSchema) return;
             var previous = _catalog.Where(o => o.IsSelected).Select(o => o.Key!).ToHashSet();
             var labels = ObjectKinds.ToDictionary(row => row.Kind, row => row.Label);
             SetObjectCatalog(objects.Select(key => new ConvertObjectChoice(key.Kind, labels[key.Kind], key)
@@ -158,7 +156,9 @@ public partial class ConvertViewModel
         var selection = CaptureObjectSelection();
         ObjectScopeSummary = selection.Objects is { } objects ? $"已勾选 {objects.Count} / {_catalog.Count} 个源对象"
             : selection.Types == DatabaseObjectType.None ? "尚未选择对象类型"
-            : "未加载清单：转换所选类型中的全部对象。";
+            : CurrentSourceSchema is { Length: > 0 } schema
+                ? $"未加载清单：转换所选类型中属于 {schema} 的全部对象。"
+                : "未加载清单：转换当前范围内所选类型的全部对象。";
     }
 
     private bool ValidateObjectScope()

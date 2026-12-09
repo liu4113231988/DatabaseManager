@@ -78,6 +78,12 @@ public partial class ConvertViewModel : ToolViewModelBase
     private bool _hasPreview;
 
     [ObservableProperty]
+    private string _previewSql = string.Empty;
+
+    [ObservableProperty]
+    private string _previewMessage = "尚未生成预览。选好源库、目标库和对象后，点击「生成预览」。";
+
+    [ObservableProperty]
     private SchemaPreviewTable? _selectedPreviewTable;
 
     public ConvertViewModel(IDbConnectionService connectionService, IConvertService convertService, ITaskCenterService taskCenter)
@@ -85,6 +91,10 @@ public partial class ConvertViewModel : ToolViewModelBase
         _connectionService = connectionService;
         _convertService = convertService;
         _taskCenter = taskCenter;
+        SourceEndpoint = new ConvertEndpointChoice(convertService);
+        TargetEndpoint = new ConvertEndpointChoice(convertService);
+        SourceEndpoint.ScopeChanged += OnSourceScopeChanged;
+        TargetEndpoint.ScopeChanged += ResetSchemaMappings;
 
         Modes = new[]
         {
@@ -105,8 +115,8 @@ public partial class ConvertViewModel : ToolViewModelBase
 
         return RefreshConnectionListAsync(_connectionService, Connections, () =>
         {
-            SourceConnection = FindConnection(previousSourceId) ?? Connections.FirstOrDefault();
-            TargetConnection = FindConnection(previousTargetId) ?? Connections.Skip(1).FirstOrDefault();
+            SourceConnection = previousSourceId is null ? null : FindConnection(previousSourceId);
+            TargetConnection = previousTargetId is null ? null : FindConnection(previousTargetId);
         }, cancellationToken);
     }
 
@@ -115,17 +125,12 @@ public partial class ConvertViewModel : ToolViewModelBase
 
     partial void OnSourceConnectionChanged(ConnectionItem? oldValue, ConnectionItem? newValue)
     {
-        if (!ReferenceEquals(oldValue, newValue))
-        {
-            ResetObjectCatalog();
-            ResetSchemaMappings();
-        }
+        SourceEndpoint.SetProfile(newValue);
     }
 
     partial void OnTargetConnectionChanged(ConnectionItem? oldValue, ConnectionItem? newValue)
     {
-        if (oldValue?.Id != newValue?.Id || oldValue?.Description != newValue?.Description)
-            ResetSchemaMappings();
+        TargetEndpoint.SetProfile(newValue);
     }
 
     private void ResetSchemaMappings()
@@ -142,18 +147,15 @@ public partial class ConvertViewModel : ToolViewModelBase
     [RelayCommand]
     private async Task LoadSchemaMappingsAsync()
     {
-        if (SourceConnection is null || TargetConnection is null)
-        {
-            StatusMessage = "请先选择源连接和目标连接。";
+        if (IsBusy || !UseAdvancedSchemaMappings || !TryGetEndpoints(out var source, out var target))
             return;
-        }
 
         IsBusy = true;
         StatusMessage = string.Empty;
 
         try
         {
-            var result = await _convertService.LoadSchemaMappingsAsync(SourceConnection, TargetConnection);
+            var result = await _convertService.LoadSchemaMappingsAsync(source, target);
 
             if (!result.IsSuccess)
             {
@@ -223,6 +225,9 @@ public partial class ConvertViewModel : ToolViewModelBase
         _previewCompleted = false;
         _previewSchema = null;
         HasPreview = false;
+        PreviewSql = string.Empty;
+        PreviewMessage = IsDataOnly ? "仅数据模式没有结构预览。请选择「仅结构」或「结构 + 数据」。"
+            : "尚未生成预览。选好源库、目标库和对象后，点击「生成预览」。";
         PreviewTables.Clear();
         SelectedPreviewTable = null;
     }
@@ -231,25 +236,28 @@ public partial class ConvertViewModel : ToolViewModelBase
     [RelayCommand]
     private async Task PreviewAsync()
     {
-        if (SourceConnection is null || TargetConnection is null)
+        if (IsBusy) return;
+        if (!TryGetEndpoints(out var source, out var target))
         {
-            StatusMessage = "请选择源连接和目标连接。";
+            PreviewMessage = StatusMessage;
             return;
         }
-
-        if (IsBusy) return;
         if (IsDataOnly)
         {
-            StatusMessage = "仅数据模式不生成结构预览。";
+            PreviewMessage = StatusMessage = "仅数据模式没有结构预览。请选择「仅结构」或「结构 + 数据」。";
             return;
         }
         if (!ValidateSchemaMappings() || !ValidateObjectScope())
+        {
+            PreviewMessage = StatusMessage;
             return;
+        }
 
         IsBusy = true;
         IsPreviewing = true;
         StatusMessage = string.Empty;
         InvalidatePreview();
+        PreviewMessage = "正在生成 Schema 预览...";
 
         // 预览在后台线程执行：Progress 在创建时捕获 UI 上下文，逐条封送回 UI 线程实时追加日志。
         IProgress<string> logProgress = new Progress<string>(AppendLog);
@@ -263,8 +271,8 @@ public partial class ConvertViewModel : ToolViewModelBase
             _previewMappings = GetSchemaMappings();
             AppendLog("正在生成 Schema 预览...");
             var result = await _convertService.PreviewAsync(
-                SourceConnection,
-                TargetConnection,
+                source,
+                target,
                 options,
                 CollectFeedback);
 
@@ -272,6 +280,7 @@ public partial class ConvertViewModel : ToolViewModelBase
             {
                 // 错误详情只写入转换日志（保持多行可读），状态栏只给简短提示，避免单独占据一块面板。
                 StatusMessage = "生成预览失败，详见转换日志。";
+                PreviewMessage = StatusMessage;
                 AppendLog(result.Message);
                 return;
             }
@@ -279,6 +288,10 @@ public partial class ConvertViewModel : ToolViewModelBase
             _previewSchema = result.TranslatedSchemaInfo;
             PopulatePreviewTables(_previewSchema);
             SelectedPreviewTable = PreviewTables.FirstOrDefault();
+            PreviewSql = result.TargetSql;
+            PreviewMessage = PreviewTables.Count == 0
+                ? "本次未选择表，请查看「目标 SQL」。预览不会写入目标库。"
+                : "可编辑表列。目标 SQL 是生成预览时的快照，执行时按编辑后的列重新生成。";
             // 即使 0 表也标记为预览成功（避免 NeedPreview 分支重复触发形成死循环）。
             _previewCompleted = true;
             HasPreview = true;
@@ -290,6 +303,7 @@ public partial class ConvertViewModel : ToolViewModelBase
         catch (Exception ex)
         {
             StatusMessage = "生成预览失败，详见转换日志。";
+            PreviewMessage = StatusMessage;
             AppendLog(ex.ToString());
         }
         finally
@@ -393,13 +407,7 @@ public partial class ConvertViewModel : ToolViewModelBase
             return;
         }
 
-        if (SourceConnection is null || TargetConnection is null)
-        {
-            StatusMessage = "请选择源连接和目标连接。";
-            return;
-        }
-
-        if (IsBusy || !ValidateSchemaMappings() || !ValidateObjectScope())
+        if (IsBusy || !TryGetEndpoints(out var source, out var target) || !ValidateSchemaMappings() || !ValidateObjectScope())
             return;
 
         InvalidatePreviewIfMappingsChanged();
@@ -413,11 +421,9 @@ public partial class ConvertViewModel : ToolViewModelBase
         StatusMessage = string.Empty;
         Logs.Clear();
 
-        var source = SourceConnection;
-        var target = TargetConnection;
         var mode = SelectedMode.Value;
-        var sourceDescription = SourceConnection.Description;
-        var targetDescription = TargetConnection.Description;
+        var sourceDescription = DescribeScope(source, CurrentSourceSchema);
+        var targetDescription = DescribeScope(target, CurrentTargetSchema);
         var modeName = SelectedMode.DisplayName;
 
         var options = BuildOptions();
@@ -500,7 +506,9 @@ public partial class ConvertViewModel : ToolViewModelBase
             VerifyMode = VerifyAfterConvert ? ConvertVerifyMode.Checksum : ConvertVerifyMode.None,
             NeedPreview = NeedPreview,
             ObjectSelection = CaptureObjectSelection(),
-            SchemaMappings = GetSchemaMappings(),
+            SourceSchema = CurrentSourceSchema,
+            TargetSchema = CurrentTargetSchema,
+            SchemaMappings = UseAdvancedSchemaMappings ? GetSchemaMappings() : new(),
         };
     }
 
@@ -516,6 +524,7 @@ public partial class ConvertViewModel : ToolViewModelBase
 
     private bool ValidateSchemaMappings()
     {
+        if (!UseAdvancedSchemaMappings) return true;
         if (SchemaMappings.Any(m => !string.IsNullOrWhiteSpace(m.SourceSchema) && string.IsNullOrWhiteSpace(m.TargetSchema)))
         {
             StatusMessage = "请为每个已填写的源 Schema 指定目标 Schema。";

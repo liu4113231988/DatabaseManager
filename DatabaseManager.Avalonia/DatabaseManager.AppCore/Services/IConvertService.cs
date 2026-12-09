@@ -49,7 +49,14 @@ public interface IConvertService
         CancellationToken cancellationToken = default);
 
     /// <summary>只读取源目录，不读取数据、不连接目标库。</summary>
-    Task<IReadOnlyList<ConvertObjectKey>> LoadSourceObjectsAsync(ConnectionItem source, CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<ConvertObjectKey>> LoadSourceObjectsAsync(ConnectionItem source,
+        CancellationToken cancellationToken = default, string? schema = null);
+
+    /// <summary>读取选中连接可见的数据库，不受对象树隐藏内置库选项影响。</summary>
+    Task<IReadOnlyList<string>> LoadDatabasesAsync(ConnectionItem connection, CancellationToken cancellationToken = default);
+
+    /// <summary>从指定数据库读取可迁移的 Schema，不使用连接配置的默认数据库替代。</summary>
+    Task<IReadOnlyList<string>> LoadDatabaseSchemasAsync(ConnectionItem database, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// 加载源/目标数据库的 Schema 列表与自动映射（对应原 WinForms <c>frmSchemaMapping</c>）。

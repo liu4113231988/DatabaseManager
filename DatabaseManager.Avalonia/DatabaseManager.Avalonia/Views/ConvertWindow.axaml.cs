@@ -42,6 +42,7 @@ public partial class ConvertWindow : Window
         if (_vm is not null)
         {
             LogEditor.Text = string.Join(Environment.NewLine, _vm.Logs);
+            PreviewSqlEditor.Text = _vm.PreviewSql;
             _vm.Logs.CollectionChanged += Logs_CollectionChanged;
             _vm.PropertyChanged += ViewModel_PropertyChanged;
         }
@@ -53,6 +54,7 @@ public partial class ConvertWindow : Window
     {
         _vm?.CancelConnectionRefresh();
         _vm?.LoadSourceObjectsCommand.Cancel();
+        _vm?.CancelEndpointMetadata();
         base.OnClosed(e);
 
         ComboSource.SelectionChanged -= ComboSource_SelectionChanged;
@@ -89,8 +91,13 @@ public partial class ConvertWindow : Window
         {
             MainTabs.SelectedItem = LogTab;
         }
+        else if (e.PropertyName == nameof(ConvertViewModel.PreviewSql) && _vm is not null)
+        {
+            PreviewSqlEditor.Text = _vm.PreviewSql;
+        }
         else if (e.PropertyName == nameof(ConvertViewModel.HasPreview) && _vm is { HasPreview: true })
         {
+            PreviewContentTabs.SelectedIndex = _vm.PreviewTables.Count == 0 ? 1 : 0;
             MainTabs.SelectedItem = PreviewTab;
         }
     }
@@ -209,11 +216,8 @@ public partial class ConvertWindow : Window
     private async void BtnSchemaMapping_Click(object? sender, RoutedEventArgs e)
     {
         if (_vm is null) return;
-        if (_vm.SourceConnection is null || _vm.TargetConnection is null)
-        {
-            _vm.StatusMessage = "请先选择源连接和目标连接。";
+        if (!_vm.CanOpenAdvancedSchemaMapping())
             return;
-        }
 
         await _vm.EnsureSchemaMappingsLoadedAsync();
 
@@ -224,9 +228,10 @@ public partial class ConvertWindow : Window
 
     private async void BtnExecute_Click(object? sender, RoutedEventArgs e)
     {
-        if (_vm is not null && PreviewGrid.CommitEdit() && _vm.ExecuteCommand.CanExecute(null))
+        if (_vm is { } vm && vm.ExecuteCommand.CanExecute(null)
+            && (!vm.HasPreview || vm.PreviewTables.Count == 0 || PreviewGrid.CommitEdit()))
         {
-            await _vm.ExecuteCommand.ExecuteAsync(null);
+            await vm.ExecuteCommand.ExecuteAsync(null);
         }
     }
 

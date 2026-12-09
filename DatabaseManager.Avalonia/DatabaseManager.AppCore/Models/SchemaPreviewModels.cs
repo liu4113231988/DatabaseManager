@@ -25,6 +25,9 @@ public class ConvertPreviewResult
     /// <summary>转换翻译后的目标 Schema 结构（供预览/编辑）。</summary>
     public SchemaInfo? TranslatedSchemaInfo { get; set; }
 
+    /// <summary>生成时的只读目标 SQL 快照，不执行。</summary>
+    public string TargetSql { get; set; } = string.Empty;
+
     /// <summary>预览过程日志。</summary>
     public List<string> Logs { get; } = new();
 }
