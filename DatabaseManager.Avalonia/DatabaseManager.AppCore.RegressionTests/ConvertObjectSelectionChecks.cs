@@ -43,6 +43,7 @@ internal static class ConvertObjectSelectionChecks
                 SourceConnection = source,
                 TargetConnection = target
             };
+            Check(!vm.HasPreview && vm.PreviewMessage.Contains("尚未生成"), "预览页初次打开应提示如何生成。");
             await vm.LoadSourceObjectsCommand.ExecuteAsync(null);
             vm.ObjectSearch = "skip_";
             vm.ClearVisibleObjectsCommand.Execute(null);
@@ -51,12 +52,21 @@ internal static class ConvertObjectSelectionChecks
                 "搜索后的全选/取消不能影响不可见对象。");
             vm.ObjectKinds.Single(o => o.Kind == DatabaseObjectType.Trigger).IsSelected = false;
             await vm.PreviewCommand.ExecuteAsync(null);
-            Check(vm.HasPreview && vm.PreviewTables is [{ Name: "keep_tbl" }], "界面预览要应用类型和逐项选择。");
+            Check(vm.HasPreview && vm.PreviewTables is [{ Name: "keep_tbl" }] && vm.PreviewSql.Contains("keep_tbl")
+                && vm.PreviewSql.Contains("keep_v") && !vm.PreviewSql.Contains("skip_tbl"),
+                "界面表结构和目标 SQL 都要应用类型和逐项选择。");
             vm.VisibleSourceObjects.Single(o => o.Key?.Name == "keep_tbl").IsSelected = false;
-            Check(!vm.HasPreview, "改变勾选必须使旧预览失效。");
+            Check(!vm.HasPreview && vm.PreviewSql.Length == 0, "改变勾选必须清空旧预览与 SQL。");
             vm.SelectedMode = vm.Modes.Single(mode => mode.Value == ConvertMode.Data);
             Check(vm.VisibleObjectKinds is [{ Kind: DatabaseObjectType.Table }] && !vm.CanPreviewSchema,
                 "仅数据模式应只显示表并禁用结构预览。");
+            Check(vm.PreviewMessage.Contains("仅数据模式"), "仅数据模式可查看预览页说明，但不可生成结构预览。");
+            vm.SelectedMode = vm.Modes.Single(mode => mode.Value == ConvertMode.Schema);
+            await vm.PreviewCommand.ExecuteAsync(null);
+            Check(vm.HasPreview && vm.PreviewTables.Count == 0 && vm.PreviewSql.Contains("keep_v"),
+                "只选视图时没有表格，仍应展示目标 SQL。");
+            Check(Equals(0L, await Sqlite(target, "SELECT COUNT(*) FROM sqlite_master WHERE type IN ('table','view','trigger')")),
+                "预览不得创建任何对象。");
 
             var chosen = Specific("keep_tbl", "keep_v");
             var preview = await Service.PreviewAsync(source, target, chosen);
@@ -151,7 +161,9 @@ internal static class ConvertObjectSelectionChecks
             };
             var preview = await Service.PreviewAsync(source, target, options);
             Check(preview.IsSuccess && preview.TranslatedSchemaInfo?.Procedures is [{ IdentitySignature: "integer" }] &&
-                preview.TranslatedSchemaInfo.Tables.Count == 0, "只能预览选中的过程签名：" + preview.Message);
+                preview.TranslatedSchemaInfo.Tables.Count == 0 && preview.TargetSql.Contains("same_name")
+                && preview.TargetSql.Contains("CREATE", StringComparison.OrdinalIgnoreCase),
+                "仅迁移存储过程时也应生成可查看的 SQL：" + preview.Message);
             var run = await Service.ConvertAsync(source, target, ConvertMode.Schema, options, targetSchemaInfo: preview.TranslatedSchemaInfo);
             Check(run.ResultType == ConvertResultType.Information, "PG 单个存储过程执行失败：" + run.Message + string.Join("\n", run.Logs));
             await using var dst = new NpgsqlConnection(new NpgsqlConnectionStringBuilder(config.ConnectionString) { Database = targetDatabase }.ConnectionString);
@@ -159,6 +171,60 @@ internal static class ConvertObjectSelectionChecks
             Check(Equals(1L, await Sql(dst, $"SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='{dest}' AND p.prokind='p'")),
                 "目标应仅有选定重载。");
             Check(Equals(0L, await Sql(dst, $"SELECT count(*) FROM pg_namespace WHERE nspname='{unused}'")), "不能附带创建其他目标 Schema。");
+            await Sql(db, $"""
+                CREATE TABLE {a}."Notes"(id int PRIMARY KEY);
+                INSERT INTO {a}."Notes" VALUES (42);
+                CREATE TABLE {a}.another(id int);
+                CREATE TABLE {a}.data_only(id int);
+                INSERT INTO {a}.data_only VALUES (8);
+                """);
+            await Sql(dst, $"""
+                CREATE TABLE {a}.notes(id int);
+                CREATE SCHEMA {b};
+                CREATE TABLE {b}."Notes"(id int);
+                """);
+
+            var tables = (await Service.LoadSourceObjectsAsync(source))
+                .Where(key => key.Kind == DatabaseObjectType.Table && key.Schema == a).ToArray();
+
+            ConvertOptions Tables(params string[] names) => new()
+            {
+                UseTransaction = true,
+                ObjectSelection = new(DatabaseObjectType.Table, tables.Where(key => names.Contains(key.Name)).ToHashSet())
+            };
+
+            var emptySchema = Tables("Notes");
+            emptySchema.CreateSchemaIfNotExists = true;
+            emptySchema.SchemaMappings.Add(new() { SourceSchema = a, TargetSchema = unused });
+            var emptyRun = await Service.ConvertAsync(source, target, ConvertMode.SchemaAndData, emptySchema);
+            Check(emptyRun.ResultType == ConvertResultType.Information &&
+                Equals(42, await Sql(dst, $"""SELECT id FROM {unused}."Notes" """)),
+                "空目标 Schema 应正常创建并复制数据：" + emptyRun.Message);
+
+            // Target schema exists but is empty of the exact identifier; neither
+            // another schema nor a case variant should cause an "already exists".
+            var copied = await Service.ConvertAsync(source, target, ConvertMode.SchemaAndData, Tables("Notes"));
+            Check(copied.ResultType == ConvertResultType.Information &&
+                Equals(42, await Sql(dst, $"""SELECT id FROM {a}."Notes" """)),
+                "仅大小写或 Schema 不同不应报冲突；须实际建表且复制数据：" + copied.Message);
+
+            var duplicate = await Service.ConvertAsync(source, target, ConvertMode.Schema, Tables("Notes", "another"));
+            Check(duplicate.ResultType == ConvertResultType.Error && duplicate.Message.Contains(targetDatabase)
+                && duplicate.Message.Contains($"{a}.Notes") && duplicate.Message.Contains("No changes were made")
+                && Equals(0L, await Sql(dst, $"SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='{a}' AND c.relname='another'")),
+                "真同名应报告实际库名和限定对象，且其它表也不得写入：" + duplicate.Message);
+
+            await Sql(dst, $"""CREATE VIEW {a}.another AS SELECT 7 AS id""");
+            var viewConflict = await Service.ConvertAsync(source, target, ConvertMode.Schema, Tables("another"));
+            Check(viewConflict.ResultType == ConvertResultType.Error && viewConflict.Message.Contains("a view")
+                && Equals(7, await Sql(dst, $"SELECT id FROM {a}.another")),
+                "同名视图应明确报告对象类别，且不得覆盖：" + viewConflict.Message);
+
+            await Sql(dst, $"CREATE TABLE {a}.data_only(id int)");
+            var dataOnly = await Service.ConvertAsync(source, target, ConvertMode.Data, Tables("data_only"));
+            Check(dataOnly.ResultType == ConvertResultType.Information &&
+                Equals(8, await Sql(dst, $"SELECT id FROM {a}.data_only")),
+                "仅数据模式应在同一个目标连接上检查列并写入已有表：" + dataOnly.Message);
         }
         finally
         {

@@ -225,7 +225,17 @@ public class DefaultConvertService : IConvertService
                 return result;
             }
 
-            result.TranslatedSchemaInfo = convertResult.TranslatedSchemaInfo;
+            var translatedSchema = convertResult.TranslatedSchemaInfo;
+            if (translatedSchema is null)
+                throw new InvalidOperationException("未生成目标 Schema。");
+
+            cancellationToken.ThrowIfCancellationRequested();
+            // Generators may normalize constraint/index names. Work on a clone
+            // so this read-only SQL snapshot does not mutate the editable plan.
+            var scriptGenerator = DbScriptGeneratorHelper.GetDbScriptGenerator(targetInterpreter);
+            result.TargetSql = scriptGenerator.GenerateSchemaScripts(SchemaInfoHelper.Clone(translatedSchema)).ToString();
+            cancellationToken.ThrowIfCancellationRequested();
+            result.TranslatedSchemaInfo = translatedSchema;
             result.IsSuccess = true;
             result.ResultType = convertResult.InfoType == DbConvertResultInfoType.Warnning ? ConvertResultType.Warning : ConvertResultType.Information;
             result.Message = convertResult.Message ?? $"预览生成完成，共 {result.TranslatedSchemaInfo?.Tables?.Count ?? 0} 张表。";
