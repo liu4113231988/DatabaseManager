@@ -84,6 +84,12 @@ public partial class TableDesignerWindow : Window
 
     #region 列操作
 
+    private void ColumnsGrid_BeginningEdit(object? sender, DataGridBeginningEditEventArgs e)
+    {
+        if (e.Column.Header is "数据类型" && e.Row.DataContext is TableDesignColumn { CanEditStructure: false })
+            e.Cancel = true;
+    }
+
     private void ColumnsGrid_SelectionChanged(object? sender, SelectionChangedEventArgs e)
     {
         if (sender is DataGrid grid)

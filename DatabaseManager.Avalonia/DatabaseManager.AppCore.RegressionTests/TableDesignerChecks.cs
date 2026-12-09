@@ -208,6 +208,14 @@ internal static class TableDesignerChecks
             Check((string?)await insert.ExecuteScalarAsync() == "alpha;beta", "SQLite must retain the default literal unchanged.");
             var loaded = await service.LoadTableAsync("sqlite-design", file, "items", null, false);
             Check(loaded.IsSuccess && loaded.Design.Columns.Count == 2, "SQLite table and exact columns must load: " + loaded.ErrorMessage);
+            loaded.Design.Columns[0].DataType = "INTEGER";
+            loaded.Design.Columns.Add(new() { Name = "note", DataType = "TEXT", DefaultValue = "'new;note'" });
+            var add = await service.GenerateScriptsAsync("sqlite-design", file, loaded.Design);
+            Check(add.IsSuccess && add.Statements.Count == 1 && add.Script.Contains("ADD"),
+                "SQLite type letter case must not turn an ADD COLUMN into an unsupported ALTER: " + add.ErrorMessage);
+            var saved = await service.SaveAsync("sqlite-design", file, loaded.Design);
+            Check(saved.IsSuccess && saved.ScriptCount == 1, "SQLite ADD COLUMN with unchanged existing types must save.");
+            loaded = await service.LoadTableAsync("sqlite-design", file, "items", null, false);
             loaded.Design.Columns[1].DefaultValue = "'different'";
             var preview = await service.GenerateScriptsAsync("sqlite-design", file, loaded.Design);
             Check(!preview.IsSuccess && preview.ErrorMessage.Contains("不会自动重建表"),

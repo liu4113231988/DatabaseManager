@@ -139,6 +139,7 @@
                                       HeadersVisibility="Column"
                                       CanUserResizeColumns="True"
                                       SelectionChanged="ColumnsGrid_SelectionChanged"
+                                      BeginningEdit="ColumnsGrid_BeginningEdit"
                                       ScrollViewer.VerticalScrollBarVisibility="Auto">
                                 <DataGrid.Columns>
                                     <DataGridTemplateColumn Header="列名" Width="1.2*" MinWidth="100">
@@ -152,6 +153,13 @@
                                     <DataGridTemplateColumn Header="数据类型" Width="1.2*" MinWidth="130">
                                         <DataGridTemplateColumn.CellTemplate>
                                             <DataTemplate x:DataType="models:TableDesignColumn">
+                                                <TextBlock Text="{Binding DataType, Mode=OneWay}" Margin="8,0"
+                                                           VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
+                                                           ToolTip.Tip="可修改的列可双击选择或输入类型。" />
+                                            </DataTemplate>
+                                        </DataGridTemplateColumn.CellTemplate>
+                                        <DataGridTemplateColumn.CellEditingTemplate>
+                                            <DataTemplate x:DataType="models:TableDesignColumn">
                                                 <ComboBox ItemsSource="{Binding DataTypeOptions}"
                                                           Text="{Binding DataType, Mode=TwoWay}"
                                                           IsEnabled="{Binding CanEditStructure}"
@@ -163,7 +171,7 @@
                                                           PlaceholderText="选择或输入类型"
                                                           ToolTip.Tip="候选类型来自当前连接的数据库方言；也可直接输入自定义类型。" />
                                             </DataTemplate>
-                                        </DataGridTemplateColumn.CellTemplate>
+                                        </DataGridTemplateColumn.CellEditingTemplate>
                                     </DataGridTemplateColumn>
                                     <DataGridTemplateColumn Header="长度" Width="0.55*" MinWidth="72">
                                         <DataGridTemplateColumn.CellTemplate>

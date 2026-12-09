@@ -777,7 +777,10 @@ public class DefaultTableDesignService : ITableDesignService
         bool identityChanged = oldCol.IsIdentity != newCol.IsIdentity;
         string oldType = interpreter.ParseDataType(previous);
         string newType = interpreter.ParseDataType(next);
-        bool typeChanged = oldType != newType;
+        // SQLite type declarations are case-insensitive; other dialects can have quoted type names.
+        var typeComparison = interpreter.DatabaseType == DatabaseType.Sqlite
+            ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        bool typeChanged = !string.Equals(oldType, newType, typeComparison);
         if (!(defaultChanged || commentChanged || typeChanged || nullableChanged || identityChanged))
             return;
 
