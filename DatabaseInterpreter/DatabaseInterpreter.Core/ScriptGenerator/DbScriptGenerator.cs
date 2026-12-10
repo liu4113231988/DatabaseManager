@@ -122,8 +122,17 @@ namespace DatabaseInterpreter.Core
         public virtual Task<string> GenerateDataScriptsAsync(SchemaInfo schemaInfo) =>
             GenerateDataScriptsAsync(schemaInfo, CancellationToken.None, streamForMigration: false);
 
-        public async Task<string> GenerateDataScriptsAsync(SchemaInfo schemaInfo, CancellationToken cancellationToken, bool streamForMigration)
+        public Task<string> GenerateDataScriptsAsync(SchemaInfo schemaInfo, CancellationToken cancellationToken, bool streamForMigration) =>
+            GenerateDataScriptsAsync(schemaInfo, cancellationToken, streamForMigration, postgresSourceSnapshot: null);
+
+        // The converter can supply a pre-locked source snapshot. It owns the
+        // connection and transaction; don't reopen or dispose them in the reader.
+        public async Task<string> GenerateDataScriptsAsync(SchemaInfo schemaInfo, CancellationToken cancellationToken,
+            bool streamForMigration, DbTransaction postgresSourceSnapshot)
         {
+            if (postgresSourceSnapshot != null && (this.databaseType != DatabaseType.Postgres || !streamForMigration ||
+                postgresSourceSnapshot.Connection?.State != ConnectionState.Open || !this.dbInterpreter.HasDataReadHandler))
+                throw new InvalidOperationException("A pre-locked PostgreSQL source snapshot requires a live migration reader.");
             this.CurrentTable = null;
             StringBuilder sb = new StringBuilder();
 
@@ -132,21 +141,23 @@ namespace DatabaseInterpreter.Core
                 this.ClearScriptFile(GenerateScriptMode.Data);
             }
 
-            using (DbConnection connection = this.dbInterpreter.CreateConnection())
+            using (DbConnection ownedConnection = postgresSourceSnapshot == null ? this.dbInterpreter.CreateConnection() : null)
             {
+                DbConnection connection = postgresSourceSnapshot?.Connection ?? ownedConnection;
                 var streamingMigration = streamForMigration && this.dbInterpreter.HasDataReadHandler;
-                if (streamingMigration)
+                if (streamingMigration && connection.State != ConnectionState.Open)
                     await connection.OpenAsync(cancellationToken);
                 // Keep all source reads, including counts and the ordered self-FK fallback,
                 // on the same PostgreSQL snapshot. The target write transaction is separate.
-                using var sourceSnapshot = streamingMigration && this.databaseType == DatabaseType.Postgres
+                using var ownedSnapshot = postgresSourceSnapshot == null && streamingMigration && this.databaseType == DatabaseType.Postgres
                     ? await connection.BeginTransactionAsync(IsolationLevel.RepeatableRead, cancellationToken)
                     : null;
+                var sourceSnapshot = postgresSourceSnapshot ?? ownedSnapshot;
 
-                if (sourceSnapshot != null)
+                if (ownedSnapshot != null)
                 {
                     using var readOnly = connection.CreateCommand();
-                    readOnly.Transaction = sourceSnapshot;
+                    readOnly.Transaction = ownedSnapshot;
                     readOnly.CommandText = "SET TRANSACTION READ ONLY";
                     await readOnly.ExecuteNonQueryAsync(cancellationToken);
                 }

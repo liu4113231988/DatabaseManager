@@ -190,6 +190,28 @@ namespace DatabaseConverter.Core
                 return result;
             }
 
+            // Hold the source lock and reader on one session. A queued DDL lock
+            // on another session must not block subsequent reads from our own guard.
+            PostgresSourceGuard sourceGuard = null;
+            if (sourceDbType == DatabaseType.Postgres && executeScriptOnTargetServer
+                && !schemaModeOnly && !onlyForTranslate && !this.Option.NeedPreview && sourceSchemaInfo.Tables.Count > 0)
+            {
+                try
+                {
+                    sourceGuard = await LockPostgresSourceForTransferAsync(sourceDbInterpreter, sourceSchemaInfo, cancellationToken);
+                }
+                catch (SourceProjectionChangedException ex)
+                {
+                    result.RequiresNewPreview = SchemaInfoHelper.GetMigrationPreviewStamp(targetSchemaInfo) != null;
+                    return ColumnMappingError(result, ex.Message);
+                }
+                catch (NotSupportedException ex)
+                {
+                    return ColumnMappingError(result, ex.Message);
+                }
+            }
+
+            using var sourceGuardLifetime = sourceGuard;
             sourceSchemaInfo.TableColumns = DbObjectHelper.ResortTableColumns(sourceSchemaInfo.Tables, sourceSchemaInfo.TableColumns);
 
             SchemaInfo diagnosticSourceSchema = sourceSchemaInfo;
@@ -931,7 +953,7 @@ namespace DatabaseConverter.Core
 
                     if (!schemaModeOnly)
                     {
-                        await this.SyncData(sourceDbInterpreter, targetDbInterpreter, dbConnection, sourceSchemaInfo, targetSchemaInfo, targetDbScriptGenerator, failureContext, result, cancellationToken);
+                        await this.SyncData(sourceDbInterpreter, targetDbInterpreter, dbConnection, sourceSchemaInfo, targetSchemaInfo, targetDbScriptGenerator, failureContext, result, cancellationToken, sourceGuard?.Transaction);
                     }
 
                 #endregion
@@ -1026,7 +1048,7 @@ namespace DatabaseConverter.Core
             return result;
         }
 
-        private async Task SyncData(DbInterpreter sourceDbInterpreter, DbInterpreter targetDbInterpreter, DbConnection dbConnection, SchemaInfo sourceSchemaInfo, SchemaInfo targetSchemaInfo, DbScriptGenerator targetDbScriptGenerator, ConversionFailureContext failureContext, DbConvertResult result, CancellationToken cancellationToken)
+        private async Task SyncData(DbInterpreter sourceDbInterpreter, DbInterpreter targetDbInterpreter, DbConnection dbConnection, SchemaInfo sourceSchemaInfo, SchemaInfo targetSchemaInfo, DbScriptGenerator targetDbScriptGenerator, ConversionFailureContext failureContext, DbConvertResult result, CancellationToken cancellationToken, DbTransaction guardedSourceSnapshot)
         {
             bool schemaModeOnly = this.Option.GenerateScriptMode == GenerateScriptMode.Schema;
             bool executeScriptOnTargetServer = this.Option.ExecuteScriptOnTargetServer;
@@ -1142,7 +1164,7 @@ namespace DatabaseConverter.Core
                 DbScriptGenerator sourceDbScriptGenerator = DbScriptGeneratorHelper.GetDbScriptGenerator(sourceDbInterpreter);
 
                 if (readHandler != null) sourceDbInterpreter.OnDataRead += readHandler;
-                try { await sourceDbScriptGenerator.GenerateDataScriptsAsync(sourceSchemaInfo, cancellationToken, streamForMigration: readHandler != null); }
+                try { await sourceDbScriptGenerator.GenerateDataScriptsAsync(sourceSchemaInfo, cancellationToken, streamForMigration: readHandler != null, postgresSourceSnapshot: guardedSourceSnapshot); }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
                     var table = sourceDbScriptGenerator.CurrentTable;
