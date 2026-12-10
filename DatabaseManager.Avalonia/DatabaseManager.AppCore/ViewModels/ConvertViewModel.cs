@@ -659,7 +659,7 @@ public partial class ConvertViewModel : ToolViewModelBase
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                StatusMessage = "转换失败，详见日志。若目标不是原子提交，请核对已写入的对象和数据后再重试。";
+                StatusMessage = "转换失败，目标库写入状态和错误原因见日志。";
                 AppendLog($"错误：{ex.Message}");
                 throw;
             }

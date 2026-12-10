@@ -129,6 +129,34 @@ internal static class ConvertObjectSelectionChecks
                 Equals(1L, await Sqlite(canceledTarget, "SELECT COUNT(*) FROM keep_tbl")),
                 "取消后置校验不能被描述成数据已回滚：" + canceledVerification.Message);
 
+            // Use multiple copy batches so the second one can fail after the first one was written.
+            await Sqlite(source, """
+                CREATE TABLE copy_outcome (id integer PRIMARY KEY);
+                WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<501)
+                INSERT INTO copy_outcome SELECT i FROM n;
+                """);
+            var outcomeKey = (await Service.LoadSourceObjectsAsync(source)).Single(k => k.Name == "copy_outcome");
+            foreach (bool transaction in new[] { true, false })
+            {
+                var outcomeTarget = new ConnectionItem
+                {
+                    DatabaseType = "Sqlite", Database = Path.Combine(folder.FullName, $"outcome_{transaction}.db")
+                };
+                await Sqlite(outcomeTarget, "CREATE TABLE copy_outcome(id integer PRIMARY KEY); INSERT INTO copy_outcome VALUES (501);");
+                var failedCopy = await Service.ConvertAsync(source, outcomeTarget, ConvertMode.Data, new ConvertOptions
+                {
+                    UseTransaction = transaction,
+                    BulkCopy = true,
+                    ObjectSelection = new(DatabaseObjectType.Table, new HashSet<ConvertObjectKey> { outcomeKey })
+                });
+                var count = await Sqlite(outcomeTarget, "SELECT count(*) FROM copy_outcome");
+                Check(failedCopy.ResultType == ConvertResultType.Error &&
+                    (transaction
+                        ? failedCopy.Message.Contains("事务已确认回滚") && Equals(1L, count)
+                        : failedCopy.Message.Contains("可能已留下部分变更") && Equals(501L, count)),
+                    $"批次失败应区分已回滚和部分写入，实际行数 {count}：{failedCopy.Message}");
+            }
+
             var triggerOnly = await Service.ConvertAsync(source, target, ConvertMode.Schema, Specific("keep_tr"));
             Check(triggerOnly.ResultType == ConvertResultType.Information, "应能给目标已有表单独迁移触发器：" + triggerOnly.Message);
             Check(Equals("keep_tr", await Sqlite(target, "SELECT group_concat(name) FROM sqlite_master WHERE type='trigger'")),
@@ -310,6 +338,69 @@ internal static class ConvertObjectSelectionChecks
             Check(lateCreated && lateRun.ResultType == ConvertResultType.Error &&
                 Equals(66, await Sql(dst, $"SELECT value FROM {a}.late_view")),
                 "目标预检后新建的视图也不能被覆盖：" + lateRun.Message);
+
+            await Sql(db, $"""
+                CREATE TABLE {a}.needed_parent(id int PRIMARY KEY);
+                CREATE TABLE {a}.dependent_child(pid int REFERENCES {a}.needed_parent);
+                CREATE VIEW {a}.z_view_base AS SELECT id FROM {a}.needed_parent;
+                CREATE VIEW {a}.a_view_top AS SELECT id FROM {a}.z_view_base;
+                CREATE TABLE {a}.untouched_after_preflight(id int);
+                """);
+            var dependencyKeys = await Service.LoadSourceObjectsAsync(source);
+            ConvertOptions ForDependencies(params string[] names) => new()
+            {
+                UseTransaction = false,
+                ObjectSelection = new(DatabaseObjectType.Table | DatabaseObjectType.View,
+                    dependencyKeys.Where(k => k.Schema == a && names.Contains(k.Name)).ToHashSet())
+            };
+
+            var missingDependencies = ForDependencies("a_view_top", "dependent_child", "untouched_after_preflight");
+            var dependencyPreview = await Service.PreviewAsync(source, target, missingDependencies);
+            Check(dependencyPreview.IsSuccess && dependencyPreview.ResultType == ConvertResultType.Warning &&
+                dependencyPreview.TargetPreflightSummary.Contains("2 项依赖") &&
+                dependencyPreview.Logs.Any(line => line.Contains("z_view_base")) &&
+                dependencyPreview.Logs.Any(line => line.Contains("needed_parent")),
+                "预览需提示所选视图及外键的缺失依赖：" + dependencyPreview.Message);
+
+            var blocked = await Service.ConvertAsync(source, target, ConvertMode.Schema, missingDependencies);
+            Check(blocked.ResultType == ConvertResultType.Error && blocked.Message.Contains("requires") &&
+                blocked.Message.Contains("未向目标库发送写入命令") &&
+                await Sql(dst, $"SELECT to_regclass('{a}.untouched_after_preflight')::text") is DBNull,
+                "缺依赖应在第一个目标写入前停止，即使没开事务：" + blocked.Message);
+
+            var orderedDependencies = ForDependencies("a_view_top", "z_view_base", "needed_parent");
+            var orderedPreview = await Service.PreviewAsync(source, target, orderedDependencies);
+            Check(orderedPreview.IsSuccess && orderedPreview.TargetPreflightSummary.Length == 0 &&
+                orderedPreview.TargetSql.IndexOf("z_view_base", StringComparison.Ordinal) <
+                orderedPreview.TargetSql.IndexOf("a_view_top", StringComparison.Ordinal),
+                "所选视图应按依赖顺序生成预览。");
+            var orderedRun = await Service.ConvertAsync(source, target, ConvertMode.Schema, orderedDependencies,
+                targetSchemaInfo: orderedPreview.TranslatedSchemaInfo);
+            Check(orderedRun.ResultType == ConvertResultType.Information &&
+                Equals(0L, await Sql(dst, $"SELECT count(*) FROM {a}.a_view_top")),
+                "依赖顺序执行后视图可正常查询：" + orderedRun.Message);
+            var external = await Service.ConvertAsync(source, target, ConvertMode.Schema, ForDependencies("dependent_child"));
+            Check(external.ResultType == ConvertResultType.Information,
+                "目标已备好的外部父表可满足外键依赖：" + external.Message);
+
+            // Existence is not column compatibility. A late DDL error must not
+            // be reported as partial writes if the PostgreSQL transaction rolled back.
+            await Sql(db, $"""
+                CREATE TABLE {a}.wrong_shape(id int);
+                CREATE VIEW {a}.late_invalid_view AS SELECT id FROM {a}.wrong_shape;
+                CREATE TABLE {a}.rolled_back_table(id int);
+                """);
+            await Sql(dst, $"CREATE TABLE {a}.wrong_shape(other int)");
+            var rollbackKeys = (await Service.LoadSourceObjectsAsync(source)).Where(k => k.Schema == a &&
+                k.Name is "late_invalid_view" or "rolled_back_table").ToHashSet();
+            var rollbackRun = await Service.ConvertAsync(source, target, ConvertMode.Schema, new ConvertOptions
+            {
+                UseTransaction = true,
+                ObjectSelection = new(DatabaseObjectType.Table | DatabaseObjectType.View, rollbackKeys)
+            });
+            Check(rollbackRun.ResultType == ConvertResultType.Error && rollbackRun.Message.Contains("事务已确认回滚") &&
+                await Sql(dst, $"SELECT to_regclass('{a}.rolled_back_table')::text") is DBNull,
+                "后置 DDL 失败应确认 PostgreSQL 事务回滚：" + rollbackRun.Message);
 
             await Sql(dst, $"CREATE TABLE {a}.data_only(id int)");
             var dataOnly = await Service.ConvertAsync(source, target, ConvertMode.Data, Tables("data_only"));

@@ -13,6 +13,12 @@ namespace DatabaseConverter.Model
         public SchemaInfo TranslatedSchemaInfo { get; set; }
     }
 
+    // State of writes performed by this run, not a claim about the prior target state.
+    public enum TargetWriteOutcome
+    {
+        NotAttempted, Uncertain, RolledBack, Completed
+    }
+
     public enum DbConvertResultInfoType
     {
         Information=0,

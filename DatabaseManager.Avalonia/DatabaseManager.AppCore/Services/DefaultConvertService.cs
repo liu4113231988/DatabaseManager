@@ -61,7 +61,7 @@ public class DefaultConvertService : IConvertService
     {
         options ??= new ConvertOptions();
         var result = new ConvertResult { Mode = mode };
-        bool targetPhaseStarted = false;
+        DbConverter? activeConverter = null;
         bool targetPhaseCompleted = false;
 
         try
@@ -100,6 +100,7 @@ public class DefaultConvertService : IConvertService
             var targetInfo = new DbConveterInfo { DbInterpreter = targetInterpreter };
 
             using var converter = new DbConverter(sourceInfo, targetInfo);
+            activeConverter = converter;
             var option = converter.Option;
 
             option.GenerateScriptMode = scriptMode;
@@ -116,11 +117,10 @@ public class DefaultConvertService : IConvertService
 
             converter.Subscribe(new FeedbackObserver(result, onFeedback));
 
-            targetPhaseStarted = options.ExecuteScriptOnTargetServer;
             Feedback(result, onFeedback, "开始转换...");
             var convertResult = await converter.Convert(cancellationToken, schemaInfo, null, targetSchemaInfo,
                 useExactSourceSchema: options.ObjectSelection != null || options.SourceSchema != null);
-            targetPhaseCompleted = targetPhaseStarted && convertResult.InfoType != DbConvertResultInfoType.Error;
+            targetPhaseCompleted = options.ExecuteScriptOnTargetServer && convertResult.InfoType != DbConvertResultInfoType.Error;
 
             result.ResultType = convertResult.InfoType switch
             {
@@ -129,7 +129,6 @@ public class DefaultConvertService : IConvertService
                 _ => ConvertResultType.Information,
             };
             result.Message = convertResult.Message;
-
             // 数据写入目标库后再做逐表校验；只生成预览/脚本或仅结构模式没有可校验的数据。
             if (options.VerifyMode != ConvertVerifyMode.None
                 && options.ExecuteScriptOnTargetServer
@@ -141,6 +140,8 @@ public class DefaultConvertService : IConvertService
                     option.SchemaMappings, options.VerifyMode, onFeedback, cancellationToken);
             }
 
+            if (result.ResultType != ConvertResultType.Information)
+                ReportTargetOutcome(result, converter, onFeedback);
             return result;
         }
         catch (OperationCanceledException)
@@ -149,19 +150,32 @@ public class DefaultConvertService : IConvertService
             result.ResultType = ConvertResultType.Warning;
             result.Message = targetPhaseCompleted
                 ? "已取消转换后校验；目标端执行阶段已完成，请勿直接重跑。"
-                : targetPhaseStarted
-                    ? "转换已取消；目标端可能已有变更，请核对后再重试。"
-                    : "转换已取消，未进入目标端执行阶段。";
+                : "转换已取消。";
+            if (!targetPhaseCompleted) ReportTargetOutcome(result, activeConverter, onFeedback);
             return result;
         }
         catch (Exception ex)
         {
             result.ResultType = ConvertResultType.Error;
             result.Message = $"转换失败：{ex.Message}";
+            ReportTargetOutcome(result, activeConverter, onFeedback);
             // 完整异常（含堆栈、内部异常）作为一条日志反馈，便于界面多行展示与定位。
             Feedback(result, onFeedback, ex.ToString());
             return result;
         }
+    }
+
+    private static void ReportTargetOutcome(ConvertResult result, DbConverter? converter, Action<string>? onFeedback)
+    {
+        var message = (converter?.TargetOutcome ?? TargetWriteOutcome.NotAttempted) switch
+        {
+            TargetWriteOutcome.NotAttempted => "本次未向目标库发送写入命令。",
+            TargetWriteOutcome.RolledBack => "目标事务已确认回滚。",
+            TargetWriteOutcome.Completed => "目标写入阶段已完成；后续错误不会撤销已提交的结果。",
+            _ => "目标库可能已留下部分变更，或提交结果无法确认。请核对后再重试。",
+        };
+        result.Message = $"{result.Message}{Environment.NewLine}{message}";
+        Feedback(result, onFeedback, message);
     }
 
     public Task<ConvertPreviewResult> PreviewAsync(
@@ -237,25 +251,27 @@ public class DefaultConvertService : IConvertService
                 throw new InvalidOperationException("未生成目标 Schema。");
 
             cancellationToken.ThrowIfCancellationRequested();
-            result.TargetSql = RenderPreviewSql(targetInterpreter, translatedSchema);
             if (targetDbType == DatabaseType.Postgres)
             {
                 try
                 {
                     var conflicts = await DbConverter.PreviewPostgresTargetConflictsAsync(targetInterpreter, translatedSchema, cancellationToken);
-                    if (conflicts.Count > 0)
+                    var dependencies = await DbConverter.CheckPostgresMigrationDependenciesAsync(sourceInterpreter, targetInterpreter,
+                        translatedSchema, cancellationToken);
+                    if (conflicts.Count > 0 || dependencies.Count > 0)
                     {
-                        result.TargetPreflightSummary = $"目标有 {conflicts.Count} 个重名冲突，执行前请处理。详见转换日志。";
-                        foreach (var conflict in conflicts) Feedback(result, onFeedback, conflict);
+                        result.TargetPreflightSummary = $"目标有 {conflicts.Count} 个重名冲突、{dependencies.Count} 项依赖问题。详见转换日志。";
+                        foreach (var warning in conflicts.Concat(dependencies)) Feedback(result, onFeedback, warning);
                     }
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
-                    result.TargetPreflightSummary = "无法核对目标库重名，仍可查看 SQL。详见转换日志。";
+                    result.TargetPreflightSummary = "无法完成目标库重名和依赖检查，仍可查看 SQL。详见转换日志。";
                     Feedback(result, onFeedback, $"目标预检未完成：{ex.Message}");
                 }
             }
             cancellationToken.ThrowIfCancellationRequested();
+            result.TargetSql = RenderPreviewSql(targetInterpreter, translatedSchema);
             result.TranslatedSchemaInfo = translatedSchema;
             result.IsSuccess = true;
             result.ResultType = convertResult.InfoType == DbConvertResultInfoType.Warnning || result.TargetPreflightSummary.Length > 0

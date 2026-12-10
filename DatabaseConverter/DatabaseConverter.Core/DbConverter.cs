@@ -23,6 +23,9 @@ namespace DatabaseConverter.Core
         private DatabaseObject translateDbObject = null;
 
         public bool HasError => this.hasError;
+        public TargetWriteOutcome TargetOutcome { get; private set; }
+        private bool guaranteesTransactionalTarget;
+        private bool commitAttempted;
         public bool IsBusy => this.isBusy;
         public readonly string TableDataSyncProgressMessagePrefixFormat = "Table \"{0}\":";
 
@@ -93,6 +96,9 @@ namespace DatabaseConverter.Core
             this.isBusy = false;
             this.hasError = false;
             this.transaction = null;
+            this.TargetOutcome = TargetWriteOutcome.NotAttempted;
+            this.guaranteesTransactionalTarget = false;
+            this.commitAttempted = false;
             cancellationToken.ThrowIfCancellationRequested();
 
             DbConvertResult result = new DbConvertResult();
@@ -603,6 +609,22 @@ namespace DatabaseConverter.Core
                         RemoveFound(ddlSchema.Procedures, await targetDbInterpreter.GetProceduresAsync(targetConnection, new SchemaInfoFilter
                         { ProcedureNames = ddlSchema.Procedures.Select(o => o.Name).Distinct().ToArray(), UseStableRoutineIdentity = useRoutineSignature }));
                 }
+                if (!dataModeOnly && !onlyForTranslate && !onlyForTableCopy && executeScriptOnTargetServer && targetDbType == DatabaseType.Postgres)
+                {
+                    // Use the original plan so skipped tables remain valid dependencies and
+                    // the dependency order can be applied to the effective DDL separately.
+                    var issues = await CheckPostgresMigrationDependenciesCoreAsync(sourceDbInterpreter, targetDbInterpreter,
+                        targetConnection, targetSchemaInfo, cancellationToken);
+                    if (issues.Count > 0)
+                        throw new NotSupportedException($"Target dependencies are missing or unsafe. No target changes were made.{Environment.NewLine}{string.Join(Environment.NewLine, issues)}");
+                    if (!ReferenceEquals(ddlSchema, targetSchemaInfo))
+                    {
+                        var rank = targetSchemaInfo.Views.Select((view, index) => (view, index))
+                            .ToLookup(item => (item.view.Schema, item.view.Name), item => item.index);
+                        ddlSchema.Views = ddlSchema.Views.OrderBy(v => rank[(v.Schema, v.Name)].FirstOrDefault()).ToList();
+                    }
+                }
+
                 if (!dataModeOnly && !onlyForTranslate && ScriptObjects(ddlSchema).Any())
                 {
                     if (ReferenceEquals(ddlSchema, targetSchemaInfo))
@@ -725,176 +747,202 @@ namespace DatabaseConverter.Core
                     ? await dbConnection.BeginTransactionAsync(cancellationToken)
                     : null;
                 this.transaction = targetTransaction;
+                guaranteesTransactionalTarget = targetTransaction != null &&
+                    targetDbType is DatabaseType.Postgres or DatabaseType.Sqlite;
+                try
+                {
 
                 #region Schema sync             
 
-                if (scriptBuilder != null && executeScriptOnTargetServer)
-                {
-                    List<Script> scripts = scriptBuilder.Scripts;
-
-                    if (scripts.Count == 0 && schemaModeOnly && !createSchemas)
+                    if (scriptBuilder != null && executeScriptOnTargetServer)
                     {
-                        this.Feedback(targetDbInterpreter, $"The script to create schema is empty.", FeedbackInfoType.Info);
+                        List<Script> scripts = scriptBuilder.Scripts;
 
-                        this.isBusy = false;
-
-                        result.InfoType = DbConvertResultInfoType.Information;
-                        result.Message = "No any script to execute.";
-
-                        return result;
-                    }
-
-                    targetDbInterpreter.Feedback(FeedbackInfoType.Info, "Begin to sync schema...");
-
-                    try
-                    {
-                        foreach (var schemaName in schemasToCreate)
+                        if (scripts.Count == 0 && schemaModeOnly && !createSchemas)
                         {
-                            string createSchemaScript = targetDbScriptGenerator.CreateSchema(new DatabaseSchema { Name = schemaName }).Content;
-                            var schemaResult = await targetDbInterpreter.ExecuteNonQueryAsync(dbConnection, GetCommandInfo(createSchemaScript, cancellationToken, null, targetTransaction));
-                            if (schemaResult.HasError)
-                                throw new InvalidOperationException(schemaResult.Message);
+                            this.Feedback(targetDbInterpreter, $"The script to create schema is empty.", FeedbackInfoType.Info);
+
+                            this.isBusy = false;
+
+                            result.InfoType = DbConvertResultInfoType.Information;
+                            result.Message = "No any script to execute.";
+
+                            return result;
                         }
 
-                        if (!this.Option.SplitScriptsToExecute && scripts.Count > 0)
+                        targetDbInterpreter.Feedback(FeedbackInfoType.Info, "Begin to sync schema...");
+
+                        try
                         {
-                            script = scriptBuilder.ToString();
-                            targetDbInterpreter.Feedback(FeedbackInfoType.Info, script);
-
-                            var executeResult = await targetDbInterpreter.ExecuteNonQueryAsync(dbConnection, GetCommandInfo(script, cancellationToken, null, this.transaction));
-                            if (executeResult.HasError)
-                                throw new InvalidOperationException(executeResult.Message);
-                        }
-                        else
-                        {
-                            Func<Script, bool> isValidScript = (s) =>
+                            foreach (var schemaName in schemasToCreate)
                             {
-                                return !(s is NewLineScript || s is SpliterScript || string.IsNullOrEmpty(s.Content) || s.Content == targetDbInterpreter.ScriptsDelimiter);
-                            };
+                                string createSchemaScript = targetDbScriptGenerator.CreateSchema(new DatabaseSchema { Name = schemaName }).Content;
+                                MarkTargetWriteAttempt();
+                                var schemaResult = await targetDbInterpreter.ExecuteNonQueryAsync(dbConnection, GetCommandInfo(createSchemaScript, cancellationToken, null, targetTransaction));
+                                if (schemaResult.HasError)
+                                {
+                                    RecordRollback(schemaResult.TransactionRollbacked);
+                                    throw new InvalidOperationException(schemaResult.Message);
+                                }
+                            }
 
-                            int count = scripts.Where(item => isValidScript(item)).Count();
-                            int i = 0;
-
-                            foreach (Script s in scripts)
+                            if (!this.Option.SplitScriptsToExecute && scripts.Count > 0)
                             {
-                                if (cancellationToken.IsCancellationRequested)
-                                {
-                                    this.Rollback();
+                                script = scriptBuilder.ToString();
+                                targetDbInterpreter.Feedback(FeedbackInfoType.Info, script);
 
-                                    break;
+                                MarkTargetWriteAttempt();
+                                var executeResult = await targetDbInterpreter.ExecuteNonQueryAsync(dbConnection, GetCommandInfo(script, cancellationToken, null, this.transaction));
+                                if (executeResult.HasError)
+                                {
+                                    RecordRollback(executeResult.TransactionRollbacked);
+                                    throw new InvalidOperationException(executeResult.Message);
                                 }
-
-                                currentScript = s;
-
-                                bool isView = s.ObjectType == nameof(View);
-                                bool isRoutineScript = this.IsRoutineScript(s);
-                                bool isRoutineScriptOrView = isRoutineScript || isView;
-
-                                if (!isValidScript(s))
+                            }
+                            else
+                            {
+                                Func<Script, bool> isValidScript = (s) =>
                                 {
-                                    continue;
-                                }
+                                    return !(s is NewLineScript || s is SpliterScript || string.IsNullOrEmpty(s.Content) || s.Content == targetDbInterpreter.ScriptsDelimiter);
+                                };
 
-                                string sql = s.Content?.Trim();
+                                int count = scripts.Where(item => isValidScript(item)).Count();
+                                int i = 0;
 
-                                if (!string.IsNullOrEmpty(sql) && sql != targetDbInterpreter.ScriptsDelimiter)
+                                foreach (Script s in scripts)
                                 {
-                                    i++;
-
-                                    if (!isRoutineScript && targetDbInterpreter.ScriptsDelimiter.Length == 1 && sql.EndsWith(targetDbInterpreter.ScriptsDelimiter))
+                                    if (cancellationToken.IsCancellationRequested)
                                     {
-                                        sql = sql.TrimEnd(targetDbInterpreter.ScriptsDelimiter.ToArray());
+                                        this.Rollback();
+
+                                        break;
                                     }
 
-                                    if (!this.hasError)
+                                    currentScript = s;
+
+                                    bool isView = s.ObjectType == nameof(View);
+                                    bool isRoutineScript = this.IsRoutineScript(s);
+                                    bool isRoutineScriptOrView = isRoutineScript || isView;
+
+                                    if (!isValidScript(s))
                                     {
-                                        targetDbInterpreter.Feedback(FeedbackInfoType.Info, $"({i}/{count}), executing:{Environment.NewLine} {sql}");
+                                        continue;
+                                    }
 
-                                        CommandInfo commandInfo = GetCommandInfo(sql, cancellationToken, null, transaction);
+                                    string sql = s.Content?.Trim();
 
-                                        commandInfo.ContinueWhenErrorOccurs = isRoutineScriptOrView &&
-                                            this.Option.ContinueWhenErrorOccurs && targetTransaction == null;
+                                    if (!string.IsNullOrEmpty(sql) && sql != targetDbInterpreter.ScriptsDelimiter)
+                                    {
+                                        i++;
 
-                                        ExecuteResult executeResult = await targetDbInterpreter.ExecuteNonQueryAsync(dbConnection, commandInfo);
-
-                                        if (executeResult.HasError)
+                                        if (!isRoutineScript && targetDbInterpreter.ScriptsDelimiter.Length == 1 && sql.EndsWith(targetDbInterpreter.ScriptsDelimiter))
                                         {
-                                            this.FeedbackFailure(failureContext, failureContext.FindSource(s.DbObject));
-                                            if (commandInfo.ContinueWhenErrorOccurs && !executeResult.TransactionRollbacked)
-                                            {
-                                                continuedWhenErrorOccured = true;
-                                                continue;
-                                            }
+                                            sql = sql.TrimEnd(targetDbInterpreter.ScriptsDelimiter.ToArray());
+                                        }
 
-                                            this.hasError = true;
-                                            result.Message = executeResult.Message;
-                                            break;
+                                        if (!this.hasError)
+                                        {
+                                            targetDbInterpreter.Feedback(FeedbackInfoType.Info, $"({i}/{count}), executing:{Environment.NewLine} {sql}");
+
+                                            CommandInfo commandInfo = GetCommandInfo(sql, cancellationToken, null, transaction);
+
+                                            commandInfo.ContinueWhenErrorOccurs = isRoutineScriptOrView &&
+                                                this.Option.ContinueWhenErrorOccurs && targetTransaction == null;
+
+                                            MarkTargetWriteAttempt();
+                                            ExecuteResult executeResult = await targetDbInterpreter.ExecuteNonQueryAsync(dbConnection, commandInfo);
+
+                                            if (executeResult.HasError)
+                                            {
+                                                RecordRollback(executeResult.TransactionRollbacked);
+                                                this.FeedbackFailure(failureContext, failureContext.FindSource(s.DbObject));
+                                                if (commandInfo.ContinueWhenErrorOccurs && !executeResult.TransactionRollbacked)
+                                                {
+                                                    continuedWhenErrorOccured = true;
+                                                    continue;
+                                                }
+
+                                                this.hasError = true;
+                                                result.Message = executeResult.Message;
+                                                break;
+                                            }
                                         }
                                     }
                                 }
                             }
                         }
-                    }
-                    catch (Exception ex)
-                    {
-                        if (ex is not OperationCanceledException)
-                            this.FeedbackFailure(failureContext, failureContext.FindSource(currentScript?.DbObject));
-                        this.Rollback(ex);
-
-                        ConnectionInfo sourceConnectionInfo = sourceDbInterpreter.ConnectionInfo;
-                        ConnectionInfo targetConnectionInfo = targetDbInterpreter.ConnectionInfo;
-
-                        SchemaTransferException schemaTransferException = new SchemaTransferException(ex)
+                        catch (Exception ex)
                         {
-                            SourceServer = sourceConnectionInfo.Server,
-                            SourceDatabase = sourceConnectionInfo.Database,
-                            TargetServer = targetConnectionInfo.Server,
-                            TargetDatabase = targetConnectionInfo.Database
-                        };
+                            if (ex is not OperationCanceledException)
+                                this.FeedbackFailure(failureContext, failureContext.FindSource(currentScript?.DbObject));
+                            this.Rollback(ex);
 
-                        var res = this.HandleError(schemaTransferException);
+                            ConnectionInfo sourceConnectionInfo = sourceDbInterpreter.ConnectionInfo;
+                            ConnectionInfo targetConnectionInfo = targetDbInterpreter.ConnectionInfo;
 
-                        result.InfoType = res.InfoType;
-                        result.Message = res.Message;
+                            SchemaTransferException schemaTransferException = new SchemaTransferException(ex)
+                            {
+                                SourceServer = sourceConnectionInfo.Server,
+                                SourceDatabase = sourceConnectionInfo.Database,
+                                TargetServer = targetConnectionInfo.Server,
+                                TargetDatabase = targetConnectionInfo.Database
+                            };
 
-                        if (ex is DbCommandException dce)
-                        {
-                            result.ExceptionType = dce.BaseException?.GetType();
+                            var res = this.HandleError(schemaTransferException);
+
+                            result.InfoType = res.InfoType;
+                            result.Message = res.Message;
+
+                            if (ex is DbCommandException dce)
+                            {
+                                result.ExceptionType = dce.BaseException?.GetType();
+                            }
+                            else
+                            {
+                                result.ExceptionType = ex.GetType();
+                            }
                         }
-                        else
-                        {
-                            result.ExceptionType = ex.GetType();
-                        }
-                    }
 
-                    targetDbInterpreter.Feedback(FeedbackInfoType.Info, "End sync schema.");
-                }
+                        targetDbInterpreter.Feedback(FeedbackInfoType.Info, "End sync schema.");
+                    }
 
                 #endregion
 
                 #region Data sync
 
-                if (!schemaModeOnly)
-                {
-                    await this.SyncData(sourceDbInterpreter, targetDbInterpreter, dbConnection, sourceSchemaInfo, targetSchemaInfo, targetDbScriptGenerator, failureContext, result, cancellationToken);
-                }
+                    if (!schemaModeOnly)
+                    {
+                        await this.SyncData(sourceDbInterpreter, targetDbInterpreter, dbConnection, sourceSchemaInfo, targetSchemaInfo, targetDbScriptGenerator, failureContext, result, cancellationToken);
+                    }
 
                 #endregion
 
-                cancellationToken.ThrowIfCancellationRequested();
-                if (targetTransaction != null)
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (targetTransaction != null)
+                    {
+                        if (this.hasError)
+                        {
+                            this.Rollback();
+                            result.Message = string.IsNullOrWhiteSpace(result.Message)
+                                ? "Conversion failed. The target transaction was not committed."
+                                : $"{result.Message}{Environment.NewLine}The target transaction was not committed.";
+                        }
+                        else
+                        {
+                            commitAttempted = true;
+                            await targetTransaction.CommitAsync(cancellationToken);
+                        }
+                    }
+
+                    if (!this.hasError && !continuedWhenErrorOccured && TargetOutcome == TargetWriteOutcome.Uncertain)
+                        TargetOutcome = TargetWriteOutcome.Completed;
+                }
+                catch
                 {
-                    if (this.hasError)
-                    {
-                        this.Rollback();
-                        result.Message = string.IsNullOrWhiteSpace(result.Message)
-                            ? "Conversion failed. The target transaction was not committed."
-                            : $"{result.Message}{Environment.NewLine}The target transaction was not committed.";
-                    }
-                    else
-                    {
-                        await targetTransaction.CommitAsync(cancellationToken);
-                    }
+                    // A failed commit can mean the server committed before the connection
+                    // dropped. Never infer rollback or auto-retry after that point.
+                    if (!commitAttempted) this.Rollback();
+                    throw;
                 }
 
                 this.isBusy = false;
@@ -999,6 +1047,7 @@ namespace DatabaseConverter.Core
                                 {
                                     DataTable dataTable = tableDataReadInfo.DataTable;
 
+                                    MarkTargetWriteAttempt();
                                     await CopyData(sourceDbInterpreter, targetDbInterpreter, dbConnection, targetDbScriptGenerator, table, columns, targetTableAndColumns.Table, targetTableAndColumns.Columns,
                                         dataTable, this.Option.BulkCopy, cancellationToken, this.Option.SchemaMappings, this.Source.TableNameMappings, this.transaction);
 
@@ -1238,28 +1287,34 @@ namespace DatabaseConverter.Core
         }
         #endregion
 
+        private void MarkTargetWriteAttempt()
+        {
+            TargetOutcome = TargetWriteOutcome.Uncertain;
+        }
+
+        private void RecordRollback(bool confirmed)
+        {
+            if (confirmed && guaranteesTransactionalTarget && !commitAttempted && TargetOutcome == TargetWriteOutcome.Uncertain)
+                TargetOutcome = TargetWriteOutcome.RolledBack;
+        }
+
         private void Rollback(Exception ex = null)
         {
-            if (this.transaction != null && this.transaction.Connection != null && this.transaction.Connection.State == ConnectionState.Open)
+            if (ex is DbCommandException { HasRollbackedTransaction: true })
             {
-                try
-                {
-                    bool hasRollbacked = false;
-
-                    if (ex != null && ex is DbCommandException dbe)
-                    {
-                        hasRollbacked = dbe.HasRollbackedTransaction;
-                    }
-
-                    if (!hasRollbacked)
-                    {
-                        this.transaction.Rollback();
-                    }
-                }
-                catch (Exception)
-                {
-                    //throw;
-                }
+                RecordRollback(true);
+                return;
+            }
+            if (commitAttempted || this.transaction?.Connection?.State != ConnectionState.Open)
+                return;
+            try
+            {
+                this.transaction.Rollback();
+                RecordRollback(true);
+            }
+            catch (Exception)
+            {
+                // Without an acknowledged rollback, report the outcome as uncertain.
             }
         }
 

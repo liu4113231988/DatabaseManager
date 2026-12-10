@@ -80,17 +80,7 @@ namespace DatabaseConverter.Core
                 JOIN pg_catalog.pg_class c ON c.relnamespace = n.oid
                     AND c.relname::text COLLATE ""C"" = planned.object_name COLLATE ""C""
                 ORDER BY n.nspname, c.relname";
-            foreach (var (name, values) in new[]
-            {
-                ("schemas", targets.Select(t => t.Schema).ToArray()),
-                ("names", targets.Select(t => t.Name).ToArray())
-            })
-            {
-                var parameter = command.CreateParameter();
-                parameter.ParameterName = name;
-                parameter.Value = values;
-                command.Parameters.Add(parameter);
-            }
+            AddNames(command, targets);
 
             var result = new List<((string Schema, string Name) Key, string Kind)>();
             using var reader = await command.ExecuteReaderAsync(cancellationToken);
