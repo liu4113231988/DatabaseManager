@@ -3,6 +3,8 @@ using DatabaseManager.AppCore.Models;
 
 namespace DatabaseManager.AppCore.Services;
 
+internal sealed class ConvertSourceScopeChangedException(string message) : InvalidOperationException(message);
+
 internal static class ConvertObjectScope
 {
     internal static IEnumerable<ConvertObjectKey> Enumerate(SchemaInfo schema) =>
@@ -43,7 +45,7 @@ internal static class ConvertObjectScope
             var mismatches = expected.Where(o => !found.TryGetValue(o, out var count) || count != 1)
                 .Select(o => o.DisplayName).Take(5).ToArray();
             if (mismatches.Length != 0)
-                throw new InvalidOperationException("源对象已变更或标识不唯一，请重新加载源对象：" + string.Join("、", mismatches));
+                throw new ConvertSourceScopeChangedException("源对象已变更或标识不唯一，请重新加载源对象：" + string.Join("、", mismatches));
         }
 
         void Filter<T>(List<T> values, DatabaseObjectType kind) where T : DatabaseObject =>

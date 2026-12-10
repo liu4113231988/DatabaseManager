@@ -193,6 +193,12 @@ namespace DatabaseConverter.Core
             sourceSchemaInfo.TableColumns = DbObjectHelper.ResortTableColumns(sourceSchemaInfo.Tables, sourceSchemaInfo.TableColumns);
 
             SchemaInfo diagnosticSourceSchema = sourceSchemaInfo;
+            // Take the stamp before translation normalizes or rewrites source metadata.
+            string expectedPreviewStamp = SchemaInfoHelper.GetMigrationPreviewStamp(targetSchemaInfo);
+            bool validatePreview = expectedPreviewStamp != null;
+            bool stampPreview = this.Option.NeedPreview && !hasTargetSchemaInfo && !dataModeOnly;
+            string shape = validatePreview || stampPreview
+                ? SchemaInfoHelper.GetMigrationShapeStamp(sourceSchemaInfo) : null;
 
             #region User defined type handle
             List<UserDefinedType> utypes = new List<UserDefinedType>();
@@ -313,7 +319,19 @@ namespace DatabaseConverter.Core
             }
 
             if (useExactSourceSchema && hasTargetSchemaInfo && !PreviewMatchesScope(sourceSchemaInfo, targetSchemaInfo, mappings))
+            {
+                result.RequiresNewPreview = true;
                 return ColumnMappingError(result, "Edited preview no longer matches the selected source objects. Generate the preview again.");
+            }
+
+            string currentPreviewStamp = validatePreview || stampPreview
+                ? GetMigrationPreviewStamp(sourceDbInterpreter, targetDbInterpreter, shape, utypes, mappings)
+                : null;
+            if (validatePreview && !string.Equals(expectedPreviewStamp, currentPreviewStamp, StringComparison.Ordinal))
+            {
+                result.RequiresNewPreview = true;
+                return ColumnMappingError(result, "源库结构、连接或映射在预览后已变化。请重新生成 Schema 预览并核对列和对象后再执行。");
+            }
 
             if (hasTargetSchemaInfo)
                 failureContext.TrackSuppliedSchema(targetSchemaInfo, targetDbType, mappings, this.Source.TableNameMappings);
@@ -386,6 +404,7 @@ namespace DatabaseConverter.Core
 
                     if (this.Option.NeedPreview)
                     {
+                        SchemaInfoHelper.BindMigrationPreviewStamp(targetSchemaInfo, currentPreviewStamp);
                         this.isBusy = false;
                         return result;
                     }

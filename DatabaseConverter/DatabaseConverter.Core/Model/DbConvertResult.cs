@@ -8,6 +8,7 @@ namespace DatabaseConverter.Model
     {
         public DbConvertResultInfoType InfoType { get; internal set; }     
         public string Message { get; internal set; }
+        public bool RequiresNewPreview { get; internal set; }
         public Type ExceptionType { get; set; }
         public List<TranslateResult> TranslateResults { get; set; } = new List<TranslateResult>();
         public SchemaInfo TranslatedSchemaInfo { get; set; }

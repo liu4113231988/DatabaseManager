@@ -99,6 +99,9 @@ public class ConvertResult
     /// <summary>是否已取消。</summary>
     public bool IsCanceled { get; set; }
 
+    /// <summary>旧预览已失效，必须重新生成后才可执行。</summary>
+    public bool RequiresNewPreview { get; set; }
+
     /// <summary>转换过程中产生的反馈日志（供 UI 展示）。</summary>
     public List<string> Logs { get; } = new();
 

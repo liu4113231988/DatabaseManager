@@ -119,7 +119,7 @@ public class DefaultConvertService : IConvertService
 
             Feedback(result, onFeedback, "开始转换...");
             var convertResult = await converter.Convert(cancellationToken, schemaInfo, null, targetSchemaInfo,
-                useExactSourceSchema: options.ObjectSelection != null || options.SourceSchema != null);
+                useExactSourceSchema: SchemaInfoHelper.GetMigrationPreviewStamp(targetSchemaInfo) != null || options.ObjectSelection != null || options.SourceSchema != null);
             targetPhaseCompleted = options.ExecuteScriptOnTargetServer && convertResult.InfoType != DbConvertResultInfoType.Error;
 
             result.ResultType = convertResult.InfoType switch
@@ -129,6 +129,7 @@ public class DefaultConvertService : IConvertService
                 _ => ConvertResultType.Information,
             };
             result.Message = convertResult.Message;
+            result.RequiresNewPreview = convertResult.RequiresNewPreview;
             // 数据写入目标库后再做逐表校验；只生成预览/脚本或仅结构模式没有可校验的数据。
             if (options.VerifyMode != ConvertVerifyMode.None
                 && options.ExecuteScriptOnTargetServer
@@ -157,6 +158,7 @@ public class DefaultConvertService : IConvertService
         catch (Exception ex)
         {
             result.ResultType = ConvertResultType.Error;
+            result.RequiresNewPreview = ex is ConvertSourceScopeChangedException && SchemaInfoHelper.GetMigrationPreviewStamp(targetSchemaInfo) != null;
             result.Message = $"转换失败：{ex.Message}";
             ReportTargetOutcome(result, activeConverter, onFeedback);
             // 完整异常（含堆栈、内部异常）作为一条日志反馈，便于界面多行展示与定位。
@@ -235,7 +237,7 @@ public class DefaultConvertService : IConvertService
             converter.Subscribe(observer);
 
             Feedback(result, onFeedback, "正在生成目标 Schema 预览（翻译结构，不执行转换）...");
-            var convertResult = await converter.Convert(cancellationToken, schemaInfo, useExactSourceSchema: options.ObjectSelection != null || options.SourceSchema != null);
+            var convertResult = await converter.Convert(cancellationToken, schemaInfo, useExactSourceSchema: true);
 
             if (convertResult.InfoType == DbConvertResultInfoType.Error)
             {
@@ -470,11 +472,10 @@ public class DefaultConvertService : IConvertService
     private static async Task<SchemaInfo> ReadSourceSchemaAsync(DbInterpreter interpreter,
         ConvertObjectSelection? selection, string? sourceSchema, bool dataOnly, CancellationToken cancellationToken)
     {
+        // Preserve the legacy default of not including triggers unless a scope was
+        // explicitly chosen, but hydrate full table metadata for previews too.
         if (selection == null && sourceSchema == null)
-            return await interpreter.GetSchemaInfoAsync(new SchemaInfoFilter
-            {
-                DatabaseObjectType = ConvertObjectSelection.Supported & ~DatabaseObjectType.Trigger
-            }).ConfigureAwait(false);
+            selection = new ConvertObjectSelection(ConvertObjectSelection.Supported & ~DatabaseObjectType.Trigger, null);
 
         cancellationToken.ThrowIfCancellationRequested();
         selection ??= new ConvertObjectSelection(ConvertObjectSelection.Supported, null);
@@ -497,7 +498,7 @@ public class DefaultConvertService : IConvertService
         cancellationToken.ThrowIfCancellationRequested();
         ConvertObjectScope.Apply(schema, interpreter.DatabaseType, types, selection.Objects, sourceSchema);
         if (!ConvertObjectScope.Enumerate(schema).Any())
-            throw new InvalidOperationException("所选范围内没有可转换的源对象。");
+            throw new ConvertSourceScopeChangedException("所选范围内没有可转换的源对象。");
         if (schema.Tables.Count > 1)
             schema.Tables = await TableReferenceHelper.ResortTables(schema.Tables, schema.TableForeignKeys, interpreter).ConfigureAwait(false);
         DbObjectHelper.Resort(schema.Views);

@@ -650,6 +650,12 @@ public partial class ConvertViewModel : ToolViewModelBase
 
                 if (result.ResultType == ConvertResultType.Error)
                 {
+                    if (result.RequiresNewPreview)
+                    {
+                        InvalidatePreview();
+                        NeedPreview = true;
+                        PreviewMessage = "旧预览已失效。请重新生成并核对预览；本次未写入目标。";
+                    }
                     throw new InvalidOperationException(result.Message);
                 }
 
@@ -659,7 +665,8 @@ public partial class ConvertViewModel : ToolViewModelBase
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                StatusMessage = "转换失败，目标库写入状态和错误原因见日志。";
+                StatusMessage = NeedPreview && !HasPreview && editedSchema is not null
+                    ? PreviewMessage : "转换失败，目标库写入状态和错误原因见日志。";
                 AppendLog($"错误：{ex.Message}");
                 throw;
             }

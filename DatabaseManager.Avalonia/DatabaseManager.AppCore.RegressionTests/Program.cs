@@ -212,6 +212,7 @@ static class Program
         ConvertVerificationChecks.RunAsync().GetAwaiter().GetResult();
         ConvertObjectSelectionChecks.RunAsync().GetAwaiter().GetResult();
         PostgresPreviewPreflightChecks.RunAsync().GetAwaiter().GetResult();
+        MigrationPreviewDriftChecks.RunAsync().GetAwaiter().GetResult();
         DbRowMapperChecks.RunAsync().GetAwaiter().GetResult();
         P2FeatureChecks.RunAsync().GetAwaiter().GetResult();
         PostgresP2Checks.RunAsync().GetAwaiter().GetResult();

@@ -6,13 +6,15 @@ using System.Text.Json;
 
 namespace DatabaseInterpreter.Core
 {
-    public class SchemaInfoHelper
+    public partial class SchemaInfoHelper
     {
         public static SchemaInfo Clone(SchemaInfo schemaInfo)
         {
             string json = JsonSerializer.Serialize(schemaInfo, SchemaInfoJsonContext.Default.SchemaInfo);
 
-            return JsonSerializer.Deserialize(json, SchemaInfoJsonContext.Default.SchemaInfo);
+            var clone = JsonSerializer.Deserialize(json, SchemaInfoJsonContext.Default.SchemaInfo);
+            BindMigrationPreviewStamp(clone, GetMigrationPreviewStamp(schemaInfo));
+            return clone;
         }
 
         public static void MapTableNames(SchemaInfo schemaInfo, Dictionary<string, string> tableNameMappings)
