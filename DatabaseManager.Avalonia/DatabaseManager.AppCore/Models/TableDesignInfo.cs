@@ -31,6 +31,8 @@ public abstract class TableDesignObservable : INotifyPropertyChanged
 /// </summary>
 public class TableDesignInfo
 {
+    internal TableDesignBaseline? Baseline { get; set; }
+
     /// <summary>所属数据库。</summary>
     public string DatabaseName { get; set; } = string.Empty;
 

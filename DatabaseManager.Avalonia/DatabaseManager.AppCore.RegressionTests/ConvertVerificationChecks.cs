@@ -25,6 +25,8 @@ internal static class ConvertVerificationChecks
         CheckPostgresTimestamps();
         await CheckPostgresCatalogTimestampPrecisionAsync();
         CheckSimultaneousSchemaMappings();
+        if (Environment.GetEnvironmentVariable("DBM_OBJECT_SCOPE_POSTGRES") is { Length: > 0 } pg)
+            await CheckPostgresMigrationSnapshotAsync(pg);
 
         string folder = Path.Combine(Path.GetTempPath(), $"dbm-convert-verify-{Guid.NewGuid():N}");
         Directory.CreateDirectory(folder);
@@ -73,6 +75,85 @@ internal static class ConvertVerificationChecks
             SqliteConnection.ClearAllPools();
             try { Directory.Delete(folder, true); }
             catch (IOException) { Console.WriteLine("Temporary SQLite files are still held by the provider: " + folder); }
+        }
+    }
+
+    private static async Task CheckPostgresMigrationSnapshotAsync(string connectionString)
+    {
+        var cfg = new NpgsqlConnectionStringBuilder(connectionString);
+        var scope = "snapshot_" + Guid.NewGuid().ToString("N")[..12];
+        var targetName = scope + "_db";
+        await using var sourceDb = new NpgsqlConnection(cfg.ConnectionString);
+        await sourceDb.OpenAsync();
+
+        static async Task<object?> SqlAsync(NpgsqlConnection db, string sql)
+        {
+            await using var cmd = new NpgsqlCommand(sql, db);
+            return await cmd.ExecuteScalarAsync();
+        }
+
+        ConnectionItem Endpoint(string database) => new()
+        {
+            Name = database, DatabaseType = "Postgres", Server = cfg.Host!, Port = cfg.Port.ToString(CultureInfo.InvariantCulture),
+            Database = database, UserId = cfg.Username, Password = cfg.Password
+        };
+
+        await SqlAsync(sourceDb, $"CREATE DATABASE {targetName}");
+        try
+        {
+            int batch = DbInterpreter.Setting.DataBatchSize;
+            int rows = batch + 1;
+            await SqlAsync(sourceDb, $"""
+                CREATE SCHEMA {scope};
+                CREATE TABLE {scope}.stream_rows (id int PRIMARY KEY, payload text);
+                INSERT INTO {scope}.stream_rows SELECT i, i::text FROM generate_series(1, {rows}) AS i;
+                CREATE TABLE {scope}.self_rows (id int PRIMARY KEY, parent_id int REFERENCES {scope}.self_rows(id));
+                INSERT INTO {scope}.self_rows VALUES (3, NULL), (2, 3), (1, 2);
+                """);
+
+            var source = Endpoint(cfg.Database!);
+            var target = Endpoint(targetName);
+            var service = new DefaultConvertService();
+            var table = (await service.LoadSourceObjectsAsync(source, schema: scope))
+                .Single(k => k.Kind == DatabaseObjectType.Table && k.Name == "stream_rows");
+            var options = new ConvertOptions
+            {
+                SourceSchema = scope, TargetSchema = scope, CreateSchemaIfNotExists = true,
+                UseTransaction = true, BulkCopy = true, VerifyMode = ConvertVerifyMode.None,
+                ObjectSelection = new(DatabaseObjectType.Table, new HashSet<ConvertObjectKey> { table })
+            };
+
+            bool changed = false;
+            var result = await service.ConvertAsync(source, target, ConvertMode.SchemaAndData, options, onFeedback: message =>
+            {
+                if (changed || !message.Contains($"Transferred {batch}/{rows}", StringComparison.Ordinal))
+                    return;
+                using var cmd = new NpgsqlCommand($"DELETE FROM {scope}.stream_rows WHERE id = 1", sourceDb);
+                changed = cmd.ExecuteNonQuery() == 1;
+            });
+
+            await using var targetDb = new NpgsqlConnection(new NpgsqlConnectionStringBuilder(cfg.ConnectionString)
+                { Database = targetName }.ConnectionString);
+            await targetDb.OpenAsync();
+            Check(changed, "The concurrent source edit must happen during conversion, after the first batch.");
+            Check(result.ResultType == ConvertResultType.Information && Equals((long)batch,
+                await SqlAsync(sourceDb, $"SELECT count(*) FROM {scope}.stream_rows")), "Migration failed: " + result.Message);
+            Check(Equals(true, await SqlAsync(targetDb,
+                $"SELECT count(*) = {rows} AND min(id) = 1 AND max(id) = {rows} AND bool_and(payload = id::text) FROM {scope}.stream_rows")),
+                "Migration must copy the original source snapshot, including the last row.");
+
+            var self = (await service.LoadSourceObjectsAsync(source, schema: scope))
+                .Single(k => k.Kind == DatabaseObjectType.Table && k.Name == "self_rows");
+            options.ObjectSelection = new(DatabaseObjectType.Table, new HashSet<ConvertObjectKey> { self });
+            var selfResult = await service.ConvertAsync(source, target, ConvertMode.SchemaAndData, options);
+            Check(selfResult.ResultType == ConvertResultType.Information && Equals(3L,
+                await SqlAsync(targetDb, $"SELECT count(*) FROM {scope}.self_rows")),
+                "Self-referencing foreign keys must retain parent-first migration: " + selfResult.Message);
+        }
+        finally
+        {
+            await SqlAsync(sourceDb, $"DROP DATABASE IF EXISTS {targetName} WITH (FORCE)");
+            await SqlAsync(sourceDb, $"DROP SCHEMA IF EXISTS {scope} CASCADE");
         }
     }
 

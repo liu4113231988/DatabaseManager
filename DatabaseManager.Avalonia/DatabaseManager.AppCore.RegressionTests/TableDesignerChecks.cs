@@ -409,6 +409,36 @@ internal static class TableDesignerChecks
             var preview = await service.GenerateScriptsAsync("sqlite-design", file, loaded.Design);
             Check(!preview.IsSuccess && preview.ErrorMessage.Contains("不会自动重建表"),
                 "SQLite alteration must explicitly refuse to rebuild rather than claim no changes.");
+            loaded = await service.LoadTableAsync("sqlite-design", file, "items", null, false);
+            loaded.Design.Columns.Add(new() { Name = "draft", DataType = "TEXT" });
+            preview = await service.GenerateScriptsAsync("sqlite-design", file, loaded.Design);
+            Check(preview.IsSuccess && preview.HasScripts, "SQLite drift fixture must start with a valid preview.");
+            await using var drift = new SqliteCommand("ALTER TABLE items ADD COLUMN external TEXT DEFAULT 'retained'", db);
+            await drift.ExecuteNonQueryAsync();
+            var stale = await service.SavePreviewAsync(preview);
+            Check(!stale.IsSuccess && stale.ErrorMessage.Contains("表结构或连接已变化"),
+                "SQLite must reject a stale, previously reviewed plan: " + stale.ErrorMessage);
+            await using var preserved = new SqliteCommand("SELECT external FROM items WHERE id=1", db);
+            Check((string?)await preserved.ExecuteScalarAsync() == "retained", "SQLite drift rejection must preserve data.");
+            await using var notApplied = new SqliteCommand("SELECT count(*) FROM pragma_table_info('items') WHERE name='draft'", db);
+            Check((long?)await notApplied.ExecuteScalarAsync() == 0, "No reviewed statement may execute against stale SQLite metadata.");
+
+            var designer = new TableDesignerViewModel(service);
+            Check(await designer.LoadAsync("sqlite-design", file, "items", null, isNew: false), "SQLite design VM must load the fresh baseline.");
+            var vmColumn = new TableDesignColumn { Name = "draft", DataType = "TEXT", DefaultValue = "'first'" };
+            designer.Columns.Add(vmColumn);
+            await designer.GeneratePreviewCommand.ExecuteAsync(null);
+            Check(designer.PreparedPreview is { HasScripts: true }, "The VM must expose the exact preview plan.");
+            var approved = designer.PreparedPreview;
+            vmColumn.DefaultValue = "'second'";
+            await designer.SaveCommand.ExecuteAsync(approved);
+            Check(designer.StatusMessage.Contains("重新生成预览") && (long?)await notApplied.ExecuteScalarAsync() == 0,
+                "A changed draft must not save without fresh preview and confirmation.");
+            await designer.GeneratePreviewCommand.ExecuteAsync(null);
+            await designer.SaveCommand.ExecuteAsync(designer.PreparedPreview);
+            await using var savedDraft = new SqliteCommand("SELECT draft FROM items WHERE id=1", db);
+            Check((string?)await savedDraft.ExecuteScalarAsync() == "second", "A new VM preview can be applied and must contain the updated default.");
+
         }
         finally
         {
@@ -489,6 +519,54 @@ internal static class TableDesignerChecks
             saved = await service.SaveAsync("pg-design", info.Database!, design);
             Check(saved.IsSuccess && (await Load()).PrimaryKey?.Name == "items_pk_renamed",
                 "Primary key rename must retain child foreign key: " + saved.ErrorMessage);
+
+            var beforePreview = await Load();
+            beforePreview.Columns.Single(c => c.Name == "label").DefaultValue = "'blocked'";
+            await Sql($"ALTER TABLE {schema}.items ADD COLUMN outside_editor text DEFAULT 'retained';");
+            var stale = await service.GenerateScriptsAsync("pg-design", info.Database!, beforePreview);
+            Check(!stale.IsSuccess && stale.Script.Length == 0 && stale.ErrorMessage.Contains("表结构或连接已变化"),
+                "A default-only edit based on a stale draft must not propose DROP COLUMN.");
+
+            var afterPreview = (await service.LoadTableAsync("pg-design", info.Database!, "items", schema, false)).Design;
+            afterPreview.Columns.Single(c => c.Name == "label").DefaultValue = "'confirmed'";
+            var reviewed = await service.GenerateScriptsAsync("pg-design", info.Database!, afterPreview);
+            Check(reviewed.IsSuccess && !reviewed.Script.Contains("DROP"), "Only the intended default change may enter the reviewed plan.");
+            await Sql($"ALTER TABLE {schema}.items ADD COLUMN added_after_preview integer DEFAULT 7;");
+            saved = await service.SavePreviewAsync(reviewed);
+            Check(!saved.IsSuccess && saved.ScriptCount == 0 && saved.ErrorMessage.Contains("表结构或连接已变化"),
+                "Saving reviewed SQL must fail without changes when the table changed after preview: " + saved.ErrorMessage);
+            Check((string?)await Sql($"SELECT outside_editor FROM {schema}.items WHERE id=1") == "retained"
+                && (int?)await Sql($"SELECT added_after_preview FROM {schema}.items WHERE id=1") == 7
+                && (string?)await Sql($"INSERT INTO {schema}.items(id) VALUES (6) RETURNING label") == "AB;CD",
+                "Stale save may not drop concurrent columns or update the default.");
+
+            var fresh = (await service.LoadTableAsync("pg-design", info.Database!, "items", schema, false)).Design;
+            fresh.Columns.RemoveAll(c => c.Name == "added_after_preview");
+            reviewed = await service.GenerateScriptsAsync("pg-design", info.Database!, fresh);
+            Check(reviewed.IsSuccess && reviewed.Script.Contains("DROP COLUMN \"added_after_preview\""), "An intentional drop must still be previewed.");
+            fresh.Columns.RemoveAll(c => c.Name == "outside_editor");
+            saved = await service.SavePreviewAsync(reviewed);
+            Check(saved.IsSuccess && saved.ScriptCount == 1
+                && (string?)await Sql($"SELECT outside_editor FROM {schema}.items WHERE id=1") == "retained",
+                "The reviewed plan must execute only its original DROP, not the later draft mutation: " + saved.ErrorMessage);
+
+            await Sql($"CREATE TABLE {schema}.replace_me(id int);");
+            var replacement = (await service.LoadTableAsync("pg-design", info.Database!, "replace_me", schema, false)).Design;
+            replacement.Columns.Add(new() { Name = "draft", DataType = "int" });
+            reviewed = await service.GenerateScriptsAsync("pg-design", info.Database!, replacement);
+            Check(reviewed.IsSuccess && reviewed.HasScripts, "Replacement table test must have a valid plan.");
+            await using (var held = await db.BeginTransactionAsync())
+            {
+                await using var lockCommand = new NpgsqlCommand($"LOCK TABLE {schema}.replace_me IN ACCESS SHARE MODE", db, held);
+                await lockCommand.ExecuteNonQueryAsync();
+                saved = await service.SavePreviewAsync(reviewed);
+                Check(!saved.IsSuccess && saved.ErrorMessage.Contains("无法锁定"), "PostgreSQL save must fail closed if its DDL lock is unavailable.");
+                await held.RollbackAsync();
+            }
+            await Sql($"DROP TABLE {schema}.replace_me; CREATE TABLE {schema}.replace_me(id int);");
+            saved = await service.SavePreviewAsync(reviewed);
+            Check(!saved.IsSuccess && saved.ErrorMessage.Contains("表结构或连接已变化"),
+                "An identically shaped replacement must not inherit the original table's reviewed plan.");
         }
         finally
         {
@@ -541,6 +619,10 @@ internal static class TableDesignerChecks
         public Task<TableDesignSaveResult> SaveAsync(
             string connectionName, string databaseName, TableDesignInfo design,
             CancellationToken cancellationToken = default)
+            => Task.FromResult(new TableDesignSaveResult { IsSuccess = true });
+
+        public Task<TableDesignSaveResult> SavePreviewAsync(
+            TableDesignScriptResult preview, CancellationToken cancellationToken = default)
             => Task.FromResult(new TableDesignSaveResult { IsSuccess = true });
 
         public Task<TableDesignSaveResult> ExecuteScriptAsync(

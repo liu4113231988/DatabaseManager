@@ -32,7 +32,7 @@ internal static class TriggerConversionChecks
 
         string sql = Translate(DatabaseType.SqlServer, DatabaseType.Postgres, definition);
 
-        Assert(sql.Contains("CREATE OR REPLACE TRIGGER", StringComparison.OrdinalIgnoreCase),
+        Assert(sql.Contains("CREATE TRIGGER", StringComparison.OrdinalIgnoreCase),
             "SQL Server→Postgres 触发器必须生成 CREATE TRIGGER 语句：" + sql);
         Assert(sql.Contains("EXECUTE PROCEDURE", StringComparison.OrdinalIgnoreCase),
             "SQL Server→Postgres 触发器必须绑定触发器函数：" + sql);

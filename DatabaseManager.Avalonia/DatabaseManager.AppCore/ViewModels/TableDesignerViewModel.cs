@@ -21,6 +21,11 @@ namespace DatabaseManager.AppCore.ViewModels;
 public partial class TableDesignerViewModel : ViewModelBase
 {
     private readonly ITableDesignService _designService;
+    private TableDesignBaseline? _baseline;
+    private string? _previewFingerprint;
+
+    public TableDesignScriptResult? PreparedPreview { get; private set; }
+
 
     /// <summary>列定义集合。</summary>
     public ObservableCollection<TableDesignColumn> Columns { get; } = new();
@@ -296,6 +301,9 @@ public partial class TableDesignerViewModel : ViewModelBase
                 return false;
             }
 
+            _baseline = result.Design.Baseline;
+            PreparedPreview = null;
+            _previewFingerprint = null;
             ApplyDatabaseType(result.DatabaseType);
             Apply(result.Design);
             await LoadPartitionAsync();
@@ -544,6 +552,8 @@ public partial class TableDesignerViewModel : ViewModelBase
     private async Task GeneratePreviewAsync()
     {
         PreviewScript = string.Empty;
+        PreparedPreview = null;
+        _previewFingerprint = null;
         if (!Validate())
             return;
 
@@ -552,10 +562,9 @@ public partial class TableDesignerViewModel : ViewModelBase
 
         try
         {
-            var result = await _designService.GenerateScriptsAsync(
-                ConnectionName,
-                DatabaseName,
-                BuildDesign());
+            var draft = BuildDesign();
+            var fingerprint = TableDesignFingerprint.Capture(draft);
+            var result = await _designService.GenerateScriptsAsync(ConnectionName, DatabaseName, draft);
 
             if (!result.IsSuccess)
             {
@@ -563,6 +572,14 @@ public partial class TableDesignerViewModel : ViewModelBase
                 return;
             }
 
+            if (fingerprint != TableDesignFingerprint.Capture(BuildDesign()))
+            {
+                StatusMessage = "设计已更改，请重新生成预览。";
+                return;
+            }
+
+            _previewFingerprint = fingerprint;
+            PreparedPreview = result;
             PreviewScript = result.Script;
             StatusMessage = result.HasScripts
                 ? "已生成脚本，可点击「保存」执行。"
@@ -578,22 +595,27 @@ public partial class TableDesignerViewModel : ViewModelBase
         }
     }
 
-    /// <summary>保存（生成并执行脚本）。</summary>
+    /// <summary>仅保存已预览的脚本。</summary>
     [RelayCommand]
-    private async Task SaveAsync()
+    private async Task SaveAsync(TableDesignScriptResult? approvedPreview)
     {
         if (!Validate())
             return;
+
+        var preview = approvedPreview ?? PreparedPreview;
+        if (preview is null || !ReferenceEquals(preview, PreparedPreview)
+            || _previewFingerprint != TableDesignFingerprint.Capture(BuildDesign()))
+        {
+            StatusMessage = "设计已更改或没有可执行的预览，请重新生成预览。";
+            return;
+        }
 
         IsBusy = true;
         StatusMessage = "正在保存表结构...";
 
         try
         {
-            var result = await _designService.SaveAsync(
-                ConnectionName,
-                DatabaseName,
-                BuildDesign());
+            var result = await _designService.SavePreviewAsync(preview);
 
             if (!result.IsSuccess)
             {
@@ -815,6 +837,7 @@ public partial class TableDesignerViewModel : ViewModelBase
     {
         return new TableDesignInfo
         {
+            Baseline = _baseline,
             DatabaseName = DatabaseName,
             Schema = string.IsNullOrEmpty(Schema) ? null : Schema,
             Name = TableName,

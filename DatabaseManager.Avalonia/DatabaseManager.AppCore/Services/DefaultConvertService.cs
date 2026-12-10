@@ -233,7 +233,9 @@ public class DefaultConvertService : IConvertService
             // Generators may normalize constraint/index names. Work on a clone
             // so this read-only SQL snapshot does not mutate the editable plan.
             var scriptGenerator = DbScriptGeneratorHelper.GetDbScriptGenerator(targetInterpreter);
-            result.TargetSql = scriptGenerator.GenerateSchemaScripts(SchemaInfoHelper.Clone(translatedSchema)).ToString();
+            var previewSchema = SchemaInfoHelper.Clone(translatedSchema);
+            DbConverter.MakeMigrationScriptsCreateOnly(previewSchema);
+            result.TargetSql = scriptGenerator.GenerateSchemaScripts(previewSchema).ToString();
             cancellationToken.ThrowIfCancellationRequested();
             result.TranslatedSchemaInfo = translatedSchema;
             result.IsSuccess = true;

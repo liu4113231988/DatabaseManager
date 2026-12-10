@@ -249,7 +249,7 @@ namespace SqlAnalyser.Core
 
             string events = string.Join(" OR ", script.Events);
 
-            sb.AppendLine($"CREATE OR REPLACE TRIGGER {script.Name}");
+            sb.AppendLine($"CREATE TRIGGER {script.Name}");
             sb.AppendLine($"{script.Time} {events} ON {script.TableName.NameWithSchema}");
             sb.AppendLine("FOR EACH ROW");
 

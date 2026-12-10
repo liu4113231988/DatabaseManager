@@ -66,6 +66,18 @@ namespace DatabaseInterpreter.Utility
                 return;
             }
 
+            DefineReaderColumns(table, reader, preserveIdentifierCase);
+            object[] values = new object[reader.FieldCount];
+            while (reader.Read())
+            {
+                AddReaderRow(table, reader, values);
+            }
+        }
+
+        [UnconditionalSuppressMessage("Trimming", "IL2072",
+            Justification = "Reader field types come from statically referenced providers and framework primitives.")]
+        public static void DefineReaderColumns(DataTable table, IDataReader reader, bool preserveIdentifierCase)
+        {
             int fieldCount = reader.FieldCount;
             // Migration queries project named database columns; case-distinct identifiers
             // such as PostgreSQL "Code" and "code" must retain their original spelling.
@@ -95,17 +107,16 @@ namespace DatabaseInterpreter.Utility
                 table.Columns.Add(columnName, GetColumnType(reader, i));
             }
 
-            object[] values = new object[fieldCount];
+        }
 
-            while (reader.Read())
+        public static void AddReaderRow(DataTable table, IDataReader reader, object[] values)
+        {
+            for (int i = 0; i < values.Length; i++)
             {
-                for (int i = 0; i < fieldCount; i++)
-                {
-                    values[i] = reader.IsDBNull(i) ? DBNull.Value : reader.GetValue(i);
-                }
-
-                table.Rows.Add(values);
+                values[i] = reader.IsDBNull(i) ? DBNull.Value : reader.GetValue(i);
             }
+
+            table.Rows.Add(values);
         }
 
         private static Type GetColumnType(IDataReader reader, int ordinal)

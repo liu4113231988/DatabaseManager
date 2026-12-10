@@ -14,6 +14,7 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 using static Npgsql.Replication.PgOutput.Messages.RelationMessage;
 using PgGeom = NetTopologySuite.Geometries;
@@ -118,7 +119,10 @@ namespace DatabaseInterpreter.Core
         #endregion
 
         #region Data Scripts
-        public virtual async Task<string> GenerateDataScriptsAsync(SchemaInfo schemaInfo)
+        public virtual Task<string> GenerateDataScriptsAsync(SchemaInfo schemaInfo) =>
+            GenerateDataScriptsAsync(schemaInfo, CancellationToken.None, streamForMigration: false);
+
+        public async Task<string> GenerateDataScriptsAsync(SchemaInfo schemaInfo, CancellationToken cancellationToken, bool streamForMigration)
         {
             this.CurrentTable = null;
             StringBuilder sb = new StringBuilder();
@@ -130,11 +134,29 @@ namespace DatabaseInterpreter.Core
 
             using (DbConnection connection = this.dbInterpreter.CreateConnection())
             {
+                var streamingMigration = streamForMigration && this.dbInterpreter.HasDataReadHandler;
+                if (streamingMigration)
+                    await connection.OpenAsync(cancellationToken);
+                // Keep all source reads, including counts and the ordered self-FK fallback,
+                // on the same PostgreSQL snapshot. The target write transaction is separate.
+                using var sourceSnapshot = streamingMigration && this.databaseType == DatabaseType.Postgres
+                    ? await connection.BeginTransactionAsync(IsolationLevel.RepeatableRead, cancellationToken)
+                    : null;
+
+                if (sourceSnapshot != null)
+                {
+                    using var readOnly = connection.CreateCommand();
+                    readOnly.Transaction = sourceSnapshot;
+                    readOnly.CommandText = "SET TRANSACTION READ ONLY";
+                    await readOnly.ExecuteNonQueryAsync(cancellationToken);
+                }
+
                 int tableCount = schemaInfo.Tables.Count;
                 int count = 0;
 
                 foreach (Table table in schemaInfo.Tables)
                 {
+                    cancellationToken.ThrowIfCancellationRequested();
                     this.CurrentTable = table;
                     count++;
 
@@ -152,7 +174,9 @@ namespace DatabaseInterpreter.Core
 
                     string primaryKeyColumns = primaryKey == null ? "" : string.Join(",", primaryKey.Columns.OrderBy(item => item.Order).Select(item => this.GetQuotedString(item.ColumnName)));
 
-                    long total = await this.dbInterpreter.GetTableRecordCountAsync(connection, table);
+                    long total = streamingMigration
+                        ? await this.dbInterpreter.ReadMigrationRowCountAsync(connection, table, sourceSnapshot, cancellationToken)
+                        : await this.dbInterpreter.GetTableRecordCountAsync(connection, table);
 
                     if (this.option.DataGenerateThreshold.HasValue && total > this.option.DataGenerateThreshold.Value)
                     {
@@ -164,26 +188,39 @@ namespace DatabaseInterpreter.Core
 
                     this.FeedbackInfo($"{strTableCount}Table \"{this.GetQuotedFullTableName(table)}\":record count is {total}.");
 
+                    if (streamingMigration && selfReference == null)
+                    {
+                        var copied = await this.dbInterpreter.StreamMigrationRowsAsync(connection, table, columns,
+                            primaryKeyColumns, total, sourceSnapshot, cancellationToken);
+                        RequireExpectedRows(table, total, copied);
+                        this.FeedbackInfo($"{strTableCount}Table \"{this.GetQuotedFullTableName(table)}\":data read finished.");
+                        continue;
+                    }
+
                     Dictionary<long, List<Dictionary<string, object>>> dictPagedData;
 
                     if (selfReference != null)
                     {
-                        var fkc = selfReference.Columns.FirstOrDefault();
+                        if (selfReference.Columns.Count != 1)
+                            throw new NotSupportedException($"Composite self-referencing foreign keys are not supported for {this.GetQuotedFullTableName(table)}.");
+                        var fkc = selfReference.Columns[0];
 
                         string referencedColumnName = this.GetQuotedString(fkc.ReferencedColumnName);
                         string columnName = this.GetQuotedString(fkc.ColumnName);
 
                         string strWhere = $" WHERE ({columnName} IS NULL OR {columnName}={referencedColumnName})";
 
-                        dictPagedData = await this.GetSortedPageData(connection, table as Table, primaryKeyColumns, fkc.ReferencedColumnName, fkc.ColumnName, columns, total, strWhere);
+                        dictPagedData = await this.GetSortedPageData(connection, table as Table, primaryKeyColumns, fkc.ReferencedColumnName, fkc.ColumnName, columns, total, strWhere, cancellationToken, sourceSnapshot);
+                        if (streamingMigration) RequireExpectedRows(table, total, dictPagedData.Values.Sum(rows => (long)rows.Count));
                     }
                     else
                     {
-                        dictPagedData = await this.dbInterpreter.GetPagedDataListAsync(connection, table, columns, primaryKeyColumns, total, total, pageSize);
+                        dictPagedData = await this.dbInterpreter.GetPagedDataListAsync(connection, table, columns, primaryKeyColumns, total, total, pageSize, "", cancellationToken, null);
                     }
 
                     this.FeedbackInfo($"{strTableCount}Table \"{this.GetQuotedFullTableName(table)}\":data read finished.");
 
+                    if (streamingMigration) continue;
                     GenerateScriptOutputMode scriptOutputMode = this.option.ScriptOutputMode;
 
                     if (count > 1)
@@ -231,20 +268,28 @@ namespace DatabaseInterpreter.Core
             return dataScripts;
         }
 
-        private async Task<Dictionary<long, List<Dictionary<string, object>>>> GetSortedPageData(DbConnection connection, Table table, string primaryKeyColumns, string referencedColumnName, string fkColumnName, List<TableColumn> columns, long total, string whereClause = "")
+        private void RequireExpectedRows(Table table, long expected, long read)
+        {
+            if (read != expected)
+                throw new InvalidOperationException($"Source table {this.GetQuotedFullTableName(table)} changed while reading or contains an unsupported self-reference ordering: expected {expected} rows, read {read}.");
+        }
+
+        private async Task<Dictionary<long, List<Dictionary<string, object>>>> GetSortedPageData(DbConnection connection, Table table, string primaryKeyColumns, string referencedColumnName, string fkColumnName, List<TableColumn> columns, long total, string whereClause, CancellationToken cancellationToken, DbTransaction transaction)
         {
             string quotedTableName = this.GetQuotedDbObjectNameWithSchema(table);
 
             int pageSize = this.dbInterpreter.DataBatchSize;
 
-            long batchCount = Convert.ToInt64(await this.dbInterpreter.GetScalarAsync(connection, $"SELECT COUNT(1) FROM {quotedTableName} {whereClause}"));
+            long batchCount = transaction != null
+                ? await this.dbInterpreter.ReadMigrationRowCountAsync(connection, table, transaction, cancellationToken, whereClause)
+                : Convert.ToInt64(await this.dbInterpreter.GetScalarAsync(connection, $"SELECT COUNT(1) FROM {quotedTableName} {whereClause}"));
 
-            var dictPagedData = await this.dbInterpreter.GetPagedDataListAsync(connection, table, columns, primaryKeyColumns, total, batchCount, pageSize, whereClause);
+            var dictPagedData = await this.dbInterpreter.GetPagedDataListAsync(connection, table, columns, primaryKeyColumns, total, batchCount, pageSize, whereClause, cancellationToken, transaction);
 
-            List<object> parentValues = (this.dbInterpreter.QuotationLeftChar.HasValue ?
-                dictPagedData.Values.SelectMany(item => item.Select(t => t[primaryKeyColumns.Trim(this.dbInterpreter.QuotationLeftChar.Value, this.dbInterpreter.QuotationRightChar.Value)])) :
-                dictPagedData.Values.SelectMany(item => item.Select(t => t[primaryKeyColumns]))
-                ).ToList();
+            // A self-FK may reference an alternate unique key rather than the primary key.
+            List<object> parentValues = dictPagedData.Values.SelectMany(page =>
+                page.Select(row => row[referencedColumnName])).Where(value => value != null && value is not DBNull)
+                .Distinct().ToList();
 
             if (parentValues.Count > 0)
             {
@@ -254,7 +299,7 @@ namespace DatabaseInterpreter.Core
 
                 for (long parentValuePageNumber = 1; parentValuePageNumber <= parentValuesPageCount; parentValuePageNumber++)
                 {
-                    IEnumerable<object> pagedParentValues = parentValues.Skip((int)(parentValuePageNumber - 1) * pageSize).Take(this.option.InQueryItemLimitCount);
+                    IEnumerable<object> pagedParentValues = parentValues.Skip((int)(parentValuePageNumber - 1) * this.option.InQueryItemLimitCount).Take(this.option.InQueryItemLimitCount);
 
                     var parsedValues = pagedParentValues.Select(item => this.ParseValue(parentColumn, item, true));
 
@@ -263,11 +308,14 @@ namespace DatabaseInterpreter.Core
                     whereClause = $@" WHERE ({inCondition})
                                       AND ({this.GetQuotedString(fkColumnName)}<>{this.GetQuotedString(referencedColumnName)})";
 
-                    batchCount = Convert.ToInt64(await this.dbInterpreter.GetScalarAsync(connection, $"SELECT COUNT(1) FROM {quotedTableName} {whereClause}"));
+                    cancellationToken.ThrowIfCancellationRequested();
+                    batchCount = transaction != null
+                        ? await this.dbInterpreter.ReadMigrationRowCountAsync(connection, table, transaction, cancellationToken, whereClause)
+                        : Convert.ToInt64(await this.dbInterpreter.GetScalarAsync(connection, $"SELECT COUNT(1) FROM {quotedTableName} {whereClause}"));
 
                     if (batchCount > 0)
                     {
-                        Dictionary<long, List<Dictionary<string, object>>> dictChildPagedData = await this.GetSortedPageData(connection, table, primaryKeyColumns, referencedColumnName, fkColumnName, columns, total, whereClause);
+                        Dictionary<long, List<Dictionary<string, object>>> dictChildPagedData = await this.GetSortedPageData(connection, table, primaryKeyColumns, referencedColumnName, fkColumnName, columns, total, whereClause, cancellationToken, transaction);
 
                         foreach (var kp in dictChildPagedData)
                         {
@@ -306,7 +354,6 @@ namespace DatabaseInterpreter.Core
                 sb.Append($"{this.GetQuotedString(columnName)} IN ({string.Join(",", values)})");
             }
 
-            this.CurrentTable = null;
             return sb.ToString();
         }
 

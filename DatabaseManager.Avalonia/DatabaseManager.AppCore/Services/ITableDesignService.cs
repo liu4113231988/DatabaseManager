@@ -50,6 +50,11 @@ public interface ITableDesignService
         TableDesignInfo design,
         CancellationToken cancellationToken = default);
 
+    /// <summary>执行已预览的语句；如结构已变化，拒绝保存，不生成新的执行计划。</summary>
+    Task<TableDesignSaveResult> SavePreviewAsync(
+        TableDesignScriptResult preview,
+        CancellationToken cancellationToken = default);
+
     /// <summary>
     /// 执行用户显式提供的 DDL 脚本（用于分区 ALTER 等无法可靠自动生成的场景）。
     /// 语句边界由数据库方言的分隔符确定，逐条执行。
@@ -86,20 +91,25 @@ public class TablePartitionLoadResult
 }
 
 /// <summary>表设计脚本生成结果。</summary>
-public class TableDesignScriptResult
+public sealed class TableDesignScriptResult
 {
-    public bool IsSuccess { get; set; }
+    public bool IsSuccess { get; init; }
 
-    public string ErrorMessage { get; set; } = string.Empty;
+    public string ErrorMessage { get; init; } = string.Empty;
 
     /// <summary>生成的 SQL 脚本内容（多条以分隔符连接）。</summary>
-    public string Script { get; set; } = string.Empty;
+    public string Script { get; init; } = string.Empty;
 
     /// <summary>是否包含需要执行的脚本（false 表示无改动）。</summary>
-    public bool HasScripts { get; set; }
+    public bool HasScripts { get; init; }
 
-    internal IReadOnlyList<string> Statements { get; set; } = System.Array.Empty<string>();
+    internal IReadOnlyList<string> Statements => Plan?.Statements ?? System.Array.Empty<string>();
+
+    internal TableDesignExecutionPlan? Plan { get; init; }
 }
+
+internal sealed record TableDesignExecutionPlan(string ConnectionName, string DatabaseName, string Endpoint,
+    TableDesignBaseline? Baseline, IReadOnlyList<string> Statements);
 
 /// <summary>表设计保存结果。</summary>
 public class TableDesignSaveResult

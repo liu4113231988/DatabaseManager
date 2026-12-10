@@ -1,3 +1,4 @@
+using DatabaseConverter.Core;
 using DatabaseInterpreter.Model;
 using DatabaseManager.AppCore.Models;
 using DatabaseManager.AppCore.Services;
@@ -11,6 +12,20 @@ internal static class ConvertObjectSelectionChecks
 
     public static async Task RunAsync()
     {
+        var statements = new SchemaInfo();
+        statements.Views.Add(new View
+        {
+            Name = "existing", Definition = "-- header\nCREATE /* gap */ OR\n REPLACE VIEW existing AS SELECT 'CREATE OR REPLACE' AS value;"
+        });
+        statements.Procedures.Add(new Procedure { Name = "p", Definition = "ALTER PROCEDURE p AS SELECT 1;" });
+        statements.TableTriggers.Add(new TableTrigger { Name = "tr", Definition = "CREATE OR ALTER TRIGGER tr ON t AFTER INSERT AS SELECT 1;" });
+        DbConverter.MakeMigrationScriptsCreateOnly(statements);
+        Check(statements.Views.Single().Definition.Contains("'CREATE OR REPLACE'") &&
+            statements.Views.Single().Definition.IndexOf("REPLACE", StringComparison.Ordinal) ==
+            statements.Views.Single().Definition.LastIndexOf("REPLACE", StringComparison.Ordinal) &&
+            statements.Procedures.Single().Definition.StartsWith("CREATE PROCEDURE", StringComparison.Ordinal) &&
+            !statements.TableTriggers.Single().Definition.Contains("ALTER"),
+            "只改对象的创建语句头，不应改写正文。");
         var folder = Directory.CreateTempSubdirectory("dbm-scope-");
         try
         {
@@ -219,6 +234,53 @@ internal static class ConvertObjectSelectionChecks
             Check(viewConflict.ResultType == ConvertResultType.Error && viewConflict.Message.Contains("a view")
                 && Equals(7, await Sql(dst, $"SELECT id FROM {a}.another")),
                 "同名视图应明确报告对象类别，且不得覆盖：" + viewConflict.Message);
+
+
+            // Existing and late-arriving objects must never be replaced implicitly.
+            await Sql(db, $"""
+                CREATE VIEW {a}.source_view AS SELECT 22 AS value;
+                CREATE VIEW {a}.late_view AS SELECT 33 AS value;
+                CREATE FUNCTION {a}.keep_fn() RETURNS integer LANGUAGE SQL AS $$SELECT 44$$;
+                """);
+            await Sql(dst, $"""
+                CREATE VIEW {a}.source_view AS SELECT 11 AS value;
+                CREATE FUNCTION {a}.keep_fn() RETURNS integer LANGUAGE SQL AS $$SELECT 55$$;
+                """);
+            var scriptKeys = await Service.LoadSourceObjectsAsync(source);
+            ConvertOptions ScriptObject(DatabaseObjectType type, string name) => new()
+            {
+                UseTransaction = true,
+                ObjectSelection = new(type, scriptKeys.Where(k => k.Kind == type && k.Schema == a && k.Name == name).ToHashSet())
+            };
+
+            var viewOptions = ScriptObject(DatabaseObjectType.View, "source_view");
+            var viewPreview = await Service.PreviewAsync(source, target, viewOptions);
+            Check(viewPreview.IsSuccess && !viewPreview.TargetSql.Contains("OR REPLACE", StringComparison.OrdinalIgnoreCase),
+                "预览应展示只创建、不覆盖的 SQL：" + viewPreview.Message);
+            var viewRun = await Service.ConvertAsync(source, target, ConvertMode.Schema, viewOptions,
+                targetSchemaInfo: viewPreview.TranslatedSchemaInfo);
+            Check(viewRun.ResultType == ConvertResultType.Error && viewRun.Message.Contains($"{a}.source_view") &&
+                Equals(11, await Sql(dst, $"SELECT value FROM {a}.source_view")),
+                "迁移同名视图必须报冲突并保留原定义：" + viewRun.Message);
+
+            var functionRun = await Service.ConvertAsync(source, target, ConvertMode.Schema,
+                ScriptObject(DatabaseObjectType.Function, "keep_fn"));
+            Check(functionRun.ResultType == ConvertResultType.Error &&
+                Equals(55, await Sql(dst, $"SELECT {a}.keep_fn()")),
+                "同名同签名函数必须保持原定义：" + functionRun.Message);
+
+            bool lateCreated = false;
+            var lateRun = await Service.ConvertAsync(source, target, ConvertMode.Schema,
+                ScriptObject(DatabaseObjectType.View, "late_view"), onFeedback: message =>
+                {
+                    if (lateCreated || !message.Contains("Begin to sync schema", StringComparison.Ordinal)) return;
+                    using var command = new NpgsqlCommand($"CREATE VIEW {a}.late_view AS SELECT 66 AS value", dst);
+                    command.ExecuteNonQuery();
+                    lateCreated = true;
+                });
+            Check(lateCreated && lateRun.ResultType == ConvertResultType.Error &&
+                Equals(66, await Sql(dst, $"SELECT value FROM {a}.late_view")),
+                "目标预检后新建的视图也不能被覆盖：" + lateRun.Message);
 
             await Sql(dst, $"CREATE TABLE {a}.data_only(id int)");
             var dataOnly = await Service.ConvertAsync(source, target, ConvertMode.Data, Tables("data_only"));

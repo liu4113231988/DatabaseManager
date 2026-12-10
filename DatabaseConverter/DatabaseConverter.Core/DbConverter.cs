@@ -503,6 +503,29 @@ namespace DatabaseConverter.Core
                     finally { targetInterpreterOption.ObjectFetchMode = DatabaseObjectFetchMode.Simple; }
                 }
 
+                if (!dataModeOnly && !onlyForTranslate && executeScriptOnTargetServer && targetDbType == DatabaseType.Postgres)
+                {
+                    var planned = targetSchemaInfo.Views.Cast<DatabaseObject>().Concat(targetSchemaInfo.Sequences)
+                        .ToLookup(o => (o.Schema, o.Name));
+                    if (planned.Count != 0)
+                    {
+                        if (targetConnection.State != ConnectionState.Open)
+                            await targetConnection.OpenAsync(cancellationToken);
+                        string databaseName = await RequirePostgresTargetDatabaseAsync(targetConnection,
+                            targetDbInterpreter.ConnectionInfo.Database, cancellationToken);
+                        foreach (var relation in await ReadPostgresTargetRelationsAsync(targetConnection,
+                            planned.Select(g => g.Key).ToArray(), cancellationToken))
+                        {
+                            var item = planned[relation.Key].First();
+                            bool sameKind = (item is View && relation.Kind == "v") || (item is Sequence && relation.Kind == "S");
+                            if (DbInterpreter.Setting.NotCreateIfExists && sameKind)
+                                continue;
+                            preflightSource = failureContext.FindSource(item);
+                            throw new NotSupportedException($"Target object {relation.Key.Schema}.{relation.Key.Name} already exists as {DescribePostgresRelation(relation.Kind)} in database '{databaseName}'. No objects were overwritten.");
+                        }
+                    }
+                }
+
                 // Validate the entire transfer plan before executing the first CREATE or INSERT.
                 if (!onlyForTranslate && !schemaModeOnly)
                 {
@@ -562,18 +585,37 @@ namespace DatabaseConverter.Core
                         var keys = actual.Select(o => (MigrationColumnMap.TableKey(targetDbType, o.Schema, o.Name), Signature(o))).ToHashSet();
                         planned.RemoveAll(o => keys.Contains((MigrationColumnMap.TableKey(targetDbType, o.Schema, o.Name), Signature(o))));
                     }
+                    if (targetConnection.State != ConnectionState.Open)
+                        await targetConnection.OpenAsync(cancellationToken);
+                    if (ddlSchema.Views.Count != 0)
+                        RemoveFound(ddlSchema.Views, await targetDbInterpreter.GetViewsAsync(targetConnection, new SchemaInfoFilter
+                        { ViewNames = ddlSchema.Views.Select(o => o.Name).Distinct().ToArray() }));
                     if (ddlSchema.Sequences.Count != 0)
-                        RemoveFound(ddlSchema.Sequences, await targetDbInterpreter.GetSequencesAsync(new SchemaInfoFilter
+                        RemoveFound(ddlSchema.Sequences, await targetDbInterpreter.GetSequencesAsync(targetConnection, new SchemaInfoFilter
                         { SequenceNames = ddlSchema.Sequences.Select(o => o.Name).Distinct().ToArray() }));
                     if (ddlSchema.UserDefinedTypes.Count != 0)
-                        RemoveFound(ddlSchema.UserDefinedTypes, await targetDbInterpreter.GetUserDefinedTypesAsync(new SchemaInfoFilter
+                        RemoveFound(ddlSchema.UserDefinedTypes, await targetDbInterpreter.GetUserDefinedTypesAsync(targetConnection, new SchemaInfoFilter
                         { UserDefinedTypeNames = ddlSchema.UserDefinedTypes.Select(o => o.Name).Distinct().ToArray() }));
                     if (ddlSchema.Functions.Count != 0)
-                        RemoveFound(ddlSchema.Functions, await targetDbInterpreter.GetFunctionsAsync(new SchemaInfoFilter
+                        RemoveFound(ddlSchema.Functions, await targetDbInterpreter.GetFunctionsAsync(targetConnection, new SchemaInfoFilter
                         { FunctionNames = ddlSchema.Functions.Select(o => o.Name).Distinct().ToArray(), UseStableRoutineIdentity = useRoutineSignature }));
                     if (ddlSchema.Procedures.Count != 0)
-                        RemoveFound(ddlSchema.Procedures, await targetDbInterpreter.GetProceduresAsync(new SchemaInfoFilter
+                        RemoveFound(ddlSchema.Procedures, await targetDbInterpreter.GetProceduresAsync(targetConnection, new SchemaInfoFilter
                         { ProcedureNames = ddlSchema.Procedures.Select(o => o.Name).Distinct().ToArray(), UseStableRoutineIdentity = useRoutineSignature }));
+                }
+                if (!dataModeOnly && !onlyForTranslate && ScriptObjects(ddlSchema).Any())
+                {
+                    if (ReferenceEquals(ddlSchema, targetSchemaInfo))
+                    {
+                        ddlSchema = SchemaInfoHelper.Clone(targetSchemaInfo);
+                        failureContext.TrackClone(targetSchemaInfo, ddlSchema, fromSource: false);
+                    }
+                    foreach (var item in ScriptObjects(ddlSchema))
+                    {
+                        preflightSource = failureContext.FindSource(item);
+                        MakeMigrationScriptCreateOnly(item);
+                    }
+                    preflightSource = null;
                 }
             }
             catch (NotSupportedException ex)
@@ -1032,7 +1074,7 @@ namespace DatabaseConverter.Core
                 DbScriptGenerator sourceDbScriptGenerator = DbScriptGeneratorHelper.GetDbScriptGenerator(sourceDbInterpreter);
 
                 if (readHandler != null) sourceDbInterpreter.OnDataRead += readHandler;
-                try { await sourceDbScriptGenerator.GenerateDataScriptsAsync(sourceSchemaInfo); }
+                try { await sourceDbScriptGenerator.GenerateDataScriptsAsync(sourceSchemaInfo, cancellationToken, streamForMigration: readHandler != null); }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
                     var table = sourceDbScriptGenerator.CurrentTable;

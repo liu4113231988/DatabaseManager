@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Data;
+using System.Data.Common;
 using System.Linq;
 using System.Text;
 using System.Threading;
@@ -40,35 +41,54 @@ public class DefaultTableDesignService : ITableDesignService
 
         var interpreter = CreateInterpreter(connection, databaseName);
         var dbType = ParseDatabaseType(connection.DatabaseType);
-        var design = new TableDesignInfo
-        {
-            DatabaseName = databaseName,
-            Schema = schema,
-            Name = tableName,
-            IsNew = isNew,
-        };
-
-        if (isNew)
-        {
-            // 新建表：返回空壳，UI 填充列定义。
-            return new TableDesignLoadResult { IsSuccess = true, DatabaseType = dbType.ToString(), Design = design };
-        }
-
         try
         {
-            var filter = new SchemaInfoFilter
-            {
-                Schema = schema,
-                TableNames = new[] { tableName },
-                DatabaseObjectType = DatabaseObjectType.Table
-                    | DatabaseObjectType.Column
-                    | DatabaseObjectType.PrimaryKey
-                    | DatabaseObjectType.Index
-                    | DatabaseObjectType.ForeignKey
-                    | DatabaseObjectType.Constraint,
-            };
+            using var db = interpreter.CreateConnection();
+            string endpoint = GetEndpointKey(interpreter, db);
+            if (isNew)
+                return new TableDesignLoadResult
+                {
+                    IsSuccess = true, DatabaseType = dbType.ToString(),
+                    Design = new TableDesignInfo { DatabaseName = databaseName, Schema = schema, Name = tableName, IsNew = true },
+                };
 
-            var schemaInfo = await interpreter.GetSchemaInfoAsync(filter);
+            await db.OpenAsync(cancellationToken);
+            // PostgreSQL metadata is read from a single MVCC snapshot, not six separate live versions.
+            using var snapshot = interpreter is PostgresInterpreter
+                ? await db.BeginTransactionAsync(IsolationLevel.RepeatableRead, cancellationToken)
+                : null;
+            var result = await ReadTableAsync(interpreter, db, snapshot, connectionName, endpoint,
+                databaseName, tableName, schema, cancellationToken);
+            if (snapshot is not null)
+                await snapshot.CommitAsync(cancellationToken);
+            return result;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return new TableDesignLoadResult { ErrorMessage = ex.Message };
+        }
+    }
+
+    private static async Task<TableDesignLoadResult> ReadTableAsync(DbInterpreter interpreter, DbConnection db,
+        DbTransaction? transaction, string connectionName, string endpoint, string databaseName, string tableName,
+        string? schema, CancellationToken cancellationToken)
+    {
+        var dbType = interpreter.DatabaseType;
+        var design = new TableDesignInfo { DatabaseName = databaseName, Schema = schema, Name = tableName };
+        var filter = new SchemaInfoFilter { Schema = schema, TableNames = new[] { tableName } };
+        interpreter.Option.ThrowExceptionWhenErrorOccurs = true; // Missing metadata from an error is not an empty schema.
+        try
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var schemaInfo = new SchemaInfo
+            {
+                Tables = await interpreter.GetTablesAsync(db, filter),
+                TableColumns = await interpreter.GetTableColumnsAsync(db, filter),
+                TablePrimaryKeys = await interpreter.GetTablePrimaryKeysAsync(db, filter),
+                TableForeignKeys = await interpreter.GetTableForeignKeysAsync(db, filter),
+                TableIndexes = await interpreter.GetTableIndexesAsync(db, filter),
+                TableConstraints = await interpreter.GetTableConstraintsAsync(db, filter),
+            };
 
             var table = schemaInfo.Tables.SingleOrDefault(t => string.Equals(t.Name, tableName, StringComparison.Ordinal)
                 && (string.IsNullOrEmpty(schema) || string.Equals(t.Schema, schema, StringComparison.Ordinal)));
@@ -82,7 +102,7 @@ public class DefaultTableDesignService : ITableDesignService
             design.IdentitySeed = table.IdentitySeed;
             design.IdentityIncrement = table.IdentityIncrement;
             var defaults = interpreter is SqlServerInterpreter sqlServer
-                ? (await sqlServer.GetTableDefaultValueConstraintsAsync(
+                ? (await sqlServer.GetTableDefaultValueConstraintsAsync(db,
                     new SchemaInfoFilter { Schema = table.Schema, TableNames = new[] { table.Name } }))
                     .Where(c => c.TableName == table.Name && c.Schema == table.Schema)
                     .ToDictionary(c => c.ColumnName, c => c.Name, StringComparer.Ordinal)
@@ -186,12 +206,44 @@ public class DefaultTableDesignService : ITableDesignService
                 })
                 .ToList();
 
+            design.Baseline = new TableDesignBaseline(connectionName, endpoint, databaseName, design.Schema, design.Name,
+                await ReadTableIdentityAsync(interpreter, db, transaction, design, cancellationToken),
+                TableDesignFingerprint.Capture(design));
             return new TableDesignLoadResult { IsSuccess = true, DatabaseType = dbType.ToString(), Design = design };
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
             return new TableDesignLoadResult { ErrorMessage = ex.Message };
         }
+    }
+
+    private static string GetEndpointKey(DbInterpreter interpreter, DbConnection db) =>
+        TableDesignFingerprint.Hash($"{interpreter.DatabaseType}:{db.ConnectionString}");
+
+    private static async Task<string?> ReadTableIdentityAsync(DbInterpreter interpreter, DbConnection db,
+        DbTransaction? transaction, TableDesignInfo design, CancellationToken cancellationToken)
+    {
+        if (interpreter is not PostgresInterpreter)
+            return null;
+
+        // The OID distinguishes a dropped/recreated table even when its visible metadata is identical.
+        using var command = db.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = """
+            SELECT c.oid::text
+            FROM pg_catalog.pg_class c
+            JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+            WHERE n.nspname = @schema AND c.relname = @table AND c.relkind IN ('r', 'p', 'f')
+            """;
+        foreach (var (name, value) in new[] { ("schema", design.Schema ?? ""), ("table", design.Name) })
+        {
+            var parameter = command.CreateParameter();
+            parameter.ParameterName = name;
+            parameter.Value = value;
+            command.Parameters.Add(parameter);
+        }
+        return await command.ExecuteScalarAsync(cancellationToken) as string
+            ?? throw new InvalidOperationException("找不到原表标识；请重新打开表设计器。");
     }
 
     public async Task<TablePartitionLoadResult> LoadPartitionAsync(
@@ -366,36 +418,28 @@ public class DefaultTableDesignService : ITableDesignService
             var interpreter = CreateInterpreter(connection, databaseName);
             var scriptGenerator = DbScriptGeneratorHelper.GetDbScriptGenerator(interpreter);
 
+            using var db = interpreter.CreateConnection();
+            string endpoint = GetEndpointKey(interpreter, db);
             List<string> scriptContents;
-
+            TableDesignBaseline? baseline = null;
             if (design.IsNew)
             {
+                if (design.Baseline is not null)
+                    throw new InvalidOperationException(DriftMessage);
                 scriptContents = BuildCreateScripts(scriptGenerator, design);
             }
             else
             {
-                // 加载数据库当前结构用于 diff。
-                var current = await LoadTableAsync(
-                    connectionName,
-                    databaseName,
-                    design.Name,
-                    design.Schema,
-                    isNew: false,
-                    cancellationToken);
+                baseline = design.Baseline;
+                if (baseline is null || baseline.ConnectionName != connectionName || baseline.Endpoint != endpoint
+                    || baseline.DatabaseName != databaseName || baseline.TableName != design.Name
+                    || (baseline.Schema ?? "") != (design.Schema ?? ""))
+                    throw new InvalidOperationException(DriftMessage);
 
-                if (!current.IsSuccess)
-                {
-                    return new TableDesignScriptResult { ErrorMessage = current.ErrorMessage };
-                }
-
-                design.Schema = current.Design.Schema;
-                design.Name = current.Design.Name;
+                var current = await LoadTableAsync(connectionName, databaseName, baseline.TableName, baseline.Schema,
+                    isNew: false, cancellationToken);
+                RequireBaseline(current, baseline);
                 scriptContents = BuildAlterScripts(interpreter, scriptGenerator, current.Design, design);
-            }
-
-            if (scriptContents.Count == 0)
-            {
-                return new TableDesignScriptResult { IsSuccess = true, HasScripts = false };
             }
 
             string delimiter = interpreter.ScriptsDelimiter;
@@ -406,9 +450,10 @@ public class DefaultTableDesignService : ITableDesignService
             return new TableDesignScriptResult
             {
                 IsSuccess = true,
-                HasScripts = true,
+                HasScripts = scriptContents.Count > 0,
                 Script = script,
-                Statements = scriptContents,
+                Plan = new TableDesignExecutionPlan(connectionName, databaseName, endpoint, baseline,
+                    Array.AsReadOnly(scriptContents.ToArray())),
             };
         }
         catch (Exception ex)
@@ -495,80 +540,106 @@ public class DefaultTableDesignService : ITableDesignService
         return result;
     }
 
-    public async Task<TableDesignSaveResult> SaveAsync(
-        string connectionName,
-        string databaseName,
-        TableDesignInfo design,
-        CancellationToken cancellationToken = default)
+    private const string DriftMessage = "表结构或连接已变化，或缺少原始结构。未执行任何变更；请重新打开表设计器后再修改。";
+
+    private static void RequireBaseline(TableDesignLoadResult current, TableDesignBaseline baseline)
     {
-        var result = await GenerateScriptsAsync(connectionName, databaseName, design, cancellationToken);
+        if (!current.IsSuccess)
+            throw new InvalidOperationException($"{DriftMessage} {current.ErrorMessage}");
+        if (current.Design.Baseline != baseline)
+            throw new InvalidOperationException(DriftMessage);
+    }
 
-        if (!result.IsSuccess)
-        {
-            return new TableDesignSaveResult { IsSuccess = false, ErrorMessage = result.ErrorMessage };
-        }
+    public async Task<TableDesignSaveResult> SaveAsync(
+        string connectionName, string databaseName, TableDesignInfo design, CancellationToken cancellationToken = default)
+    {
+        var preview = await GenerateScriptsAsync(connectionName, databaseName, design, cancellationToken);
+        return await SavePreviewAsync(preview, cancellationToken);
+    }
 
-        if (!result.HasScripts)
-        {
-            return new TableDesignSaveResult { IsSuccess = true, ScriptCount = 0 };
-        }
+    public async Task<TableDesignSaveResult> SavePreviewAsync(
+        TableDesignScriptResult preview, CancellationToken cancellationToken = default)
+    {
+        if (!preview.IsSuccess)
+            return new TableDesignSaveResult { ErrorMessage = preview.ErrorMessage };
+        if (preview.Plan is not { } plan)
+            return new TableDesignSaveResult { ErrorMessage = "缺少有效的预览，请重新生成。" };
+        if (plan.Statements.Count == 0)
+            return new TableDesignSaveResult { IsSuccess = true };
 
-        var connection = await _connectionService.FindSavedConnectionAsync(connectionName, cancellationToken);
+        var connection = await _connectionService.FindSavedConnectionAsync(plan.ConnectionName, cancellationToken);
         if (connection is null)
-        {
-            return new TableDesignSaveResult { IsSuccess = false, ErrorMessage = $"未找到连接 '{connectionName}'。" };
-        }
-
-        var interpreter = CreateInterpreter(connection, databaseName);
+            return new TableDesignSaveResult { ErrorMessage = $"未找到连接 '{plan.ConnectionName}'。" };
 
         try
         {
-            using var dbConnection = interpreter.CreateConnection();
-            if (dbConnection.State != ConnectionState.Open)
-            {
-                await dbConnection.OpenAsync(cancellationToken);
-            }
+            var interpreter = CreateInterpreter(connection, plan.DatabaseName);
+            using var db = interpreter.CreateConnection();
+            if (GetEndpointKey(interpreter, db) != plan.Endpoint)
+                throw new InvalidOperationException(DriftMessage);
+            await db.OpenAsync(cancellationToken);
 
-            var transaction = await dbConnection.BeginTransactionAsync(cancellationToken);
-            int count = 0;
+            bool lockTable = plan.Baseline is not null && interpreter is PostgresInterpreter;
+            // Engines without a transactional DDL exclusion lock still recheck immediately before
+            // execution. They never regenerate a plan from the current catalog.
+            if (!lockTable && plan.Baseline is { } baseline)
+                RequireBaseline(await ReadTableAsync(interpreter, db, null, plan.ConnectionName, plan.Endpoint,
+                    plan.DatabaseName, baseline.TableName, baseline.Schema, cancellationToken), baseline);
 
+            using var transaction = await db.BeginTransactionAsync(cancellationToken);
             try
             {
-                // 执行生成器的语句边界，而不是按分号/GO 拆分输入的默认值或注释。
-                foreach (var sql in result.Statements)
+                if (lockTable && plan.Baseline is { } lockedBaseline)
+                {
+                    using var command = db.CreateCommand();
+                    command.Transaction = transaction;
+                    command.CommandText = "SET LOCAL lock_timeout = '3s'";
+                    await command.ExecuteNonQueryAsync(cancellationToken);
+
+                    var table = new Table { Name = lockedBaseline.TableName, Schema = lockedBaseline.Schema };
+                    command.CommandText = $"LOCK TABLE {QuoteTable(interpreter, table)} IN ACCESS EXCLUSIVE MODE NOWAIT";
+                    try
+                    {
+                        await command.ExecuteNonQueryAsync(cancellationToken);
+                    }
+                    catch (DbException ex)
+                    {
+                        throw new InvalidOperationException("无法锁定原表，可能有其他会话在使用或更改该表。未执行变更；请重试或重新打开设计器。", ex);
+                    }
+
+                    RequireBaseline(await ReadTableAsync(interpreter, db, transaction, plan.ConnectionName, plan.Endpoint,
+                        plan.DatabaseName, lockedBaseline.TableName, lockedBaseline.Schema, cancellationToken), lockedBaseline);
+                }
+
+                int count = 0;
+                foreach (var sql in plan.Statements)
                 {
                     if (string.IsNullOrWhiteSpace(sql))
                         continue;
 
-                    var commandInfo = new CommandInfo
+                    var exec = await interpreter.ExecuteNonQueryAsync(db, new CommandInfo
                     {
                         CommandText = sql.Trim().TrimEnd(';'),
                         Transaction = transaction,
                         CancellationToken = cancellationToken,
-                    };
-
-                    var exec = await interpreter.ExecuteNonQueryAsync(dbConnection, commandInfo);
+                    });
                     if (exec is not null && exec.HasError)
-                    {
-                        throw new Exception(exec.Message);
-                    }
-
+                        throw new InvalidOperationException(exec.Message);
                     count++;
                 }
 
                 await transaction.CommitAsync(cancellationToken);
-
                 return new TableDesignSaveResult { IsSuccess = true, ScriptCount = count };
             }
             catch
             {
-                try { await transaction.RollbackAsync(cancellationToken); } catch { /* 忽略 */ }
+                try { await transaction.RollbackAsync(CancellationToken.None); } catch { /* 保留原始错误 */ }
                 throw;
             }
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            return new TableDesignSaveResult { IsSuccess = false, ErrorMessage = ex.Message };
+            return new TableDesignSaveResult { ErrorMessage = ex.Message };
         }
     }
 

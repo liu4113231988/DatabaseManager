@@ -765,13 +765,14 @@ namespace DatabaseInterpreter.Core
             }
         }
 
-        public async Task<DataTable> GetDataTableAsync(
-            DbConnection dbConnection,
-            string sql,
-            CancellationToken cancellationToken,
-            bool ignoreSchema = false,
-            int? commandTimeoutSeconds = null,
-            bool preserveIdentifierCase = false)
+        public Task<DataTable> GetDataTableAsync(
+            DbConnection dbConnection, string sql, CancellationToken cancellationToken,
+            bool ignoreSchema = false, int? commandTimeoutSeconds = null, bool preserveIdentifierCase = false) =>
+            GetDataTableCoreAsync(dbConnection, sql, cancellationToken, commandTimeoutSeconds, preserveIdentifierCase, null);
+
+        private async Task<DataTable> GetDataTableCoreAsync(
+            DbConnection dbConnection, string sql, CancellationToken cancellationToken,
+            int? commandTimeoutSeconds, bool preserveIdentifierCase, DbTransaction transaction)
         {
             if (this.DatabaseType == DatabaseType.Oracle)
             {
@@ -780,12 +781,13 @@ namespace DatabaseInterpreter.Core
 
             if (dbConnection.State != ConnectionState.Open)
             {
-                await dbConnection.OpenAsync();
+                await dbConnection.OpenAsync(cancellationToken);
             }
 
             using var cmd = dbConnection.CreateCommand();
 
             cmd.CommandText = sql;
+            cmd.Transaction = transaction;
             cmd.CommandTimeout = commandTimeoutSeconds ?? Setting.CommandTimeout;
 
             // 必须显式释放 reader/command，否则 Npgsql 等驱动会认为同一连接上仍有命令在执行。
@@ -816,7 +818,27 @@ namespace DatabaseInterpreter.Core
             return await this.GetPagedDataTableAsync(connection, table, columns, orderColumns, pageSize, pageNumber, CancellationToken.None, whereClause);
         }
 
-        public async Task<DataTable> GetPagedDataTableAsync(DbConnection connection, Table table, List<TableColumn> columns, string orderColumns, int pageSize, long pageNumber, CancellationToken cancellationToken, string whereClause = "")
+        public Task<DataTable> GetPagedDataTableAsync(DbConnection connection, Table table, List<TableColumn> columns, string orderColumns, int pageSize, long pageNumber, CancellationToken cancellationToken, string whereClause = "") =>
+            GetPagedDataTableCoreAsync(connection, table, columns, orderColumns, pageSize, pageNumber, cancellationToken, whereClause, null);
+
+        private async Task<DataTable> GetPagedDataTableCoreAsync(DbConnection connection, Table table, List<TableColumn> columns, string orderColumns, int pageSize, long pageNumber, CancellationToken cancellationToken, string whereClause, DbTransaction transaction)
+        {
+            var (quotedTableName, columnNames) = await GetDataProjectionAsync(connection, table, columns);
+            if (columnNames.Count == 0) return new DataTable();
+
+            string pagedSql = this.GetSqlForPagination(quotedTableName, string.Join(",", columnNames), orderColumns, whereClause, pageNumber, pageSize);
+            DataTable dt = await this.GetDataTableCoreAsync(connection, pagedSql, cancellationToken, null, preserveIdentifierCase: true, transaction);
+            if (dt.Columns.Cast<DataColumn>().Any(item => item.ColumnName == RowNumberColumnName)
+                && !columns.Any(item => item.Name == RowNumberColumnName))
+            {
+                dt.Columns.Remove(RowNumberColumnName);
+            }
+
+            ApplyColumnMetadata(dt, columns);
+            return dt;
+        }
+
+        private async Task<(string TableName, List<string> ColumnNames)> GetDataProjectionAsync(DbConnection connection, Table table, List<TableColumn> columns)
         {
             string quotedTableName = this.GetQuotedDbObjectNameWithSchema(table as DatabaseObject);
 
@@ -947,36 +969,71 @@ namespace DatabaseInterpreter.Core
                 columnNames.Add(columnName);
             }
 
-            if (columnNames.Count == 0)
-            {
-                return new DataTable();
-            }
+            return (quotedTableName, columnNames);
+        }
 
-            string strColumnNames = string.Join(",", columnNames);
-
-            string pagedSql = this.GetSqlForPagination(quotedTableName, strColumnNames, orderColumns, whereClause, pageNumber, pageSize);
-
-            DataTable dt = await this.GetDataTableAsync(connection, pagedSql, cancellationToken, preserveIdentifierCase: true);
-
-            var dtColumns = dt.Columns.OfType<DataColumn>();
-
-            if (dtColumns.Any(item => item.ColumnName == RowNumberColumnName)
-                && !columns.Any(item => item.Name == RowNumberColumnName))
-            {
-                dt.Columns.Remove(RowNumberColumnName);
-            }
-
-            foreach (var col in dtColumns)
+        private static void ApplyColumnMetadata(DataTable table, List<TableColumn> columns)
+        {
+            foreach (DataColumn col in table.Columns)
             {
                 TableColumn tc = columns.FirstOrDefault(item => item.Name == col.ColumnName);
-
                 if (tc != null)
-                {
                     col.ExtendedProperties.Add(nameof(DataTypeInfo), new DataTypeInfo() { DataType = tc.DataType });
-                }
+            }
+        }
+
+        internal bool HasDataReadHandler => this.OnDataRead != null;
+
+        internal async Task<long> ReadMigrationRowCountAsync(DbConnection connection, Table table, DbTransaction transaction, CancellationToken cancellationToken, string whereClause = "")
+        {
+            using var command = connection.CreateCommand();
+            command.Transaction = transaction;
+            command.CommandTimeout = Setting.CommandTimeout;
+            string countFunction = this.DatabaseType == DatabaseType.SqlServer ? "COUNT_BIG" : "COUNT";
+            command.CommandText = $"SELECT {countFunction}(1) FROM {GetQuotedDbObjectNameWithSchema(table)} {whereClause}";
+            return Convert.ToInt64(await command.ExecuteScalarAsync(cancellationToken), CultureInfo.InvariantCulture);
+        }
+
+        internal async Task<long> StreamMigrationRowsAsync(DbConnection connection, Table table, List<TableColumn> columns,
+            string orderColumns, long total, DbTransaction transaction, CancellationToken cancellationToken)
+        {
+            var onDataRead = this.OnDataRead ?? throw new InvalidOperationException("No migration consumer is attached.");
+            var (quotedTableName, projection) = await GetDataProjectionAsync(connection, table, columns);
+            if (projection.Count == 0)
+                throw new InvalidOperationException($"No readable columns were found for {quotedTableName}.");
+            if (this.DatabaseType == DatabaseType.Oracle)
+                GeometryUtility.Hook();
+            using var command = connection.CreateCommand();
+            command.Transaction = transaction;
+            command.CommandTimeout = Setting.CommandTimeout;
+            command.CommandText = $"SELECT {string.Join(",", projection)} FROM {quotedTableName}"
+                + (string.IsNullOrWhiteSpace(orderColumns) ? "" : $" ORDER BY {orderColumns}");
+
+            using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            using var schema = new DataTable { CaseSensitive = true };
+            DataTableHelper.DefineReaderColumns(schema, reader, preserveIdentifierCase: true);
+            ApplyColumnMetadata(schema, columns);
+            var values = new object[reader.FieldCount];
+            long copied = 0;
+            var batchSize = Math.Max(1, this.DataBatchSize);
+            while (true)
+            {
+                using DataTable batch = schema.Clone();
+                while (batch.Rows.Count < batchSize && await reader.ReadAsync(cancellationToken))
+                    DataTableHelper.AddReaderRow(batch, reader, values);
+                if (batch.Rows.Count == 0) break;
+                cancellationToken.ThrowIfCancellationRequested();
+                if (batch.Rows.Count > total - copied)
+                    throw new InvalidOperationException($"Source table {quotedTableName} produced more rows than its initial count of {total}.");
+                await onDataRead(new TableDataReadInfo
+                {
+                    Table = table, Columns = columns, TotalCount = total, DataTable = batch
+                });
+                copied += batch.Rows.Count;
+                if (batch.Rows.Count < batchSize) break;
             }
 
-            return dt;
+            return copied;
         }
 
         public async Task<(long, DataTable)> GetPagedDataTableAsync(Table table, string orderColumns, int pageSize, long pageNumber, string whereClause = "", bool isForView = false, List<TableColumn> columns = null)
@@ -1017,7 +1074,10 @@ namespace DatabaseInterpreter.Core
             return (total, dt);
         }
 
-        public async Task<Dictionary<long, List<Dictionary<string, object>>>> GetPagedDataListAsync(DbConnection connection, Table table, List<TableColumn> columns, string primaryKeyColumns, long total, long batchCount, int pageSize, string whereClause = "")
+        public Task<Dictionary<long, List<Dictionary<string, object>>>> GetPagedDataListAsync(DbConnection connection, Table table, List<TableColumn> columns, string primaryKeyColumns, long total, long batchCount, int pageSize, string whereClause = "") =>
+            GetPagedDataListAsync(connection, table, columns, primaryKeyColumns, total, batchCount, pageSize, whereClause, CancellationToken.None, null);
+
+        internal async Task<Dictionary<long, List<Dictionary<string, object>>>> GetPagedDataListAsync(DbConnection connection, Table table, List<TableColumn> columns, string primaryKeyColumns, long total, long batchCount, int pageSize, string whereClause, CancellationToken cancellationToken, DbTransaction transaction)
         {
             var dictPagedData = new Dictionary<long, List<Dictionary<string, object>>>();
 
@@ -1025,7 +1085,8 @@ namespace DatabaseInterpreter.Core
 
             for (long pageNumber = 1; pageNumber <= pageCount; pageNumber++)
             {
-                DataTable dataTable = await this.GetPagedDataTableAsync(connection, table, columns, primaryKeyColumns, pageSize, pageNumber, whereClause);
+                cancellationToken.ThrowIfCancellationRequested();
+                DataTable dataTable = await this.GetPagedDataTableCoreAsync(connection, table, columns, primaryKeyColumns, pageSize, pageNumber, cancellationToken, whereClause, transaction);
 
                 List<Dictionary<string, object>> rows = this.ConvertDataTableToDictionaryList(dataTable, columns);
 

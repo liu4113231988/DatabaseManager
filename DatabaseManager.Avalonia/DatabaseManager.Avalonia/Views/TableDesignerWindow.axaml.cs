@@ -83,22 +83,26 @@ public partial class TableDesignerWindow : Window
 
         // 先生成预览并对破坏性 DDL 二次确认，避免删除列/约束被误点保存后直接执行。
         await _vm.GeneratePreviewCommand.ExecuteAsync(null);
-        if (!string.IsNullOrEmpty(_vm.PreviewScript) && ContainsDestructiveDdl(_vm.PreviewScript))
+        var preview = _vm.PreparedPreview;
+        if (preview is null || !preview.HasScripts)
+            return;
+
+        if (ContainsDestructiveDdl(preview.Script))
         {
             bool confirmed = await ConfirmDialog.ShowAsync(
                 this,
                 "确认执行结构变更",
-                "预览脚本包含 DROP COLUMN / DROP CONSTRAINT / DROP TABLE / DROP INDEX 等破坏性语句，执行后可能无法恢复。\n\n"
-                + _vm.PreviewScript);
+                "预览脚本包含 删除列、约束、表、索引等破坏性语句，执行后可能无法恢复。\n\n"
+                + preview.Script);
             if (!confirmed)
                 return;
         }
 
-        await _vm.SaveCommand.ExecuteAsync(null);
+        await _vm.SaveCommand.ExecuteAsync(preview);
     }
 
     private static bool ContainsDestructiveDdl(string script)
-        => Regex.IsMatch(script, @"\bDROP\s+(COLUMN|CONSTRAINT|TABLE|INDEX|PARTITION)\b", RegexOptions.IgnoreCase);
+        => Regex.IsMatch(script, @"\bDROP\s+(COLUMN|CONSTRAINT|TABLE|INDEX|PARTITION|FOREIGN\s+KEY|PRIMARY\s+KEY|CHECK|KEY)\b", RegexOptions.IgnoreCase);
 
     private async void ApplyPartitionScript_Click(object? sender, RoutedEventArgs e)
     {
