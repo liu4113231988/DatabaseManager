@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using System.Globalization;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using DatabaseInterpreter.Core;
@@ -23,6 +24,11 @@ public partial class ConvertViewModel : ToolViewModelBase
     private TaskRun? _currentRun;
     private bool _schemaMappingsLoaded;
     private SchemaInfo? _previewSchema;
+    private string _previewPreflightSummary = string.Empty;
+    private ConnectionItem? _previewTarget;
+    private int _previewGeneration;
+    private CancellationTokenSource? _previewRenderDelay;
+    private string _originalPreviewSql = "";
     private List<SchemaMappingInfo> _previewMappings = new();
 
     /// <summary>全部已保存连接（源/目标下拉共用）。</summary>
@@ -45,9 +51,6 @@ public partial class ConvertViewModel : ToolViewModelBase
 
     [ObservableProperty]
     private ConvertModeOption? _selectedMode;
-
-    [ObservableProperty]
-    private bool _executeOnTargetServer = true;
 
     [ObservableProperty]
     private bool _useTransaction;
@@ -95,6 +98,7 @@ public partial class ConvertViewModel : ToolViewModelBase
         TargetEndpoint = new ConvertEndpointChoice(convertService);
         SourceEndpoint.ScopeChanged += OnSourceScopeChanged;
         TargetEndpoint.ScopeChanged += ResetSchemaMappings;
+        TargetEndpoint.ScopeChanged += NotifyOptionCapabilities;
 
         Modes = new[]
         {
@@ -126,11 +130,32 @@ public partial class ConvertViewModel : ToolViewModelBase
     partial void OnSourceConnectionChanged(ConnectionItem? oldValue, ConnectionItem? newValue)
     {
         SourceEndpoint.SetProfile(newValue);
+        NotifyOptionCapabilities();
     }
 
     partial void OnTargetConnectionChanged(ConnectionItem? oldValue, ConnectionItem? newValue)
     {
         TargetEndpoint.SetProfile(newValue);
+    }
+
+    private static DatabaseType ConnectionType(ConnectionItem? connection) =>
+        Enum.TryParse<DatabaseType>(connection?.DatabaseType, ignoreCase: true, out var type) ? type : DatabaseType.Unknown;
+    public bool CanUseBulkCopy => CanVerifyAfterConvert && (ConnectionType(TargetConnection) is
+        DatabaseType.SqlServer or DatabaseType.MySql or DatabaseType.Postgres or DatabaseType.Oracle ||
+        ConnectionType(TargetConnection) == DatabaseType.Sqlite && ConnectionType(SourceConnection) == DatabaseType.Sqlite);
+    public bool CanVerifyAfterConvert => SelectedMode?.Value is ConvertMode.Data or ConvertMode.SchemaAndData;
+    public bool CanContinueOnObjectError => !IsDataOnly && !UseTransaction;
+    public bool CanCreateTargetSchema => !IsDataOnly && UseAdvancedSchemaMappings &&
+        ConnectionType(TargetConnection) is DatabaseType.SqlServer or DatabaseType.Postgres or DatabaseType.KingbaseES;
+
+    partial void OnUseTransactionChanged(bool value) => OnPropertyChanged(nameof(CanContinueOnObjectError));
+
+    private void NotifyOptionCapabilities()
+    {
+        OnPropertyChanged(nameof(CanUseBulkCopy));
+        OnPropertyChanged(nameof(CanVerifyAfterConvert));
+        OnPropertyChanged(nameof(CanContinueOnObjectError));
+        OnPropertyChanged(nameof(CanCreateTargetSchema));
     }
 
     private void ResetSchemaMappings()
@@ -145,7 +170,7 @@ public partial class ConvertViewModel : ToolViewModelBase
 
     /// <summary>加载 Schema 映射（自动映射 + 可编辑）。</summary>
     [RelayCommand]
-    private async Task LoadSchemaMappingsAsync()
+    private async Task LoadSchemaMappingsAsync(CancellationToken cancellationToken)
     {
         if (IsBusy || !UseAdvancedSchemaMappings || !TryGetEndpoints(out var source, out var target))
             return;
@@ -155,7 +180,7 @@ public partial class ConvertViewModel : ToolViewModelBase
 
         try
         {
-            var result = await _convertService.LoadSchemaMappingsAsync(source, target);
+            var result = await _convertService.LoadSchemaMappingsAsync(source, target, cancellationToken);
 
             if (!result.IsSuccess)
             {
@@ -175,6 +200,10 @@ public partial class ConvertViewModel : ToolViewModelBase
 
             _schemaMappingsLoaded = true;
             StatusMessage = $"已加载 Schema 映射：{SchemaMappings.Count} 条（源库 {result.SourceSchemas.Count} 个 Schema / 目标库 {result.TargetSchemas.Count} 个 Schema）。";
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            StatusMessage = "已取消加载 Schema 映射。";
         }
         catch (Exception ex)
         {
@@ -222,8 +251,15 @@ public partial class ConvertViewModel : ToolViewModelBase
 
     private void InvalidatePreview()
     {
+        _previewGeneration++;
+        CancelPendingPreviewRender();
+        _originalPreviewSql = "";
         _previewCompleted = false;
         _previewSchema = null;
+        _previewPreflightSummary = string.Empty;
+        _previewTarget = null;
+        foreach (var column in PreviewTables.SelectMany(table => table.Columns))
+            column.PropertyChanged -= OnPreviewColumnChanged;
         HasPreview = false;
         PreviewSql = string.Empty;
         PreviewMessage = IsDataOnly ? "仅数据模式没有结构预览。请选择「仅结构」或「结构 + 数据」。"
@@ -234,7 +270,7 @@ public partial class ConvertViewModel : ToolViewModelBase
 
     /// <summary>生成转换预览（目标 Schema 结构，不执行转换）。</summary>
     [RelayCommand]
-    private async Task PreviewAsync()
+    private async Task PreviewAsync(CancellationToken cancellationToken)
     {
         if (IsBusy) return;
         if (!TryGetEndpoints(out var source, out var target))
@@ -257,6 +293,7 @@ public partial class ConvertViewModel : ToolViewModelBase
         IsPreviewing = true;
         StatusMessage = string.Empty;
         InvalidatePreview();
+        var generation = _previewGeneration;
         PreviewMessage = "正在生成 Schema 预览...";
 
         // 预览在后台线程执行：Progress 在创建时捕获 UI 上下文，逐条封送回 UI 线程实时追加日志。
@@ -274,34 +311,48 @@ public partial class ConvertViewModel : ToolViewModelBase
                 source,
                 target,
                 options,
-                CollectFeedback);
+                CollectFeedback,
+                cancellationToken);
 
+            if (generation != _previewGeneration) return;
+            cancellationToken.ThrowIfCancellationRequested();
+            if (result.IsCanceled) throw new OperationCanceledException(cancellationToken);
             if (!result.IsSuccess)
             {
                 // 错误详情只写入转换日志（保持多行可读），状态栏只给简短提示，避免单独占据一块面板。
                 StatusMessage = "生成预览失败，详见转换日志。";
                 PreviewMessage = StatusMessage;
-                AppendLog(result.Message);
+                if (!result.Logs.Contains(result.Message))
+                    AppendLog(result.Message);
                 return;
             }
 
             _previewSchema = result.TranslatedSchemaInfo;
+            _previewPreflightSummary = result.TargetPreflightSummary;
+            _previewTarget = target.Clone();
             PopulatePreviewTables(_previewSchema);
             SelectedPreviewTable = PreviewTables.FirstOrDefault();
-            PreviewSql = result.TargetSql;
+            PreviewSql = _originalPreviewSql = result.TargetSql;
             PreviewMessage = PreviewTables.Count == 0
                 ? "本次未选择表，请查看「目标 SQL」。预览不会写入目标库。"
-                : "可编辑表列。目标 SQL 是生成预览时的快照，执行时按编辑后的列重新生成。";
+                : "可编辑目标列定义；目标 SQL 随修改更新，列名不可修改。";
+            AddPreflightSummary();
             // 即使 0 表也标记为预览成功（避免 NeedPreview 分支重复触发形成死循环）。
             _previewCompleted = true;
             HasPreview = true;
-            StatusMessage = PreviewTables.Count == 0
+            StatusMessage = _previewPreflightSummary.Length > 0 ? _previewPreflightSummary : PreviewTables.Count == 0
                 ? "已生成所选对象的结构预览；此范围没有表列可编辑。"
                 : result.Message;
-            AppendLog(StatusMessage);
+        }
+        catch (OperationCanceledException)
+        {
+            if (generation != _previewGeneration) return;
+            InvalidatePreview();
+            StatusMessage = PreviewMessage = "已取消 Schema 预览。";
         }
         catch (Exception ex)
         {
+            if (generation != _previewGeneration) return;
             StatusMessage = "生成预览失败，详见转换日志。";
             PreviewMessage = StatusMessage;
             AppendLog(ex.ToString());
@@ -313,28 +364,148 @@ public partial class ConvertViewModel : ToolViewModelBase
         }
     }
 
-    /// <summary>从当前预览编辑状态重建目标 Schema（将预览列编辑写回翻译结构）。</summary>
-    private SchemaInfo? BuildEditedTargetSchema()
+    private void OnPreviewColumnChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
     {
-        if (_previewSchema is null)
-            return null;
-
-        var schemaInfo = SchemaInfoHelper.Clone(_previewSchema);
-        var edits = PreviewTables.SelectMany(table => table.Columns)
-            .ToDictionary(edit => (edit.SourceColumn.Schema, edit.SourceColumn.TableName, edit.Name));
-        foreach (var column in schemaInfo.TableColumns)
+        if (_previewTarget is not { } target || !HasPreview) return;
+        CancelPendingPreviewRender();
+        if (SynchronizationContext.Current is null)
         {
-            if (!edits.TryGetValue((column.Schema, column.TableName, column.Name), out var edit))
-                continue;
-
-            column.DataType = edit.DataType;
-            column.MaxLength = edit.MaxLength;
-            column.Precision = edit.Precision;
-            column.Scale = edit.Scale;
-            column.DefaultValue = string.IsNullOrEmpty(edit.DefaultValue) ? null : edit.DefaultValue;
+            UpdateEditedPreview(target, out _);
+            return;
         }
 
-        return schemaInfo;
+        // Don't render an entire migration script for every keystroke, or leave
+        // the old SQL visible while a draft has changed.
+        PreviewSql = "";
+        PreviewMessage = "正在检查修改并更新目标 SQL…";
+        var delay = new CancellationTokenSource();
+        _previewRenderDelay = delay;
+        _ = RenderPreviewAfterPauseAsync(delay, target, _previewGeneration);
+    }
+
+    private void CancelPendingPreviewRender()
+    {
+        var pending = _previewRenderDelay;
+        _previewRenderDelay = null;
+        pending?.Cancel();
+    }
+
+    private async Task RenderPreviewAfterPauseAsync(CancellationTokenSource delay, ConnectionItem target, int generation)
+    {
+        try
+        {
+            await Task.Delay(TimeSpan.FromMilliseconds(180), delay.Token);
+            if (ReferenceEquals(delay, _previewRenderDelay) && generation == _previewGeneration)
+                UpdateEditedPreview(target, out _);
+        }
+        catch (OperationCanceledException) when (delay.IsCancellationRequested) { }
+        finally
+        {
+            if (ReferenceEquals(delay, _previewRenderDelay))
+                _previewRenderDelay = null;
+            delay.Dispose();
+        }
+    }
+
+    // UI updates and Execute use the same renderer/validation. If a pending cell contains
+    // invalid text, never carry forward a previously valid SQL or an older schema.
+    private bool TryBuildEditedTargetSchema(ConnectionItem target, out SchemaInfo? schemaInfo)
+    {
+        CancelPendingPreviewRender();
+        if (UpdateEditedPreview(target, out schemaInfo)) return true;
+        StatusMessage = PreviewMessage;
+        return false;
+    }
+
+    private bool UpdateEditedPreview(ConnectionItem target, out SchemaInfo? schemaInfo)
+    {
+        schemaInfo = null;
+        if (_previewSchema is null) return true;
+
+        try
+        {
+            var plan = SchemaInfoHelper.Clone(_previewSchema);
+            var edits = PreviewTables.SelectMany(table => table.Columns)
+                .ToDictionary(edit => (edit.SourceColumn.Schema, edit.SourceColumn.TableName, edit.Name));
+            bool changed = false;
+            foreach (var column in plan.TableColumns)
+            {
+                if (!edits.TryGetValue((column.Schema, column.TableName, column.Name), out var edit))
+                    continue;
+
+                var original = edit.SourceColumn;
+                var identity = string.Join(".", new[] { column.Schema, column.TableName, column.Name }
+                    .Where(value => !string.IsNullOrEmpty(value)));
+                if (!TryReadPreviewInteger(edit.MaxLengthText, out var length)
+                    || !TryReadPreviewInteger(edit.PrecisionText, out var precision)
+                    || !TryReadPreviewInteger(edit.ScaleText, out var scale))
+                    return SetInvalidPreview($"{identity}：长度、精度和小数位应为整数，留空表示采用默认值。");
+
+                var type = edit.DataType?.Trim() ?? "";
+                var defaultValue = string.IsNullOrWhiteSpace(edit.DefaultValue) ? null : edit.DefaultValue.Trim();
+                if (string.Equals(type, original.DataType?.Trim() ?? "", StringComparison.Ordinal)
+                    && length == original.MaxLength && precision == original.Precision && scale == original.Scale
+                    && string.Equals(defaultValue, string.IsNullOrWhiteSpace(original.DefaultValue) ? null : original.DefaultValue.Trim(),
+                        StringComparison.Ordinal))
+                    continue;
+
+                if (type.Length == 0 && !string.IsNullOrWhiteSpace(original.DataType))
+                    return SetInvalidPreview($"{identity}：目标数据类型不能为空。");
+
+                column.DataType = string.Equals(type, original.DataType?.Trim() ?? "", StringComparison.Ordinal)
+                    ? original.DataType : type;
+                column.MaxLength = length;
+                column.Precision = precision;
+                column.Scale = scale;
+                if (!string.Equals(defaultValue, string.IsNullOrWhiteSpace(original.DefaultValue) ? null : original.DefaultValue.Trim(),
+                    StringComparison.Ordinal))
+                {
+                    column.DefaultValue = defaultValue;
+                    // A manual override is target SQL, not source catalog literal metadata.
+                    column.UseRawDefaultExpression = true;
+                }
+
+                if (_convertService.ValidatePreviewColumnEdit(target, original, column) is { } error)
+                    return SetInvalidPreview($"{identity}：{error}");
+
+                changed = true;
+            }
+
+            PreviewSql = changed ? _convertService.RenderPreviewSql(target, plan) : _originalPreviewSql;
+            PreviewMessage = PreviewTables.Count == 0
+                ? "本次未选择表，请查看「目标 SQL」。预览不会写入目标库。"
+                : changed ? "目标 SQL 已按当前编辑更新；预览不会写入目标库。"
+                    : "可编辑目标列定义；目标 SQL 随修改更新，列名不可修改。";
+            AddPreflightSummary();
+            schemaInfo = plan;
+            return true;
+        }
+        catch (Exception ex)
+        {
+            return SetInvalidPreview($"无法生成目标 SQL：{ex.Message}");
+        }
+    }
+
+    private void AddPreflightSummary()
+    {
+        if (_previewPreflightSummary.Length > 0)
+            PreviewMessage = $"{_previewPreflightSummary} {PreviewMessage}";
+    }
+
+    private bool SetInvalidPreview(string message)
+    {
+        PreviewSql = string.Empty;
+        PreviewMessage = message;
+        return false;
+    }
+
+    private static bool TryReadPreviewInteger(string? text, out long? parsed)
+    {
+        parsed = null;
+        if (string.IsNullOrWhiteSpace(text)) return true;
+        if (!long.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out var number)) return false;
+        parsed = number;
+        return true;
     }
 
     /// <summary>填充预览表集合（从翻译后的 SchemaInfo）。</summary>
@@ -360,16 +531,18 @@ public partial class ConvertViewModel : ToolViewModelBase
 
             foreach (var column in columns)
             {
-                previewTable.Columns.Add(new SchemaPreviewColumn
+                var previewColumn = new SchemaPreviewColumn
                 {
                     Name = column.Name,
                     DataType = column.DataType ?? string.Empty,
-                    MaxLength = column.MaxLength,
-                    Precision = column.Precision,
-                    Scale = column.Scale,
+                    MaxLengthText = column.MaxLength?.ToString(CultureInfo.InvariantCulture) ?? "",
+                    PrecisionText = column.Precision?.ToString(CultureInfo.InvariantCulture) ?? "",
+                    ScaleText = column.Scale?.ToString(CultureInfo.InvariantCulture) ?? "",
                     DefaultValue = column.DefaultValue ?? string.Empty,
                     SourceColumn = column,
-                });
+                };
+                previewColumn.PropertyChanged += OnPreviewColumnChanged;
+                previewTable.Columns.Add(previewColumn);
             }
 
             PreviewTables.Add(previewTable);
@@ -382,6 +555,8 @@ public partial class ConvertViewModel : ToolViewModelBase
     {
         CancelConnectionRefresh();
         LoadSourceObjectsCommand.Cancel();
+        LoadSchemaMappingsCommand.Cancel();
+        PreviewCommand.Cancel();
         if (_currentRun is not { State: TaskRunState.Running } run)
         {
             return;
@@ -413,9 +588,12 @@ public partial class ConvertViewModel : ToolViewModelBase
         InvalidatePreviewIfMappingsChanged();
         if (NeedPreview && SelectedMode.Value != ConvertMode.Data && !_previewCompleted)
         {
-            await PreviewAsync();
+            await PreviewCommand.ExecuteAsync(null);
             return;
         }
+
+        if (!TryBuildEditedTargetSchema(target, out var editedSchema))
+            return;
 
         IsBusy = true;
         StatusMessage = string.Empty;
@@ -428,7 +606,6 @@ public partial class ConvertViewModel : ToolViewModelBase
 
         var options = BuildOptions();
         options.NeedPreview = false;
-        var editedSchema = mode == ConvertMode.Data ? null : BuildEditedTargetSchema();
 
         // 经任务中心登记：窗口中途关闭后任务仍可观测/取消。
         IsConverting = true;
@@ -465,7 +642,8 @@ public partial class ConvertViewModel : ToolViewModelBase
 
                 if (result.IsCanceled)
                 {
-                    StatusMessage = "转换已取消。";
+                    StatusMessage = result.Message;
+                    run.ResultSummary = result.Message;
                     AppendLog(StatusMessage);
                     throw new OperationCanceledException(ct);
                 }
@@ -475,14 +653,14 @@ public partial class ConvertViewModel : ToolViewModelBase
                     throw new InvalidOperationException(result.Message);
                 }
 
-                StatusMessage = result.Message;
-                AppendLog(result.Message);
-                run.ResultSummary = result.Message;
+                StatusMessage = result.ResultType == ConvertResultType.Warning ? $"有警告：{result.Message}" : result.Message;
+                AppendLog(StatusMessage);
+                run.ResultSummary = StatusMessage;
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                StatusMessage = "转换失败，详见转换日志。";
-                AppendLog(ex.Message);
+                StatusMessage = "转换失败，详见日志。若目标不是原子提交，请核对已写入的对象和数据后再重试。";
+                AppendLog($"错误：{ex.Message}");
                 throw;
             }
             finally
@@ -498,12 +676,12 @@ public partial class ConvertViewModel : ToolViewModelBase
     {
         return new ConvertOptions
         {
-            ExecuteScriptOnTargetServer = ExecuteOnTargetServer,
+            ExecuteScriptOnTargetServer = true,
             UseTransaction = UseTransaction,
-            BulkCopy = BulkCopy,
-            ContinueWhenErrorOccurs = ContinueWhenErrorOccurs,
-            CreateSchemaIfNotExists = CreateSchemaIfNotExists,
-            VerifyMode = VerifyAfterConvert ? ConvertVerifyMode.Checksum : ConvertVerifyMode.None,
+            BulkCopy = CanUseBulkCopy && BulkCopy,
+            ContinueWhenErrorOccurs = CanContinueOnObjectError && ContinueWhenErrorOccurs,
+            CreateSchemaIfNotExists = CanCreateTargetSchema && CreateSchemaIfNotExists,
+            VerifyMode = CanVerifyAfterConvert && VerifyAfterConvert ? ConvertVerifyMode.Checksum : ConvertVerifyMode.None,
             NeedPreview = NeedPreview,
             ObjectSelection = CaptureObjectSelection(),
             SourceSchema = CurrentSourceSchema,

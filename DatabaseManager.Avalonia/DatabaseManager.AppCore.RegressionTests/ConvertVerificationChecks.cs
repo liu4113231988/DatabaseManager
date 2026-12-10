@@ -6,6 +6,7 @@ using DatabaseInterpreter.Core;
 using DatabaseInterpreter.Model;
 using DatabaseManager.AppCore.Models;
 using DatabaseManager.AppCore.Services;
+using DatabaseManager.AppCore.ViewModels;
 using Microsoft.Data.Sqlite;
 
 internal static class ConvertVerificationChecks
@@ -67,6 +68,7 @@ internal static class ConvertVerificationChecks
                 "行数不一致时应给出明确提示：" + rowCountMismatch[0].Message);
 
             await CheckConversionResultsAsync(folder, sourcePath);
+            await CheckEditedPreviewAsync(folder);
 
             Console.WriteLine("Convert verification checks passed: row count, checksum and first-difference location.");
         }
@@ -76,6 +78,54 @@ internal static class ConvertVerificationChecks
             try { Directory.Delete(folder, true); }
             catch (IOException) { Console.WriteLine("Temporary SQLite files are still held by the provider: " + folder); }
         }
+    }
+
+    private static async Task CheckEditedPreviewAsync(string folder)
+    {
+        var source = new ConnectionItem { DatabaseType = "Sqlite", Database = Path.Combine(folder, "preview-source.db") };
+        var target = new ConnectionItem { DatabaseType = "Sqlite", Database = Path.Combine(folder, "preview-target.db") };
+        await CreateDatabaseAsync(source.Database, "CREATE TABLE edit_me (id integer PRIMARY KEY, flag integer DEFAULT 0);");
+        await CreateDatabaseAsync(target.Database, "PRAGMA user_version = 1;");
+        var service = new DefaultConvertService();
+        var taskCenter = new DefaultTaskCenterService();
+        var vm = new ConvertViewModel(new ProfileDbConnectionService(null!), service, taskCenter)
+            { SourceConnection = source, TargetConnection = target, UseTransaction = true };
+        vm.SelectedMode = vm.Modes.Single(mode => mode.Value == ConvertMode.Schema);
+        await vm.PreviewCommand.ExecuteAsync(null);
+
+        Check(vm.HasPreview && vm.PreviewTables.Count == 1 && vm.PreviewSql.Contains("edit_me"), "未生成可编辑结构预览。");
+        var edit = vm.PreviewTables.Single().Columns.Single(c => c.Name == "flag");
+        var length = edit.MaxLengthText;
+        edit.MaxLengthText = "not-a-number";
+        Check(vm.PreviewSql.Length == 0 && vm.PreviewMessage.Contains("整数"), "非法数字不能保留之前的 SQL。");
+        await vm.ExecuteCommand.ExecuteAsync(null);
+        Check(taskCenter.Runs.Count == 0, "非法预览不应开始任务。");
+
+        edit.MaxLengthText = length;
+        var dataType = edit.DataType;
+        edit.DataType = "integer; SELECT 1";
+        Check(vm.PreviewSql.Length == 0 && vm.PreviewMessage.Contains("基础类型名"), "数据类型字段不能混入 SQL。");
+        edit.DataType = dataType;
+        edit.DefaultValue = "1; SELECT 1";
+        Check(vm.PreviewSql.Length == 0 && vm.PreviewMessage.Contains("单个 SQL 表达式"), "默认值字段不能包含多个语句。");
+        edit.DefaultValue = "(1) CHECK (flag = 1)";
+        Check(vm.PreviewSql.Length == 0, "默认值字段不能暗中增加列约束。");
+
+        edit.DefaultValue = "29";
+        Check(vm.PreviewSql.Contains("29") && vm.PreviewSql.Contains("flag"), "编辑默认值后 SQL 必须更新。");
+        await using var targetDb = new SqliteConnection($"Data Source={target.Database}");
+        await targetDb.OpenAsync();
+        await using var command = targetDb.CreateCommand();
+        command.CommandText = "SELECT count(*) FROM sqlite_master WHERE name = 'edit_me'";
+        Check(Equals(0L, await command.ExecuteScalarAsync()), "刷新 SQL 不得写目标库。");
+
+        var finished = new TaskCompletionSource<TaskRun>(TaskCreationOptions.RunContinuationsAsynchronously);
+        taskCenter.TaskFinished += run => finished.TrySetResult(run);
+        await vm.ExecuteCommand.ExecuteAsync(null);
+        var result = await finished.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        Check(result.State == TaskRunState.Completed, "编辑后的预览未能执行：" + result.ResultSummary);
+        command.CommandText = "INSERT INTO edit_me(id) VALUES (1); SELECT flag FROM edit_me;";
+        Check(Equals(29L, await command.ExecuteScalarAsync()), "实际执行的默认值应与编辑后的预览一致。");
     }
 
     private static async Task CheckPostgresMigrationSnapshotAsync(string connectionString)

@@ -75,7 +75,7 @@ public class DefaultTaskCenterService : ITaskCenterService
 
             if (run.Cts.IsCancellationRequested)
             {
-                Finalize(run, TaskRunState.Cancelled, "任务已取消。");
+                Finalize(run, TaskRunState.Cancelled, string.IsNullOrEmpty(run.ResultSummary) ? "任务已取消。" : run.ResultSummary);
             }
             else
             {
@@ -85,7 +85,7 @@ public class DefaultTaskCenterService : ITaskCenterService
         }
         catch (OperationCanceledException)
         {
-            Finalize(run, TaskRunState.Cancelled, "任务已取消。");
+            Finalize(run, TaskRunState.Cancelled, string.IsNullOrEmpty(run.ResultSummary) ? "任务已取消。" : run.ResultSummary);
         }
         catch (Exception ex)
         {

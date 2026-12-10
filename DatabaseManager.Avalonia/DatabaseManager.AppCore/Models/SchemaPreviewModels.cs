@@ -1,6 +1,8 @@
+using CommunityToolkit.Mvvm.ComponentModel;
 using System.Collections.Generic;
 using System.Linq;
 using DatabaseInterpreter.Model;
+using DatabaseInterpreter.Utility;
 
 namespace DatabaseManager.AppCore.Models;
 
@@ -27,6 +29,9 @@ public class ConvertPreviewResult
 
     /// <summary>生成时的只读目标 SQL 快照，不执行。</summary>
     public string TargetSql { get; set; } = string.Empty;
+
+    /// <summary>只读预检警告。无警告不代表 SQL 已执行验证。</summary>
+    public string TargetPreflightSummary { get; set; } = string.Empty;
 
     /// <summary>预览过程日志。</summary>
     public List<string> Logs { get; } = new();
@@ -57,38 +62,37 @@ public class SchemaMappingLoadResult
 /// Schema 预览列定义（UI 可编辑的列信息）。
 /// 对应 <c>frmSchemaPreviewer</c> 的列网格行：列名 / 目标数据类型 / 长度 / 精度 / 小数位 / 默认值 / 当前内容最大长度。
 /// </summary>
-public class SchemaPreviewColumn
+public partial class SchemaPreviewColumn : ObservableObject
 {
-    /// <summary>列名（只读）。</summary>
-    public string Name { get; set; } = string.Empty;
+    public string Name { get; init; } = string.Empty;
 
-    /// <summary>目标数据类型（可编辑）。</summary>
-    public string DataType { get; set; } = string.Empty;
+    [ObservableProperty]
+    private string _dataType = string.Empty;
 
-    /// <summary>长度（可编辑）。</summary>
-    public long? MaxLength { get; set; }
+    // Preserve invalid text until validation. Nullable numeric grid bindings can keep the
+    // previous property value after parse errors, which would otherwise execute a stale edit.
+    [ObservableProperty]
+    private string _maxLengthText = string.Empty;
 
-    /// <summary>精度（可编辑）。</summary>
-    public long? Precision { get; set; }
+    [ObservableProperty]
+    private string _precisionText = string.Empty;
 
-    /// <summary>小数位（可编辑）。</summary>
-    public long? Scale { get; set; }
+    [ObservableProperty]
+    private string _scaleText = string.Empty;
 
-    /// <summary>默认值（可编辑）。</summary>
-    public string DefaultValue { get; set; } = string.Empty;
+    [ObservableProperty]
+    private string _defaultValue = string.Empty;
 
-    /// <summary>当前列内容最大长度（可选，用于长度校验提示）。</summary>
-    public long? CurrentContentMaxLength { get; set; }
+    internal TableColumn SourceColumn { get; init; } = null!;
 
-    /// <summary>长度是否过短（MaxLength 小于当前内容最大长度时标红）。</summary>
-    public bool IsLengthTooShort =>
-        CurrentContentMaxLength.HasValue
-        && MaxLength.HasValue
-        && MaxLength != -1
-        && MaxLength < CurrentContentMaxLength;
+    public string? TypeEditRestriction => SourceColumn is not { } column ? null
+        : DataTypeHelper.IsUserDefinedType(column) ? "自定义类型不能在转换预览中改写。"
+        : column.IsComputed || column.IsGeneratedAlways ? "生成列的类型及参数不能在转换预览中改写。"
+        : null;
 
-    /// <summary>原始列引用（用于回写编辑结果到 SchemaInfo）。</summary>
-    public TableColumn SourceColumn { get; set; } = null!;
+    public string? DefaultEditRestriction => SourceColumn is { } column &&
+        (column.IsIdentity || column.IsGeneratedAlways || column.IsComputed)
+        ? "标识列或生成列的默认值不能在转换预览中修改。" : null;
 }
 
 /// <summary>

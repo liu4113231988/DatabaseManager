@@ -61,6 +61,8 @@ public class DefaultConvertService : IConvertService
     {
         options ??= new ConvertOptions();
         var result = new ConvertResult { Mode = mode };
+        bool targetPhaseStarted = false;
+        bool targetPhaseCompleted = false;
 
         try
         {
@@ -114,10 +116,11 @@ public class DefaultConvertService : IConvertService
 
             converter.Subscribe(new FeedbackObserver(result, onFeedback));
 
+            targetPhaseStarted = options.ExecuteScriptOnTargetServer;
             Feedback(result, onFeedback, "开始转换...");
             var convertResult = await converter.Convert(cancellationToken, schemaInfo, null, targetSchemaInfo,
                 useExactSourceSchema: options.ObjectSelection != null || options.SourceSchema != null);
-            cancellationToken.ThrowIfCancellationRequested();
+            targetPhaseCompleted = targetPhaseStarted && convertResult.InfoType != DbConvertResultInfoType.Error;
 
             result.ResultType = convertResult.InfoType switch
             {
@@ -131,9 +134,9 @@ public class DefaultConvertService : IConvertService
             if (options.VerifyMode != ConvertVerifyMode.None
                 && options.ExecuteScriptOnTargetServer
                 && (scriptMode & GenerateScriptMode.Data) != 0
-                && convertResult.InfoType != DbConvertResultInfoType.Error
-                && !cancellationToken.IsCancellationRequested)
+                && convertResult.InfoType != DbConvertResultInfoType.Error)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 await ApplyVerificationAsync(result, sourceInterpreter, targetInterpreter, schemaInfo,
                     option.SchemaMappings, options.VerifyMode, onFeedback, cancellationToken);
             }
@@ -144,7 +147,11 @@ public class DefaultConvertService : IConvertService
         {
             result.IsCanceled = true;
             result.ResultType = ConvertResultType.Warning;
-            result.Message = "转换已取消。";
+            result.Message = targetPhaseCompleted
+                ? "已取消转换后校验；目标端执行阶段已完成，请勿直接重跑。"
+                : targetPhaseStarted
+                    ? "转换已取消；目标端可能已有变更，请核对后再重试。"
+                    : "转换已取消，未进入目标端执行阶段。";
             return result;
         }
         catch (Exception ex)
@@ -230,16 +237,29 @@ public class DefaultConvertService : IConvertService
                 throw new InvalidOperationException("未生成目标 Schema。");
 
             cancellationToken.ThrowIfCancellationRequested();
-            // Generators may normalize constraint/index names. Work on a clone
-            // so this read-only SQL snapshot does not mutate the editable plan.
-            var scriptGenerator = DbScriptGeneratorHelper.GetDbScriptGenerator(targetInterpreter);
-            var previewSchema = SchemaInfoHelper.Clone(translatedSchema);
-            DbConverter.MakeMigrationScriptsCreateOnly(previewSchema);
-            result.TargetSql = scriptGenerator.GenerateSchemaScripts(previewSchema).ToString();
+            result.TargetSql = RenderPreviewSql(targetInterpreter, translatedSchema);
+            if (targetDbType == DatabaseType.Postgres)
+            {
+                try
+                {
+                    var conflicts = await DbConverter.PreviewPostgresTargetConflictsAsync(targetInterpreter, translatedSchema, cancellationToken);
+                    if (conflicts.Count > 0)
+                    {
+                        result.TargetPreflightSummary = $"目标有 {conflicts.Count} 个重名冲突，执行前请处理。详见转换日志。";
+                        foreach (var conflict in conflicts) Feedback(result, onFeedback, conflict);
+                    }
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    result.TargetPreflightSummary = "无法核对目标库重名，仍可查看 SQL。详见转换日志。";
+                    Feedback(result, onFeedback, $"目标预检未完成：{ex.Message}");
+                }
+            }
             cancellationToken.ThrowIfCancellationRequested();
             result.TranslatedSchemaInfo = translatedSchema;
             result.IsSuccess = true;
-            result.ResultType = convertResult.InfoType == DbConvertResultInfoType.Warnning ? ConvertResultType.Warning : ConvertResultType.Information;
+            result.ResultType = convertResult.InfoType == DbConvertResultInfoType.Warnning || result.TargetPreflightSummary.Length > 0
+                ? ConvertResultType.Warning : ConvertResultType.Information;
             result.Message = convertResult.Message ?? $"预览生成完成，共 {result.TranslatedSchemaInfo?.Tables?.Count ?? 0} 张表。";
             Feedback(result, onFeedback, result.Message);
 
@@ -261,6 +281,144 @@ public class DefaultConvertService : IConvertService
             Feedback(result, onFeedback, ex.ToString());
             return result;
         }
+    }
+
+    public string RenderPreviewSql(ConnectionItem target, SchemaInfo targetSchemaInfo) =>
+        RenderPreviewSql(CreatePreviewInterpreter(target), targetSchemaInfo);
+
+    private static string RenderPreviewSql(DbInterpreter interpreter, SchemaInfo targetSchemaInfo)
+    {
+        // Target generation may normalize index/constraint names. Keep the plan immutable.
+        var previewSchema = SchemaInfoHelper.Clone(targetSchemaInfo);
+        DbConverter.MakeMigrationScriptsCreateOnly(previewSchema);
+        return DbScriptGeneratorHelper.GetDbScriptGenerator(interpreter).GenerateSchemaScripts(previewSchema).ToString();
+    }
+
+    private static DbInterpreter CreatePreviewInterpreter(ConnectionItem target)
+    {
+        if (!Enum.TryParse<DatabaseType>(target.DatabaseType, true, out var type) || !Enum.IsDefined(type))
+            throw new NotSupportedException($"不支持目标数据库类型：{target.DatabaseType}");
+        return CreateInterpreter(target, type);
+    }
+
+    public string? ValidatePreviewColumnEdit(ConnectionItem target, TableColumn original, TableColumn edited)
+    {
+        var interpreter = CreatePreviewInterpreter(target);
+        string type = edited.DataType ?? "";
+        bool typeChanged = !string.Equals(type, original.DataType, StringComparison.Ordinal);
+        bool lengthChanged = original.MaxLength != edited.MaxLength;
+        bool precisionChanged = original.Precision != edited.Precision;
+        bool scaleChanged = original.Scale != edited.Scale;
+        bool parametersChanged = lengthChanged || precisionChanged || scaleChanged;
+        if (typeChanged || parametersChanged)
+        {
+            if (DataTypeHelper.IsUserDefinedType(original))
+                return "自定义类型不能在转换预览中改写。";
+            if (original.IsComputed || original.IsGeneratedAlways)
+                return "生成列的类型及参数不能在转换预览中改写。";
+            // If the existing dialect declaration embeds its own arguments, keep it intact
+            // unless the user explicitly switches to a catalog base name and separate fields.
+            var name = type.ToLowerInvariant();
+            var spec = interpreter.GetDataTypeSpecification(name);
+            if (spec is null)
+                return "请输入目标库支持的基础类型名，长度、精度和小数位应填在对应列。";
+            if (typeChanged && interpreter.DatabaseType == DatabaseType.MySql && name is "enum" or "set")
+                return "ENUM/SET 需要定义取值清单，不能只修改类型名。";
+            var args = (spec.Args ?? "").Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+            bool Has(string arg) => args.Contains(arg, StringComparer.OrdinalIgnoreCase);
+            string? Check(bool changed, long? value, string arg, string label)
+            {
+                if (!changed) return null;
+                if (!Has(arg)) return $"类型 {type} 不使用{label}。";
+                if (!value.HasValue) return null;
+                if (arg == "length" && value.Value == -1)
+                    return spec.AllowMax || spec.Optional && interpreter.DatabaseType == DatabaseType.Postgres
+                        ? null : $"类型 {type} 不支持无限长度。";
+                var range = DataTypeManager.GetArgumentRange(spec, arg);
+                long n = value.Value;
+                if (arg == "length" && interpreter.DatabaseType == DatabaseType.SqlServer && name is "nchar" or "nvarchar")
+                {
+                    if ((n & 1) != 0) return "SQL Server Unicode 长度按字节保存，必须为偶数。";
+                    n /= 2;
+                }
+                long min = range?.Min ?? (arg is "length" or "precision" ? 1L : 0L);
+                long max = range?.Max ?? int.MaxValue;
+                return n < min || n > max ? $"{label}超出类型 {type} 的范围（{min} 到 {max}）。" : null;
+            }
+            var error = Check(lengthChanged || typeChanged && Has("length"), edited.MaxLength, "length", "长度")
+                ?? Check(precisionChanged || typeChanged && Has("precision"), edited.Precision, "precision", "精度")
+                ?? Check(scaleChanged || typeChanged && Has("scale"), edited.Scale, "scale", "小数位");
+            if (error != null) return error;
+            if (Has("precision") && Has("scale") && edited.Scale > edited.Precision
+                && interpreter.DatabaseType is not (DatabaseType.Postgres or DatabaseType.Oracle))
+                return "小数位不能大于精度。";
+            if (parametersChanged && !typeChanged &&
+                string.Equals(interpreter.ParseDataType(original), interpreter.ParseDataType(edited), StringComparison.Ordinal))
+                return "目标 SQL 不会使用这项参数；请填写该类型支持的参数。";
+        }
+
+        if (!string.Equals(original.DefaultValue, edited.DefaultValue, StringComparison.Ordinal))
+        {
+            if (edited.IsIdentity || edited.IsGeneratedAlways || !string.IsNullOrWhiteSpace(edited.ComputeExp))
+                return "标识列或生成列的默认值不能在转换预览中修改。";
+            if (!string.IsNullOrWhiteSpace(edited.DefaultValue))
+            {
+                if (!IsSingleDefaultExpression(edited.DefaultValue))
+                    return "默认值应为单个 SQL 表达式，不能包含多条语句、注释或未配对的括号/引号。";
+                // SQL Server emits defaults separately as table constraints. Other generators
+                // can omit particular engine/type combinations; don't accept invisible overrides.
+                if (interpreter.DatabaseType != DatabaseType.SqlServer &&
+                    !interpreter.ParseColumn(new Table { Name = edited.TableName, Schema = edited.Schema }, edited)
+                        .Contains(" DEFAULT ", StringComparison.OrdinalIgnoreCase))
+                    return "当前目标类型或表达式不能在转换中生成默认值。";
+            }
+        }
+
+        return null;
+    }
+
+    // This is a structural check, not a dialect compiler. Keep string literals (including
+    // semicolons and escaped quotes) intact; defer engine-specific expression semantics.
+    private static bool IsSingleDefaultExpression(string expression)
+    {
+        int depth = 0;
+        char quote = '\0';
+        for (int i = 0; i < expression.Length; i++)
+        {
+            char c = expression[i];
+            char next = i + 1 < expression.Length ? expression[i + 1] : '\0';
+            if (c == '\0') return false;
+            if (quote != '\0')
+            {
+                if (c == quote)
+                {
+                    if (next == quote) i++;
+                    else quote = '\0';
+                }
+                continue;
+            }
+            if (c is '\'' or '"' or '`') quote = c;
+            else if (c == '[') quote = ']';
+            else if (c == '(') depth++;
+            else if (c == ')' && --depth < 0) return false;
+            else if (c == ';' || c == ',' && depth == 0 || c == '-' && next == '-' || c == '/' && next == '*')
+                return false;
+            else if (depth == 0 && (char.IsLetter(c) || c == '_'))
+            {
+                int start = i;
+                while (i + 1 < expression.Length && (char.IsLetterOrDigit(expression[i + 1]) || expression[i + 1] is '_' or '$'))
+                    i++;
+                // A paired expression may be followed by a second column clause even
+                // without a semicolon, e.g. "(1) CHECK (...)". It isn't a default.
+                var keyword = expression[start..(i + 1)].ToUpperInvariant();
+                if (keyword is "ALTER" or "CREATE" or "DROP" or "ADD" or "CONSTRAINT" or "REFERENCES"
+                    or "CHECK" or "PRIMARY" or "UNIQUE" or "FOREIGN" or "GENERATED" or "IDENTITY" or "COMMENT" or "COLLATE")
+                    return false;
+                if (keyword == "NOT" && expression.AsSpan(i + 1).TrimStart().StartsWith("NULL", StringComparison.OrdinalIgnoreCase))
+                    return false;
+            }
+        }
+        return depth == 0 && quote == '\0';
     }
 
     public Task<IReadOnlyList<ConvertObjectKey>> LoadSourceObjectsAsync(ConnectionItem source,

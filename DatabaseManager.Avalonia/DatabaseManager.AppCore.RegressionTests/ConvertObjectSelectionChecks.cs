@@ -61,6 +61,7 @@ internal static class ConvertObjectSelectionChecks
             Check(!vm.HasPreview && vm.PreviewMessage.Contains("尚未生成"), "预览页初次打开应提示如何生成。");
             await vm.LoadSourceObjectsCommand.ExecuteAsync(null);
             vm.ObjectSearch = "skip_";
+            Check(vm.ObjectScopeSummary.Contains("搜索隐藏 3 个"), "搜索隐藏的已勾选源对象必须明确告知用户。");
             vm.ClearVisibleObjectsCommand.Execute(null);
             vm.ObjectSearch = "";
             Check(vm.VisibleSourceObjects.Count == 6 && vm.VisibleSourceObjects.Count(o => o.IsSelected) == 3,
@@ -82,6 +83,15 @@ internal static class ConvertObjectSelectionChecks
                 "只选视图时没有表格，仍应展示目标 SQL。");
             Check(Equals(0L, await Sqlite(target, "SELECT COUNT(*) FROM sqlite_master WHERE type IN ('table','view','trigger')")),
                 "预览不得创建任何对象。");
+            Check(!vm.CanUseBulkCopy && !vm.CanVerifyAfterConvert,
+                "仅结构模式不应启用数据批量和内容校验选项。");
+            vm.UseTransaction = true;
+            Check(!vm.CanContinueOnObjectError, "使用事务时不应启用自动继续。");
+            vm.ObjectSearch = "keep_";
+            vm.ClearAllObjectsCommand.Execute(null);
+            vm.ObjectSearch = "";
+            Check(vm.VisibleSourceObjects.All(o => !o.IsSelected) && vm.ObjectScopeSummary.Contains("已勾选 0") && !vm.HasPreview,
+                "全部清空应同时清理搜索之外的勾选和旧预览。");
 
             var chosen = Specific("keep_tbl", "keep_v");
             var preview = await Service.PreviewAsync(source, target, chosen);
@@ -102,6 +112,22 @@ internal static class ConvertObjectSelectionChecks
             Check(Equals(2L, await Sqlite(target,
                 "SELECT count(*) FROM sqlite_master WHERE name IN ('keep_tbl','keep_v','skip_tbl','skip_v','keep_tr','skip_tr')")),
                 "未选表、视图或触发器被写入目标库。");
+
+            var canceledTarget = new ConnectionItem
+            {
+                DatabaseType = "Sqlite", Database = Path.Combine(folder.FullName, "cancel_verify.db")
+            };
+            await Sqlite(canceledTarget, "PRAGMA user_version = 1");
+            using var verifyCancel = new CancellationTokenSource();
+            var canceledVerification = await Service.ConvertAsync(source, canceledTarget, ConvertMode.SchemaAndData,
+                Specific("keep_tbl"), message =>
+                {
+                    if (message.StartsWith("正在校验转换结果", StringComparison.Ordinal))
+                        verifyCancel.Cancel();
+                }, cancellationToken: verifyCancel.Token);
+            Check(canceledVerification.IsCanceled && canceledVerification.Message.Contains("目标端执行阶段已完成") &&
+                Equals(1L, await Sqlite(canceledTarget, "SELECT COUNT(*) FROM keep_tbl")),
+                "取消后置校验不能被描述成数据已回滚：" + canceledVerification.Message);
 
             var triggerOnly = await Service.ConvertAsync(source, target, ConvertMode.Schema, Specific("keep_tr"));
             Check(triggerOnly.ResultType == ConvertResultType.Information, "应能给目标已有表单独迁移触发器：" + triggerOnly.Message);
@@ -255,8 +281,11 @@ internal static class ConvertObjectSelectionChecks
 
             var viewOptions = ScriptObject(DatabaseObjectType.View, "source_view");
             var viewPreview = await Service.PreviewAsync(source, target, viewOptions);
-            Check(viewPreview.IsSuccess && !viewPreview.TargetSql.Contains("OR REPLACE", StringComparison.OrdinalIgnoreCase),
-                "预览应展示只创建、不覆盖的 SQL：" + viewPreview.Message);
+            Check(viewPreview.IsSuccess && viewPreview.ResultType == ConvertResultType.Warning &&
+                viewPreview.TargetPreflightSummary.Contains("1 个重名") && viewPreview.Logs.Any(line => line.Contains($"\"{a}\".\"source_view\"")) &&
+                !viewPreview.TargetSql.Contains("OR REPLACE", StringComparison.OrdinalIgnoreCase) &&
+                Equals(11, await Sql(dst, $"SELECT value FROM {a}.source_view")),
+                "只读预览应提示目标已存在的视图、展示不覆盖的 SQL 并保留旧定义：" + viewPreview.Message);
             var viewRun = await Service.ConvertAsync(source, target, ConvertMode.Schema, viewOptions,
                 targetSchemaInfo: viewPreview.TranslatedSchemaInfo);
             Check(viewRun.ResultType == ConvertResultType.Error && viewRun.Message.Contains($"{a}.source_view") &&

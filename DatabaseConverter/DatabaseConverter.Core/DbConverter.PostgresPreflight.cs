@@ -1,3 +1,5 @@
+using DatabaseInterpreter.Core;
+using DatabaseInterpreter.Model;
 using System;
 using System.Collections.Generic;
 using System.Data.Common;
@@ -9,6 +11,53 @@ namespace DatabaseConverter.Core
 {
     public partial class DbConverter
     {
+        /// <summary>
+        /// Check the live PostgreSQL catalog for create-name collisions in the already translated
+        /// target schema, without creating schemas, executing DDL, or changing session settings.
+        /// This does not validate routine signatures, child objects, or dependencies.
+        /// </summary>
+        public static async Task<IReadOnlyList<string>> PreviewPostgresTargetConflictsAsync(
+            DbInterpreter targetInterpreter, SchemaInfo translatedSchema, CancellationToken cancellationToken)
+        {
+            ArgumentNullException.ThrowIfNull(targetInterpreter);
+            ArgumentNullException.ThrowIfNull(translatedSchema);
+            cancellationToken.ThrowIfCancellationRequested();
+            if (targetInterpreter.DatabaseType != DatabaseType.Postgres)
+                throw new ArgumentException("A PostgreSQL target interpreter is required.", nameof(targetInterpreter));
+
+            var plan = translatedSchema.Tables.Select(t => (Key: (Schema: t.Schema ?? "", Name: t.Name), Kind: "table"))
+                .Concat(translatedSchema.Views.Select(v => (Key: (Schema: v.Schema ?? "", Name: v.Name), Kind: "view")))
+                .Concat(translatedSchema.Sequences.Select(s => (Key: (Schema: s.Schema ?? "", Name: s.Name), Kind: "sequence")))
+                .ToLookup(o => o.Key, o => o.Kind);
+            if (plan.Count == 0)
+                return Array.Empty<string>();
+
+            var skipExisting = DbInterpreter.Setting.NotCreateIfExists;
+            using var connection = targetInterpreter.CreateConnection();
+            await connection.OpenAsync(cancellationToken);
+            var database = await RequirePostgresTargetDatabaseAsync(connection,
+                targetInterpreter.ConnectionInfo.Database, cancellationToken);
+            var relations = await ReadPostgresTargetRelationsAsync(connection, plan.Select(g => g.Key).ToArray(), cancellationToken);
+            string Quote(string value) => "\"" + value.Replace("\"", "\"\"") + "\"";
+            string DisplayName((string Schema, string Name) key) =>
+                string.IsNullOrEmpty(key.Schema) ? Quote(key.Name) : Quote(key.Schema) + "." + Quote(key.Name);
+
+            var diagnostics = new List<string>();
+            foreach (var entry in plan.Where(g => g.Count() > 1))
+                diagnostics.Add($"Multiple selected objects map to {DisplayName(entry.Key)} in database '{database}' ({string.Join(", ", entry)}).");
+
+            foreach (var relation in relations)
+            {
+                var kinds = plan[relation.Key];
+                bool MatchesKind(string planned) => (planned, relation.Kind) is
+                    ("table", "r" or "p") or ("view", "v") or ("sequence", "S");
+                if (skipExisting && kinds.All(MatchesKind))
+                    continue;
+                diagnostics.Add($"Target object {DisplayName(relation.Key)} already exists as {DescribePostgresRelation(relation.Kind)} in database '{database}'.");
+            }
+            return diagnostics;
+        }
+
         private static async Task<string> RequirePostgresTargetDatabaseAsync(DbConnection connection, string expected,
             CancellationToken cancellationToken)
         {
@@ -52,6 +101,8 @@ namespace DatabaseConverter.Core
 
         private static string DescribePostgresRelation(string kind) => kind switch
         {
+            "r" => "a table",
+            "p" => "a partitioned table",
             "v" => "a view",
             "m" => "a materialized view",
             "f" => "a foreign table",

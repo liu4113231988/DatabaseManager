@@ -14,7 +14,11 @@ public partial class ConvertViewModel
     private string? CurrentSourceSchema => UseAdvancedSchemaMappings ? null : SourceEndpoint.SelectedSchema?.Name;
     private string? CurrentTargetSchema => UseAdvancedSchemaMappings ? null : TargetEndpoint.SelectedSchema?.Name;
 
-    partial void OnUseAdvancedSchemaMappingsChanged(bool value) => OnSourceScopeChanged();
+    partial void OnUseAdvancedSchemaMappingsChanged(bool value)
+    {
+        OnSourceScopeChanged();
+        NotifyOptionCapabilities();
+    }
 
     private void OnSourceScopeChanged()
     {

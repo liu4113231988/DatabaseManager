@@ -4,6 +4,7 @@ using Avalonia.Controls.Templates;
 using Avalonia.Input.Platform;
 using Avalonia.Interactivity;
 using Avalonia.Threading;
+using Avalonia.VisualTree;
 using DatabaseManager.AppCore.Models;
 using DatabaseManager.AppCore.ViewModels;
 
@@ -19,10 +20,16 @@ public partial class ConvertWindow : Window
     private readonly ConvertViewModel? _vm;
     private bool _closeConfirmed;
     private bool _logScrollPending;
+    private bool _configurationCollapsed;
+    private GridLength _configurationHeight;
+    private GridLength _contentHeight;
 
     public ConvertWindow()
     {
         InitializeComponent();
+        // Keep the last log lines at the bottom of a full viewport, not above a blank screen.
+        LogEditor.Options.AllowScrollBelowDocument = false;
+        PreviewSqlEditor.Options.AllowScrollBelowDocument = false;
     }
 
     public ConvertWindow(ConvertViewModel vm) : this()
@@ -54,6 +61,8 @@ public partial class ConvertWindow : Window
     {
         _vm?.CancelConnectionRefresh();
         _vm?.LoadSourceObjectsCommand.Cancel();
+        _vm?.PreviewCommand.Cancel();
+        _vm?.LoadSchemaMappingsCommand.Cancel();
         _vm?.CancelEndpointMetadata();
         base.OnClosed(e);
 
@@ -74,10 +83,12 @@ public partial class ConvertWindow : Window
 
         if (e.Action == NotifyCollectionChangedAction.Add && e.NewItems is { } items)
         {
+            bool follow = IsAtLogTail();
             var document = LogEditor.Document;
             var separator = document.TextLength == 0 ? string.Empty : Environment.NewLine;
             document.Insert(document.TextLength, separator + string.Join(Environment.NewLine, items.Cast<string>()));
-            ScrollLogsToEnd();
+            if (follow)
+                ScrollLogsToEnd();
         }
         else
         {
@@ -90,6 +101,7 @@ public partial class ConvertWindow : Window
         if (e.PropertyName == nameof(ConvertViewModel.IsConverting) && _vm is { IsConverting: true })
         {
             MainTabs.SelectedItem = LogTab;
+            SetConfigurationCollapsed(true);
         }
         else if (e.PropertyName == nameof(ConvertViewModel.PreviewSql) && _vm is not null)
         {
@@ -99,7 +111,44 @@ public partial class ConvertWindow : Window
         {
             PreviewContentTabs.SelectedIndex = _vm.PreviewTables.Count == 0 ? 1 : 0;
             MainTabs.SelectedItem = PreviewTab;
+            SetConfigurationCollapsed(true);
         }
+    }
+
+    private void ToggleConfiguration_Click(object? sender, RoutedEventArgs e)
+    {
+        SetConfigurationCollapsed(!_configurationCollapsed);
+    }
+
+    private void SetConfigurationCollapsed(bool collapsed)
+    {
+        if (_configurationCollapsed == collapsed)
+            return;
+
+        var configRow = WorkspaceLayout.RowDefinitions[0];
+        var contentRow = WorkspaceLayout.RowDefinitions[2];
+
+        if (collapsed)
+        {
+            // Preserve user-adjusted proportions when expanding again.
+            _configurationHeight = configRow.Height;
+            _contentHeight = contentRow.Height;
+            configRow.MinHeight = 0;
+            configRow.Height = new GridLength(0);
+            contentRow.Height = new GridLength(1, GridUnitType.Star);
+        }
+        else
+        {
+            configRow.MinHeight = 102;
+            configRow.Height = _configurationHeight;
+            contentRow.Height = _contentHeight;
+        }
+
+        ConfigurationPanel.IsVisible = !collapsed;
+        ConfigurationSplitter.IsVisible = !collapsed;
+        ToggleConfiguration.Content = collapsed ? "展开配置" : "收起配置";
+        ToolTip.SetTip(ToggleConfiguration, collapsed ? "显示源、目标和转换选项" : "收起配置，为工作区腾出空间");
+        _configurationCollapsed = collapsed;
     }
 
     private void MainTabs_SelectionChanged(object? sender, SelectionChangedEventArgs e)
@@ -110,6 +159,13 @@ public partial class ConvertWindow : Window
         {
             ScrollLogsToEnd();
         }
+    }
+
+    private bool IsAtLogTail()
+    {
+        var scroller = LogEditor.GetVisualDescendants().OfType<ScrollViewer>().FirstOrDefault();
+        // Check before appending: the new lines will increase the extent.
+        return scroller is null || scroller.Offset.Y + scroller.Viewport.Height >= scroller.Extent.Height - 2;
     }
 
     private void ScrollLogsToEnd()
@@ -220,26 +276,73 @@ public partial class ConvertWindow : Window
             return;
 
         await _vm.EnsureSchemaMappingsLoadedAsync();
+        if (!IsVisible)
+            return;
 
         var dialog = new SchemaMappingWindow(_vm);
         await dialog.ShowDialog<object?>(this);
         _vm.InvalidatePreviewIfMappingsChanged();
     }
 
+    private void PreviewGrid_BeginningEdit(object? sender, DataGridBeginningEditEventArgs e)
+    {
+        if (_vm is null || e.Row.DataContext is not SchemaPreviewColumn column)
+            return;
+
+        string? restriction = e.Column.Tag switch
+        {
+            "Type" => column.TypeEditRestriction,
+            "Default" => column.DefaultEditRestriction,
+            _ => null,
+        };
+        if (restriction is null)
+            return;
+
+        e.Cancel = true;
+        _vm.StatusMessage = $"{column.Name}：{restriction}";
+    }
+
     private async void BtnExecute_Click(object? sender, RoutedEventArgs e)
     {
-        if (_vm is { } vm && vm.ExecuteCommand.CanExecute(null)
-            && (!vm.HasPreview || vm.PreviewTables.Count == 0 || PreviewGrid.CommitEdit()))
+        if (_vm is not { } vm || !vm.ExecuteCommand.CanExecute(null))
+            return;
+
+        if (vm.HasPreview && vm.PreviewTables.Count > 0 && !PreviewGrid.CommitEdit())
         {
-            await vm.ExecuteCommand.ExecuteAsync(null);
+            MainTabs.SelectedItem = PreviewTab;
+            PreviewContentTabs.SelectedIndex = 0;
+            vm.StatusMessage = "当前列定义未通过校验，请修正单元格中的值后再执行。";
+            return;
         }
+
+        await vm.ExecuteCommand.ExecuteAsync(null);
     }
 
     private async void BtnCopyLogs_Click(object? sender, RoutedEventArgs e)
     {
-        if (Clipboard is { } clipboard && LogEditor.Document.TextLength > 0)
+        if (_vm is null)
+            return;
+
+        if (LogEditor.Document.TextLength == 0)
         {
+            _vm.StatusMessage = "暂无可复制的转换日志。";
+            return;
+        }
+
+        try
+        {
+            if (Clipboard is not { } clipboard)
+            {
+                _vm.StatusMessage = "无法访问剪贴板，请选中日志后手动复制。";
+                return;
+            }
+
             await clipboard.SetTextAsync(LogEditor.Text);
+            _vm.StatusMessage = "已复制全部转换日志。";
+        }
+        catch (Exception)
+        {
+            _vm.StatusMessage = "复制日志失败，请稍后重试或选中日志后手动复制。";
         }
     }
 

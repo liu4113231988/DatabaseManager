@@ -41,12 +41,17 @@ public partial class ConvertViewModel
     {
         InvalidatePreview();
         OnPropertyChanged(nameof(CanPreviewSchema));
+        NotifyOptionCapabilities();
         VisibleObjectKinds = ObjectKinds.Where(k => !IsDataOnly || k.Kind == DatabaseObjectType.Table).ToArray();
         UpdateVisibleObjects();
         UpdateScopeSummary();
     }
 
-    partial void OnObjectSearchChanged(string value) => UpdateVisibleObjects();
+    partial void OnObjectSearchChanged(string value)
+    {
+        UpdateVisibleObjects();
+        UpdateScopeSummary();
+    }
 
     private void ResetObjectCatalog()
     {
@@ -109,6 +114,20 @@ public partial class ConvertViewModel
     [RelayCommand]
     private void ClearVisibleObjects() => SetVisibleSelection(false);
 
+    [RelayCommand]
+    private void ClearAllObjects()
+    {
+        if (IsBusy || !_catalogLoaded) return;
+        _batchSelectionChange = true;
+        try
+        {
+            foreach (var row in _catalog) row.IsSelected = false;
+        }
+        finally { _batchSelectionChange = false; }
+        InvalidatePreview();
+        UpdateScopeSummary();
+    }
+
     private void SetVisibleSelection(bool value)
     {
         if (IsBusy || !_catalogLoaded) return;
@@ -154,7 +173,11 @@ public partial class ConvertViewModel
     private void UpdateScopeSummary()
     {
         var selection = CaptureObjectSelection();
-        ObjectScopeSummary = selection.Objects is { } objects ? $"已勾选 {objects.Count} / {_catalog.Count} 个源对象"
+        int hiddenSelected = selection.Objects is { } chosen
+            ? chosen.Count - VisibleSourceObjects.Count(row => row.IsSelected)
+            : 0;
+        ObjectScopeSummary = selection.Objects is { } objects ? $"已勾选 {objects.Count} / {_catalog.Count} 个源对象" +
+            (hiddenSelected > 0 ? $"（搜索隐藏 {hiddenSelected} 个已勾选对象，仍会转换）" : "")
             : selection.Types == DatabaseObjectType.None ? "尚未选择对象类型"
             : CurrentSourceSchema is { Length: > 0 } schema
                 ? $"未加载清单：转换所选类型中属于 {schema} 的全部对象。"

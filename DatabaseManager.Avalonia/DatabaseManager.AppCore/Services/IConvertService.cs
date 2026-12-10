@@ -48,6 +48,12 @@ public interface IConvertService
         Action<string>? onFeedback = null,
         CancellationToken cancellationToken = default);
 
+    /// <summary>从编辑后的目标元数据重新生成只读 SQL，不连接数据库。</summary>
+    string RenderPreviewSql(ConnectionItem target, SchemaInfo targetSchemaInfo);
+
+    /// <summary>校验实际参与生成的目标列修改，不连接数据库。</summary>
+    string? ValidatePreviewColumnEdit(ConnectionItem target, TableColumn original, TableColumn edited);
+
     /// <summary>只读取源目录，不读取数据、不连接目标库。</summary>
     Task<IReadOnlyList<ConvertObjectKey>> LoadSourceObjectsAsync(ConnectionItem source,
         CancellationToken cancellationToken = default, string? schema = null);
