@@ -69,12 +69,12 @@ namespace DatabaseConverter.Core
             return actual;
         }
 
-        private static async Task<List<((string Schema, string Name) Key, string Kind)>> ReadPostgresTargetRelationsAsync(
+        private static async Task<List<((string Schema, string Name) Key, string Kind, long Oid)>> ReadPostgresTargetRelationsAsync(
             DbConnection connection, (string Schema, string Name)[] targets, CancellationToken cancellationToken)
         {
             using var command = connection.CreateCommand();
             command.CommandText = @"
-                SELECT n.nspname::text, c.relname::text, c.relkind::text
+                SELECT n.nspname::text, c.relname::text, c.relkind::text, c.oid::bigint
                 FROM unnest(CAST(@schemas AS text[]), CAST(@names AS text[])) AS planned(schema_name, object_name)
                 JOIN pg_catalog.pg_namespace n ON n.nspname::text COLLATE ""C"" = planned.schema_name COLLATE ""C""
                 JOIN pg_catalog.pg_class c ON c.relnamespace = n.oid
@@ -82,10 +82,10 @@ namespace DatabaseConverter.Core
                 ORDER BY n.nspname, c.relname";
             AddNames(command, targets);
 
-            var result = new List<((string Schema, string Name) Key, string Kind)>();
+            var result = new List<((string Schema, string Name) Key, string Kind, long Oid)>();
             using var reader = await command.ExecuteReaderAsync(cancellationToken);
             while (await reader.ReadAsync(cancellationToken))
-                result.Add(((reader.GetString(0), reader.GetString(1)), reader.GetString(2)));
+                result.Add(((reader.GetString(0), reader.GetString(1)), reader.GetString(2), reader.GetInt64(3)));
             return result;
         }
 

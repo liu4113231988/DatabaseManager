@@ -439,6 +439,13 @@ namespace DatabaseConverter.Core
             // Opening a second connection can see a different catalog through routing/failover.
             using DbConnection targetConnection = executeScriptOnTargetServer && !onlyForTranslate
                 ? targetDbInterpreter.CreateConnection() : null;
+            // Existing PostgreSQL targets must be inspected under the transaction
+            // that will copy into them. Keep the explicit no-transaction mode unchanged.
+            bool protectExistingPostgresTargets = targetConnection != null && targetDbType == DatabaseType.Postgres &&
+                !schemaModeOnly && this.Option.UseTransaction && targetSchemaInfo.Tables.Count != 0 &&
+                (dataModeOnly || DbInterpreter.Setting.NotCreateIfExists);
+            using var postgresPreflightTransaction = protectExistingPostgresTargets
+                ? await BeginPostgresTargetPreflightAsync(targetConnection, cancellationToken) : null;
             SchemaInfo ddlSchema = targetSchemaInfo;
             DatabaseObject preflightSource = null;
             try
@@ -470,7 +477,8 @@ namespace DatabaseConverter.Core
                     if (targetDbType == DatabaseType.MySql && targetSchemaInfo.Tables.Any(t =>
                         !string.Equals(t.Schema, targetDbInterpreter.DefaultSchema, StringComparison.Ordinal)))
                         throw new NotSupportedException("Select a connection to the mapped MySQL database before converting; its catalog is scoped to that database.");
-                    await targetConnection.OpenAsync(cancellationToken);
+                    if (targetConnection.State != ConnectionState.Open)
+                        await targetConnection.OpenAsync(cancellationToken);
                     var groups = targetSchemaInfo.Tables.GroupBy(t => targetDbType == DatabaseType.Oracle ? t.Schema : null);
                     var targetFilters = groups.Select(group => new SchemaInfoFilter
                     {
@@ -489,6 +497,11 @@ namespace DatabaseConverter.Core
                                 targetDbInterpreter.ConnectionInfo.Database, cancellationToken);
                             var relations = await ReadPostgresTargetRelationsAsync(targetConnection,
                                 targetTables.Select(group => group.Key).ToArray(), cancellationToken);
+                            if (postgresPreflightTransaction != null)
+                            {
+                                await ProtectPostgresTargetTablesAsync(targetConnection, postgresPreflightTransaction,
+                                    relations.Where(r => r.Kind is "r" or "p").ToArray(), cancellationToken);
+                            }
                             foreach (var relation in relations)
                             {
                                 if (relation.Kind is "r" or "p")
@@ -784,9 +797,10 @@ namespace DatabaseConverter.Core
                         .ToList()
                     : new List<string>();
 
-                using var targetTransaction = executeScriptOnTargetServer && this.Option.UseTransaction
+                using var lateTargetTransaction = postgresPreflightTransaction == null && executeScriptOnTargetServer && this.Option.UseTransaction
                     ? await dbConnection.BeginTransactionAsync(cancellationToken)
                     : null;
+                var targetTransaction = postgresPreflightTransaction ?? lateTargetTransaction;
                 this.transaction = targetTransaction;
                 guaranteesTransactionalTarget = targetTransaction != null &&
                     targetDbType is DatabaseType.Postgres or DatabaseType.Sqlite;

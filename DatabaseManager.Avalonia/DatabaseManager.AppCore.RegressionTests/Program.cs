@@ -214,6 +214,7 @@ static class Program
         PostgresPreviewPreflightChecks.RunAsync().GetAwaiter().GetResult();
         MigrationPreviewDriftChecks.RunAsync().GetAwaiter().GetResult();
         PostgresSourceGuardChecks.RunAsync().GetAwaiter().GetResult();
+        PostgresTargetGuardChecks.RunAsync().GetAwaiter().GetResult();
         DbRowMapperChecks.RunAsync().GetAwaiter().GetResult();
         P2FeatureChecks.RunAsync().GetAwaiter().GetResult();
         PostgresP2Checks.RunAsync().GetAwaiter().GetResult();
