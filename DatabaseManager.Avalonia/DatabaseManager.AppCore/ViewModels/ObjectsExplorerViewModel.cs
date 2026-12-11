@@ -47,7 +47,7 @@ public partial class ObjectsExplorerViewModel : ViewModelBase
 
         // 1) 建立旧节点索引（按连接名，不区分大小写）
         var existingMap = new Dictionary<string, DbObjectTreeNode>(StringComparer.OrdinalIgnoreCase);
-        foreach (var n in RootNodes)
+        foreach (var n in RootNodes.SelectMany(n => n.NodeType == DbObjectTreeNodeType.Connection ? new[] { n } : n.Children.AsEnumerable()))
         {
             if (n.NodeType == DbObjectTreeNodeType.Connection && !string.IsNullOrEmpty(n.Name))
             {
@@ -95,7 +95,7 @@ public partial class ObjectsExplorerViewModel : ViewModelBase
                 // 连接相关属性被修改：断开连接并折叠节点（下次展开时按新属性重新连接）；
                 // 未修改：保留 Children / IsLoaded / IsExpanded 等状态，RootNodes 重建容器后
                 // 由 TreeViewItem.IsExpanded 与节点 IsExpanded 的双向绑定恢复展开状态。
-                if (IsConnectionProfileChanged(existing.Connection, item))
+                if (existing.Connection is { } old && !old.HasSameExecutionTarget(item))
                 {
                     Disconnect(existing);
                     existing.IsExpanded = false;
@@ -128,26 +128,9 @@ public partial class ObjectsExplorerViewModel : ViewModelBase
         // 4) 旧列表中剩下的是已被删除的连接，从 active 集合中清理
         foreach (var kv in existingMap)
         {
-            _activeConnections.Remove(kv.Key);
-            ClearPrefetchCache(kv.Key);
+            Disconnect(kv.Value);
         }
     }
-
-    /// <summary>
-    /// 比较连接相关属性（数据库类型/服务器/端口/数据库/认证方式/SSL 等）是否被修改。
-    /// 名称、优先级等不影响实际连接的展示属性不参与比较。
-    /// </summary>
-    private static bool IsConnectionProfileChanged(ConnectionItem? oldItem, ConnectionItem newItem)
-        => oldItem is not null && (
-            !string.Equals(oldItem.DatabaseType, newItem.DatabaseType, StringComparison.OrdinalIgnoreCase)
-            || !string.Equals(oldItem.Server, newItem.Server, StringComparison.OrdinalIgnoreCase)
-            || !string.Equals(oldItem.Port, newItem.Port, StringComparison.OrdinalIgnoreCase)
-            || !string.Equals(oldItem.Database, newItem.Database, StringComparison.OrdinalIgnoreCase)
-            || !string.Equals(oldItem.ServerVersion, newItem.ServerVersion, StringComparison.OrdinalIgnoreCase)
-            || !string.Equals(oldItem.UserId, newItem.UserId, StringComparison.Ordinal)
-            || !string.Equals(oldItem.Password, newItem.Password, StringComparison.Ordinal)
-            || oldItem.IntegratedSecurity != newItem.IntegratedSecurity
-            || oldItem.UseSsl != newItem.UseSsl);
 
     /// <summary>建立指定连接并加载其对象树（连接节点展开浏览）。加载中再次触发可经节点 LoadCts 取消。</summary>
     public async Task ConnectAsync(DbObjectTreeNode connectionNode)
@@ -262,6 +245,7 @@ public partial class ObjectsExplorerViewModel : ViewModelBase
         }
         else
         {
+            node.Parent = null;
             RootNodes.Add(node);
         }
     }

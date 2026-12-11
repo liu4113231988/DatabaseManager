@@ -835,7 +835,10 @@ public partial class MainWindow : Window
             return;
 
         var connVm = _services.GetRequiredService<ConnectionManagerViewModel>();
-        var window = new ConnectionManagerWindow(connVm);
+        var window = new ConnectionManagerWindow(connVm)
+        {
+            GetSaveBlockReason = DataContext is MainWindowViewModel workspace ? workspace.GetConnectionEditBlockReason : null,
+        };
         await window.ShowDialog<object?>(this);
 
         if (IsVisible && DataContext is MainWindowViewModel vm)

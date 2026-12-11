@@ -51,4 +51,10 @@ public interface IQueryService
 
     /// <summary>标记指定连接为已连接（对象浏览器连接成功后调用）。</summary>
     void NotifyConnected(string connectionName);
+
+    void NotifyConnected(ConnectionItem connection) => NotifyConnected(connection.Name);
+
+    /// <summary>Check that the saved target still matches the connected profile.</summary>
+    Task<bool> IsSavedTargetCurrentAsync(string connectionName, CancellationToken cancellationToken = default)
+        => Task.FromResult(true);
 }

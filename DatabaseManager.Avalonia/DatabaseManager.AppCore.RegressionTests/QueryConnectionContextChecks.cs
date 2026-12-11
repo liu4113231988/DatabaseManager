@@ -177,7 +177,86 @@ internal static class QueryConnectionContextChecks
             try { Directory.Delete(folder, true); }
             catch (IOException) { Console.WriteLine("Temporary SQLite files are still held by the provider: " + folder); }
         }
+        await VerifySavedTargetChangeAsync();
         Console.WriteLine("Query connection context checks passed.");
+    }
+
+    private static async Task VerifySavedTargetChangeAsync()
+    {
+        string folder = Path.Combine(Path.GetTempPath(), $"dbm-target-change-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(folder);
+        var old = new ConnectionItem
+        {
+            Id = Guid.NewGuid().ToString(), Name = "Saved profile", Group = "test group",
+            DatabaseType = "Sqlite", Database = Path.Combine(folder, "old.db"),
+        };
+        var next = old.Clone();
+        next.Database = Path.Combine(folder, "new.db");
+        ConnectionItem[] entries = [old];
+        var connections = new QueryExecutionChecks.Connections(entries);
+        var query = new DefaultQueryService(connections);
+        var schema = new DefaultDbSchemaService(connections);
+        var explorer = new ObjectsExplorerViewModel(schema);
+        var vm = new MainWindowViewModel(schema, connections, query, new DefaultDataEditService(connections),
+            explorer, new QueryEditorViewModel(query));
+        try
+        {
+            foreach (var item in new[] { old, next })
+            {
+                File.WriteAllBytes(item.Database, []);
+                var value = item == old ? "old" : "new";
+                Check((await query.ExecuteStandaloneAsync(item, $"CREATE TABLE marker(value TEXT); INSERT INTO marker VALUES ('{value}');")).IsSuccess,
+                    "Both isolated files must be writable.");
+            }
+
+            await vm.InitializeAsync();
+            var node = explorer.FindConnectionNode(old.Name)!;
+            await vm.ConnectConnectionNodeAsync(node);
+            var tab = vm.SelectedQueryTab!;
+            tab.SqlText = "SELECT value FROM marker";
+            await tab.ExecuteAsync();
+            Check(tab.Rows.Single()[0] == "old", "The original target must be established.");
+            Check(vm.GetConnectionEditBlockReason(next)?.Contains("断开") == true,
+                "An online connection cannot be edited to target a new database.");
+            var cosmetic = old.Clone();
+            cosmetic.Group = "new group";
+            entries[0] = cosmetic;
+            await vm.RefreshConnectionsAsync();
+            Check(vm.GetConnectionEditBlockReason(cosmetic) == null && ReferenceEquals(node, explorer.FindConnectionNode(old.Name))
+                && node.IsConnectionActive, "Changing a group must preserve its active object tree node.");
+
+            Check(await query.BeginTransactionAsync(old.Name), "The old target should start a transaction.");
+            Check((await query.ExecuteAsync(old.Name, "UPDATE marker SET value='pending'")).IsSuccess,
+                "The original transaction should accept its own SQL before a profile change.");
+            Check(vm.GetConnectionEditBlockReason(next)?.Contains("回滚") == true,
+                "The edit dialog must not change a target with an active transaction.");
+
+            // Simulate a profile changed by a different instance between refreshes.
+            entries[0] = next;
+            var denied = await query.ExecuteAsync(old.Name, "UPDATE marker SET value='must not run'");
+            Check(!denied.IsSuccess && denied.ErrorMessage?.Contains("变更") == true
+                && !await query.IsSavedTargetCurrentAsync(old.Name) && query.IsTransactionActive(old.Name),
+                "A changed target must block new SQL without rolling back the original transaction.");
+            await vm.RefreshConnectionsAsync();
+            Check(!node.IsConnectionActive && node.Children.Count == 0 && tab.RequiresTargetReselection,
+                "Refreshing a changed grouped target must drop old metadata and invalidate existing tab bindings.");
+            Check(await query.RollbackAsync(old.Name), "The user must still be able to explicitly roll back the original transaction.");
+            await vm.DisconnectConnectionNodeAsync(node);
+            Check(string.IsNullOrEmpty(tab.ConnectionName) && tab.SqlText == "SELECT value FROM marker" && !tab.HasResult,
+                "Disconnecting a changed target must retain SQL but clear its old result and binding.");
+            await vm.ConnectConnectionNodeAsync(node);
+            await tab.ExecuteAsync();
+            Check(tab.Rows.Single()[0] == "new" && tab.DatabaseName == next.Database,
+                "Explicit reconnection must load the new endpoint with a fresh context.");
+            Check((await query.ExecuteStandaloneAsync(old, "SELECT value FROM marker")).Rows.Single()[0] == "old",
+                "Blocked and rolled-back writes must never reach the original file.");
+        }
+        finally
+        {
+            await query.CloseConnectionAsync(old.Name);
+            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+            Directory.Delete(folder, true);
+        }
     }
 
     private static void Check(bool condition, string message)

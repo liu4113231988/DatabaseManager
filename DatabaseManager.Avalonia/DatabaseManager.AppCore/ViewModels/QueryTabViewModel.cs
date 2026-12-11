@@ -61,6 +61,7 @@ public partial class QueryTabViewModel : ViewModelBase
 
     private CancellationTokenSource? _executionCts;
     private bool _isConfirmingExecution;
+    internal bool RequiresTargetReselection { get; private set; }
 
     /// <summary>由 UI 注入的危险 SQL 执行确认回调。</summary>
     public Func<string, string, string, Task<bool>>? RequestDangerousExecution { get; set; }
@@ -377,6 +378,12 @@ public partial class QueryTabViewModel : ViewModelBase
         if (IsExecuting || (IsSavingChanges && !refreshingAfterSave) || _isConfirmingExecution)
             return;
 
+        if (RequiresTargetReselection)
+        {
+            StatusMessage = "原连接配置已变更，请重新选择连接后再执行。";
+            return;
+        }
+
         if (string.IsNullOrWhiteSpace(ConnectionName))
         {
             StatusMessage = "请先在对象浏览器中选择一个连接。";
@@ -415,7 +422,7 @@ public partial class QueryTabViewModel : ViewModelBase
                     StatusMessage = "已取消执行危险 SQL。";
                     return;
                 }
-                if (ConnectionName != connectionName || DatabaseName != databaseName)
+                if (RequiresTargetReselection || ConnectionName != connectionName || DatabaseName != databaseName)
                 {
                     StatusMessage = "执行目标已变更，请重新执行并确认。";
                     return;
@@ -1171,6 +1178,12 @@ public partial class QueryTabViewModel : ViewModelBase
         if (_editService is null || !IsResultEditable || !HasPendingChanges || IsSavingChanges || IsExecuting || _isConfirmingExecution)
             return;
 
+        if (RequiresTargetReselection)
+        {
+            StatusMessage = "原连接配置已变更，旧查询结果不能写入新目标。";
+            return;
+        }
+
         var connectionName = ConnectionName;
         var databaseName = DatabaseName;
         IsSavingChanges = true;
@@ -1261,6 +1274,12 @@ public partial class QueryTabViewModel : ViewModelBase
             }
 
             StatusMessage = "正在保存改动...";
+            if (RequiresTargetReselection || !await _queryService.IsSavedTargetCurrentAsync(connectionName))
+            {
+                StatusMessage = "连接配置已变更，旧查询结果不能写入新目标。请重新连接并查询。";
+                return;
+            }
+
             var result = await _editService.SaveChangesAsync(
                 connectionName,
                 databaseName,
@@ -1686,6 +1705,22 @@ public partial class QueryTabViewModel : ViewModelBase
         var target = Math.Clamp(page, 1, Math.Max(1, TotalPages));
         CurrentPage = target;
         RefreshPage();
+    }
+
+    internal void MarkChangedConnection()
+    {
+        RequiresTargetReselection = true;
+        StatusMessage = "原连接配置已变更。请先处理原事务和数据修改，再断开并重新连接。";
+    }
+
+    internal void DetachChangedConnection()
+    {
+        RequiresTargetReselection = false;
+        ClearResults();
+        ConnectionName = string.Empty;
+        DatabaseName = string.Empty;
+        AvailableDatabases.Clear();
+        StatusMessage = "原连接配置已变更。SQL 已保留，请重新选择连接后执行。";
     }
 
     /// <summary>清除结果集。</summary>

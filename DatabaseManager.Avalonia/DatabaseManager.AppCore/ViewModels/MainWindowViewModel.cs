@@ -106,7 +106,7 @@ public partial class MainWindowViewModel : ViewModelBase
     public ConnectionItem? GetSelectedQueryConnection()
     {
         var tab = SelectedQueryTab;
-        return tab is null ? null : GetQueryConnection(tab.ConnectionName, tab.DatabaseName);
+        return tab is null || tab.RequiresTargetReselection ? null : GetQueryConnection(tab.ConnectionName, tab.DatabaseName);
     }
 
     public ConnectionItem? GetQueryConnection(string connectionName, string? databaseName)
@@ -446,6 +446,23 @@ public partial class MainWindowViewModel : ViewModelBase
         if (version != _connectionRefreshVersion)
             return;
 
+        var previousSelection = SelectedConnection;
+        foreach (var old in Connections)
+        {
+            var current = FindSavedProfile(items, old);
+            if (current is not null && HasSameBinding(old, current))
+                continue;
+
+            foreach (var tab in QueryTabs.Where(t => string.Equals(t.ConnectionName, old.Name, StringComparison.OrdinalIgnoreCase)))
+            {
+                if (!_queryService.IsConnected(old.Name) && !_queryService.IsTransactionActive(old.Name)
+                    && !tab.IsExecuting && !tab.IsSavingChanges && !tab.HasPendingChanges)
+                    tab.DetachChangedConnection();
+                else
+                    tab.MarkChangedConnection();
+            }
+        }
+
         Connections.Clear();
         foreach (var item in items)
         {
@@ -454,9 +471,42 @@ public partial class MainWindowViewModel : ViewModelBase
 
         // 将全部连接加载为对象树根节点。
         ObjectsExplorer.LoadConnections(items);
+        if (previousSelection is not null)
+        {
+            var replacement = FindSavedProfile(items, previousSelection);
+            if (replacement is null || !HasSameBinding(previousSelection, replacement))
+                SelectedConnection = replacement;
+        }
+        RefreshQueryEditorContext();
+
 
         ConnectionSummary = $"{Connections.Count} 个已保存连接";
         OnPropertyChanged(nameof(IsSelectedQueryProduction));
+    }
+
+    private static ConnectionItem? FindSavedProfile(IEnumerable<ConnectionItem> items, ConnectionItem previous)
+        => !string.IsNullOrEmpty(previous.Id)
+            ? items.FirstOrDefault(c => string.Equals(c.Id, previous.Id, StringComparison.OrdinalIgnoreCase))
+            : items.FirstOrDefault(c => string.Equals(c.Name, previous.Name, StringComparison.OrdinalIgnoreCase));
+
+    private static bool HasSameBinding(ConnectionItem old, ConnectionItem current)
+        => string.Equals(old.Name, current.Name, StringComparison.OrdinalIgnoreCase) && old.HasSameExecutionTarget(current);
+
+    public string? GetConnectionEditBlockReason(ConnectionItem edited)
+    {
+        var old = FindSavedProfile(Connections, edited);
+        if (old is null || HasSameBinding(old, edited))
+            return null;
+
+        bool hasBusyTabs = QueryTabs.Any(t => string.Equals(t.ConnectionName, old.Name, StringComparison.OrdinalIgnoreCase)
+            && (t.IsExecuting || t.IsSavingChanges || t.HasPendingChanges));
+        if (hasBusyTabs || _queryService.IsTransactionActive(old.Name) ||
+            (QueryEditor.IsTransactionBusy && string.Equals(QueryEditor.ConnectionName, old.Name, StringComparison.OrdinalIgnoreCase)))
+            return "请先结束该连接的查询、提交或回滚事务，并保存或还原未保存的数据修改。";
+
+        return _queryService.IsConnected(old.Name) || ObjectsExplorer.IsConnected(old.Name)
+            ? "修改连接目标前，请先在对象浏览器中断开该连接。已打开的 SQL 不会丢失。"
+            : null;
     }
 
     /// <summary>创建查询标签页，并按应用设置应用默认的确认与超时策略。</summary>
@@ -557,6 +607,13 @@ public partial class MainWindowViewModel : ViewModelBase
         if (connectionNode?.NodeType != DbObjectTreeNodeType.Connection || connectionNode.Connection is null)
             return;
 
+        if (_queryService.IsConnected(connectionNode.Connection.Name)
+            && !await _queryService.IsSavedTargetCurrentAsync(connectionNode.Connection.Name))
+        {
+            QueryEditor.StatusMessage = "该连接的配置已变更。请先处理原事务，再断开并重新连接。";
+            return;
+        }
+
         SelectedConnection = connectionNode.Connection;
         IsConnected = connectionNode.IsConnectionActive;
         CurrentDatabase = connectionNode.Connection.Database ?? string.Empty;
@@ -564,12 +621,16 @@ public partial class MainWindowViewModel : ViewModelBase
         SchemaSelectorVisible = false;
 
         var targetTab = SelectedQueryTab;
+        if (targetTab?.RequiresTargetReselection == true && !targetTab.IsExecuting && !targetTab.IsSavingChanges
+            && !targetTab.HasPendingChanges && !_queryService.IsConnected(targetTab.ConnectionName)
+            && !_queryService.IsTransactionActive(targetTab.ConnectionName))
+            targetTab.DetachChangedConnection();
         try
         {
             await ObjectsExplorer.LoadAsync(connectionNode.Connection.Name);
             if (connectionNode.IsConnectionActive)
             {
-                _queryService.NotifyConnected(connectionNode.Connection.Name);
+                _queryService.NotifyConnected(connectionNode.Connection);
                 InitializeQueryTabConnection(targetTab, connectionNode.Connection.Name, connectionNode.Connection.Database);
             }
             foreach (var tab in QueryTabs.Where(t => string.Equals(t.ConnectionName, connectionNode.Connection.Name, StringComparison.OrdinalIgnoreCase)))
@@ -595,7 +656,10 @@ public partial class MainWindowViewModel : ViewModelBase
             // 将使用该连接的查询标签标记为已断开，避免用户误以为仍可执行
             foreach (var tab in QueryTabs.Where(t => string.Equals(t.ConnectionName, name, StringComparison.OrdinalIgnoreCase)))
             {
-                tab.StatusMessage = $"连接 '{name}' 已断开，请重新连接后再执行。";
+                if (tab.RequiresTargetReselection && !tab.IsExecuting && !tab.IsSavingChanges && !tab.HasPendingChanges)
+                    tab.DetachChangedConnection();
+                else
+                    tab.StatusMessage = $"连接 '{name}' 已断开，请重新连接后再执行。";
             }
         }
         else if (connectionNode is null)
@@ -847,7 +911,7 @@ public partial class MainWindowViewModel : ViewModelBase
             {
                 // 仅刷新元数据，不通过重连回滚现有查询事务。
                 await ObjectsExplorer.LoadAsync(connection.Name);
-                _queryService.NotifyConnected(connection.Name);
+                _queryService.NotifyConnected(connection);
                 connectionNode.IsExpanded = true;
                 if (SelectedConnectionNode == connectionNode) IsConnected = connectionNode.IsConnectionActive;
                 foreach (var tab in QueryTabs.Where(t => string.Equals(t.ConnectionName, connection.Name, StringComparison.OrdinalIgnoreCase)))

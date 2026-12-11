@@ -28,6 +28,7 @@ public class DefaultQueryService : IQueryService
     /// <summary>对象浏览器已建立连接的集合（逻辑已连接状态）。</summary>
     private readonly HashSet<string> _connected = new(StringComparer.OrdinalIgnoreCase);
     private readonly object _connectedLock = new();
+    private readonly Dictionary<string, ConnectionItem> _connectedProfiles = new(StringComparer.OrdinalIgnoreCase);
 
     public DefaultQueryService(IDbConnectionService connectionService, IAppSettingsService? appSettings = null)
     {
@@ -94,6 +95,9 @@ public class DefaultQueryService : IQueryService
                 ErrorMessage = $"连接 '{connectionName}' 已断开，请先在对象浏览器中重新连接后再执行。",
             };
         }
+
+        if (!MatchesConnectedProfile(connectionName, connection))
+            return new QueryResult { ErrorMessage = "连接配置已变更。请先结束原事务并断开，再重新连接后执行。" };
 
         var interpreter = CreateInterpreter(connection, databaseName);
 
@@ -247,7 +251,7 @@ public class DefaultQueryService : IQueryService
             return false;
 
         var connection = await _connectionService.FindSavedConnectionAsync(connectionName, cancellationToken);
-        if (connection is null)
+        if (connection is null || !MatchesConnectedProfile(connectionName, connection))
             return false;
 
         var interpreter = CreateInterpreter(connection, databaseName);
@@ -376,7 +380,11 @@ public class DefaultQueryService : IQueryService
 
     public async Task CloseConnectionAsync(string connectionName)
     {
-        lock (_connectedLock) _connected.Remove(connectionName);
+        lock (_connectedLock)
+        {
+            _connected.Remove(connectionName);
+            _connectedProfiles.Remove(connectionName);
+        }
         await InConnectionAsync(connectionName, async () =>
         {
             if (_transactions.ContainsKey(connectionName)) await RollbackCoreAsync(connectionName, CancellationToken.None);
@@ -438,6 +446,29 @@ public class DefaultQueryService : IQueryService
     {
         if (string.IsNullOrWhiteSpace(connectionName)) return;
         lock (_connectedLock) _connected.Add(connectionName);
+    }
+
+    public void NotifyConnected(ConnectionItem connection)
+    {
+        if (string.IsNullOrWhiteSpace(connection.Name)) return;
+        lock (_connectedLock)
+        {
+            _connected.Add(connection.Name);
+            // Refreshing an object tree is not permission to switch a live query session to a new target.
+            _connectedProfiles.TryAdd(connection.Name, connection.Clone());
+        }
+    }
+
+    public async Task<bool> IsSavedTargetCurrentAsync(string connectionName, CancellationToken cancellationToken = default)
+    {
+        var saved = await _connectionService.FindSavedConnectionAsync(connectionName, cancellationToken);
+        return saved is not null && IsConnected(connectionName) && MatchesConnectedProfile(connectionName, saved);
+    }
+
+    private bool MatchesConnectedProfile(string name, ConnectionItem saved)
+    {
+        lock (_connectedLock)
+            return _connected.Contains(name) && (!_connectedProfiles.TryGetValue(name, out var bound) || bound.HasSameExecutionTarget(saved));
     }
 
     private DbInterpreter CreateInterpreter(ConnectionItem connection, string? databaseName = null)

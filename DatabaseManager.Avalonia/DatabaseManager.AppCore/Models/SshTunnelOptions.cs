@@ -14,4 +14,6 @@ public sealed class SshTunnelOptions
     [Newtonsoft.Json.JsonIgnore]
     [JsonIgnore]
     public string Secret { get; set; } = "";
+
+    internal SshTunnelOptions Clone() => (SshTunnelOptions)MemberwiseClone();
 }

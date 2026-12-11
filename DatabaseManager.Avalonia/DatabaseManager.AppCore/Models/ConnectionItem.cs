@@ -84,5 +84,28 @@ public class ConnectionItem
     };
 
     /// <summary>复制配置供查询工具覆盖数据库，不修改已保存的连接。</summary>
-    public ConnectionItem Clone() => (ConnectionItem)MemberwiseClone();
+    public ConnectionItem Clone()
+    {
+        var copy = (ConnectionItem)MemberwiseClone();
+        copy.Ssh = Ssh?.Clone();
+        return copy;
+    }
+
+    public bool HasSameExecutionTarget(ConnectionItem other)
+    {
+        static bool Same(string? left, string? right) => string.Equals(left ?? "", right ?? "", StringComparison.Ordinal);
+        bool tunnelEnabled = Ssh?.Enabled == true;
+        bool otherTunnelEnabled = other.Ssh?.Enabled == true;
+        bool sameTunnel = tunnelEnabled == otherTunnelEnabled && (!tunnelEnabled ||
+            (Same(Ssh!.Host, other.Ssh!.Host) && Ssh.Port == other.Ssh.Port
+            && Same(Ssh.UserName, other.Ssh.UserName) && Same(Ssh.PrivateKeyPath, other.Ssh.PrivateKeyPath)
+            && Same(Ssh.Secret, other.Ssh.Secret) && Same(Ssh.HostFingerprint, other.Ssh.HostFingerprint)));
+        return (string.IsNullOrEmpty(Id) || string.IsNullOrEmpty(other.Id) || Same(Id, other.Id))
+            && Same(DatabaseType, other.DatabaseType) && Same(Server, other.Server) && Same(Port, other.Port)
+            && Same(Database, other.Database) && Same(ServerVersion, other.ServerVersion)
+            && Same(UserId, other.UserId) && Same(Password, other.Password)
+            && IntegratedSecurity == other.IntegratedSecurity && UseSsl == other.UseSsl && IsDba == other.IsDba
+            && DuckDbReadOnly == other.DuckDbReadOnly && Same(KingbaseCompatibilityMode, other.KingbaseCompatibilityMode)
+            && sameTunnel;
+    }
 }

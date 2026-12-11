@@ -27,6 +27,8 @@ public partial class ConnectWindow : Window
     /// <summary>保存成功后返回的连接项。</summary>
     public ConnectionItem? Result { get; private set; }
 
+    public Func<ConnectionItem, string?>? GetSaveBlockReason { get; init; }
+
     public ConnectWindow(ConnectionManagerViewModel vm, ConnectionItem? connection = null)
     {
         InitializeComponent();
@@ -378,6 +380,12 @@ public partial class ConnectWindow : Window
         if (string.IsNullOrEmpty(connection.Name))
         {
             await ShowErrorAsync("请填写连接名称（Profile Name）。");
+            return;
+        }
+
+        if (GetSaveBlockReason?.Invoke(connection) is { } blocked)
+        {
+            await ShowErrorAsync(blocked);
             return;
         }
 

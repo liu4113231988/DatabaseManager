@@ -15,6 +15,8 @@ public partial class ConnectionManagerWindow : Window
     private readonly ConnectionManagerViewModel _vm;
     private readonly CancellationTokenSource _lifetime = new();
 
+    public Func<ConnectionItem, string?>? GetSaveBlockReason { get; init; }
+
     public ConnectionManagerWindow(ConnectionManagerViewModel vm)
     {
         InitializeComponent();
@@ -74,7 +76,7 @@ public partial class ConnectionManagerWindow : Window
         }
 
         // ConnectWindow edits its own copy. Passing the full item keeps SSH and file-mode settings.
-        var dialog = new ConnectWindow(_vm, selected) { DataContext = _vm };
+        var dialog = new ConnectWindow(_vm, selected) { DataContext = _vm, GetSaveBlockReason = GetSaveBlockReason };
         var result = await dialog.ShowDialog<object?>(this);
         if (IsVisible && dialog.Result is not null)
         {
