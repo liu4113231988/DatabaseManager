@@ -23,12 +23,12 @@ jobs:
         with:
           dotnet-version: 10.0.x
       - name: Restore
-        run: dotnet restore DatabaseManager.Avalonia.sln
+        run: dotnet restore DatabaseManager.Avalonia.sln -warnaserror:NU1903,NU1904
       - name: Build
         run: dotnet build DatabaseManager.Avalonia.sln --no-restore --configuration Release -warnaserror:0
       - name: Regression checks
         run: |
-          dotnet build DatabaseManager.AppCore.RegressionTests --configuration Release -p:UsedAvaloniaProducts=
+          dotnet build DatabaseManager.AppCore.RegressionTests --configuration Release -p:UsedAvaloniaProducts= -warnaserror:NU1903,NU1904
           dotnet run --project DatabaseManager.AppCore.RegressionTests --no-build --configuration Release
       - name: Test
         run: dotnet test DatabaseManager.Avalonia.sln --no-restore --configuration Release --no-build

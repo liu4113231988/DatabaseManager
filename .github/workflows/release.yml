@@ -61,14 +61,14 @@ jobs:
           test -f ".github/release-notes/${RELEASE_TAG}.md"
       - name: Build and verify across platforms
         run: |
-          dotnet build DatabaseManager.Avalonia/DatabaseManager.Avalonia.sln -c Release -p:UsedAvaloniaProducts=
-          dotnet build DatabaseManager.Avalonia/DatabaseManager.AppCore.RegressionTests -c Release -p:UsedAvaloniaProducts=
+          dotnet build DatabaseManager.Avalonia/DatabaseManager.Avalonia.sln -c Release -p:UsedAvaloniaProducts= -warnaserror:NU1903,NU1904
+          dotnet build DatabaseManager.Avalonia/DatabaseManager.AppCore.RegressionTests -c Release -p:UsedAvaloniaProducts= -warnaserror:NU1903,NU1904
           dotnet run --project DatabaseManager.Avalonia/DatabaseManager.AppCore.RegressionTests -c Release --no-build
       - name: Publish and package
         run: |
           project=DatabaseManager.Avalonia/DatabaseManager.Avalonia/DatabaseManager.Avalonia.csproj
-          dotnet publish "$project" -c Release -r win-x64 --self-contained true -p:PublishTrimmed=false -p:PublishReadyToRun=false -p:UsedAvaloniaProducts= -o artifacts/win-x64
-          dotnet publish "$project" -c Release -r linux-x64 --self-contained true -p:PublishTrimmed=false -p:PublishReadyToRun=false -p:UsedAvaloniaProducts= -o artifacts/linux-x64
+          dotnet publish "$project" -c Release -r win-x64 --self-contained true -p:PublishTrimmed=false -p:PublishReadyToRun=false -p:UsedAvaloniaProducts= -warnaserror:NU1903,NU1904 -o artifacts/win-x64
+          dotnet publish "$project" -c Release -r linux-x64 --self-contained true -p:PublishTrimmed=false -p:PublishReadyToRun=false -p:UsedAvaloniaProducts= -warnaserror:NU1903,NU1904 -o artifacts/linux-x64
           test -f artifacts/win-x64/DatabaseManager.exe
           test -x artifacts/linux-x64/DatabaseManager
           test -f artifacts/win-x64/coreclr.dll

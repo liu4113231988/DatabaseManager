@@ -10,7 +10,7 @@ Native AOT 的发布目标是 Avalonia 客户端的 Windows x64。正式的 Wind
 
 ## 本地实验发布
 
-在安装了 .NET 10 SDK 10.0.404 或更新的维护版本和 Visual Studio C++ x64 工具链的 Windows 上，从仓库根目录运行下面的命令。
+在安装了 .NET 10 SDK 10.0.405 或更新的维护版本和 Visual Studio C++ x64 工具链的 Windows 上，从仓库根目录运行下面的命令。
 
 ```powershell
 dotnet publish DatabaseManager.Avalonia/DatabaseManager.Avalonia/DatabaseManager.Avalonia.csproj `
