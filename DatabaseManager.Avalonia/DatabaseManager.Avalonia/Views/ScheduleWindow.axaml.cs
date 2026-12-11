@@ -32,7 +32,7 @@ public class ScheduleRow
         _ => $"每天 {Definition.DailyTime}",
     };
 
-    public string NextRunText => Definition.Enabled
+    public string NextRunText => !Definition.HasConnectionBindings ? "待重新绑定连接" : Definition.Enabled
         ? FormatTime(OwnerService?.ComputeNextRun(Definition, Definition.LastRunAt ?? Definition.CreatedAt))
         : "未启用";
 
@@ -95,12 +95,14 @@ public partial class ScheduleWindow : Window
             var connections = await _connectionService.GetConnectionsAsync();
             if (!IsVisible) return;
 
-            var source = (ComboConnection.SelectedItem as ConnectionItem)?.Name;
-            var target = (ComboTarget.SelectedItem as ConnectionItem)?.Name;
+            var source = ComboConnection.SelectedItem as ConnectionItem;
+            var target = ComboTarget.SelectedItem as ConnectionItem;
             ComboConnection.ItemsSource = connections;
             ComboTarget.ItemsSource = connections;
-            ComboConnection.SelectedItem = connections.FirstOrDefault(c => c.Name == source);
-            ComboTarget.SelectedItem = connections.FirstOrDefault(c => c.Name == target);
+            ComboConnection.SelectedItem = source is null ? null : connections.FirstOrDefault(c =>
+                ScheduleConnectionBinding.Matches(c, source.Id, ScheduleConnectionBinding.Capture(source)));
+            ComboTarget.SelectedItem = target is null ? null : connections.FirstOrDefault(c =>
+                ScheduleConnectionBinding.Matches(c, target.Id, ScheduleConnectionBinding.Capture(target)));
             RefreshGrid();
         }
         catch (Exception ex)
@@ -154,7 +156,7 @@ public partial class ScheduleWindow : Window
         TxtMailFrom.Text = definition?.SmtpFrom;
         TxtSmtpUser.Text = definition?.SmtpUser;
         TxtSmtpSecretVariable.Text = definition?.SmtpPasswordEnvironmentVariable;
-        ComboTarget.SelectedItem = ComboTarget.ItemsSource?.Cast<ConnectionItem>().FirstOrDefault(c => c.Name == definition?.TargetConnectionName);
+        ComboTarget.SelectedItem = FindBound(ComboTarget, definition?.TargetConnectionId, definition?.TargetConnectionRoute);
         TxtTargetDatabase.Text = definition?.TargetDatabaseName;
         ComboMigrationMode.SelectedIndex = definition?.MigrationMode switch { ConvertMode.Schema => 1, ConvertMode.Data => 2, _ => 0 };
 
@@ -192,19 +194,9 @@ public partial class ScheduleWindow : Window
         TxtIntervalMinutes.Text = (definition?.IntervalMinutes ?? 60).ToString();
         TxtCronExpression.Text = definition?.CronExpression ?? "0 2 * * *";
 
-        if (definition is not null)
-        {
-            var target = ComboConnection.ItemsSource?.Cast<ConnectionItem>()
-                .FirstOrDefault(c => string.Equals(c.Name, definition.ConnectionName, StringComparison.OrdinalIgnoreCase));
-            if (target is not null)
-            {
-                ComboConnection.SelectedItem = target;
-            }
-        }
-        else
-        {
-            ComboConnection.SelectedIndex = ComboConnection.ItemCount > 0 ? 0 : -1;
-        }
+        ComboConnection.SelectedItem = FindBound(ComboConnection, definition?.ConnectionId, definition?.ConnectionRoute);
+        if (definition is not null && !definition.HasConnectionBindings)
+            TxtSummary.Text = "此计划缺少连接绑定。请明确选择连接；批量计划可逐个重新绑定步骤。";
 
         UpdateTypePanels();
     }
@@ -250,16 +242,17 @@ public partial class ScheduleWindow : Window
             return;
         }
 
-        if (ComboConnection.SelectedItem is not ConnectionItem connection)
+        var connection = ComboConnection.SelectedItem as ConnectionItem;
+        if ((_addingStep || _steps.Count == 0) && string.IsNullOrWhiteSpace(connection?.Id))
         {
-            TxtSummary.Text = "请选择连接。";
+            TxtSummary.Text = "请选择已保存的连接。";
             return;
         }
 
         var definition = _addingStep ? new ScheduleDefinition() : _editing?.Clone() ?? new ScheduleDefinition();
 
         definition.Name = name;
-        definition.ConnectionName = connection.Name;
+        if (connection is not null) definition.BindSource(connection);
         definition.DatabaseName = string.IsNullOrWhiteSpace(TxtDatabase.Text) ? null : TxtDatabase.Text.Trim();
         definition.TaskType = ComboTaskType.SelectedIndex switch
         {
@@ -302,7 +295,20 @@ public partial class ScheduleWindow : Window
             return;
         }
         definition.Enabled = ChkEnabled.IsChecked == true;
-        definition.TargetConnectionName = (ComboTarget.SelectedItem as ConnectionItem)?.Name;
+        if (ScheduleTaskTypes.RequiresTarget(definition.TaskType) && (_addingStep || _steps.Count == 0))
+        {
+            if (ComboTarget.SelectedItem is not ConnectionItem target || string.IsNullOrWhiteSpace(target.Id))
+            {
+                TxtSummary.Text = "请选择已保存的目标连接。";
+                return;
+            }
+
+            definition.BindTarget(target);
+        }
+        else
+        {
+            definition.BindTarget(null);
+        }
         definition.TargetDatabaseName = TxtTargetDatabase.Text?.Trim();
         definition.MigrationMode = ComboMigrationMode.SelectedIndex switch { 1 => ConvertMode.Schema, 2 => ConvertMode.Data, _ => ConvertMode.SchemaAndData };
         definition.ContinueOnFailure = ChkContinueFailure.IsChecked == true;
@@ -330,7 +336,85 @@ public partial class ScheduleWindow : Window
         _editing = null;
     }
 
-    private void RefreshSteps() => TxtSteps.Text = _steps.Count == 0 ? "无步骤时执行当前操作；添加步骤后按下列顺序执行。" : string.Join(" → ", _steps.Select((s, i) => $"{i + 1}. {s.Name} ({s.TaskType}, {s.ConnectionName})"));
+    private void RefreshSteps()
+    {
+        int selected = ComboSteps.SelectedIndex;
+        var labels = _steps.Select((s, i) => $"{i + 1}. {s.Name} ({s.ConnectionName}){(s.HasConnectionBindings ? "" : " · 待绑定")}").ToArray();
+        ComboSteps.ItemsSource = labels;
+        ComboSteps.SelectedIndex = selected >= 0 && selected < labels.Length ? selected : labels.Length > 0 ? 0 : -1;
+        TxtSteps.Text = labels.Length == 0 ? "无步骤时执行当前操作；添加步骤后按下列顺序执行。" : string.Join(" → ", labels);
+    }
+
+    private static ConnectionItem? FindBound(ComboBox combo, string? id, string? route)
+        => combo.ItemsSource?.Cast<ConnectionItem>().FirstOrDefault(c => ScheduleConnectionBinding.Matches(c, id, route));
+
+    private async void BtnStepBinding_Click(object? sender, RoutedEventArgs e)
+    {
+        int index = ComboSteps.SelectedIndex;
+        if (index < 0 || index >= _steps.Count)
+        {
+            TxtSummary.Text = "请先选择一个步骤。";
+            return;
+        }
+
+        var step = _steps[index].Clone();
+        var choices = ComboConnection.ItemsSource?.Cast<ConnectionItem>().Where(c => !string.IsNullOrWhiteSpace(c.Id)).ToArray() ?? [];
+        ComboBox Choice(string? id, string? route)
+        {
+            var box = new ComboBox
+            {
+                ItemsSource = choices,
+                HorizontalAlignment = global::Avalonia.Layout.HorizontalAlignment.Stretch,
+                ItemTemplate = new global::Avalonia.Controls.Templates.FuncDataTemplate<ConnectionItem>((c, _) =>
+                    new TextBlock { Text = c is null ? "" : $"{c.Description} · {c.DatabaseType} · {c.UserId}" }),
+            };
+            box.SelectedItem = FindBound(box, id, route);
+            return box;
+        }
+
+        var source = Choice(step.ConnectionId, step.ConnectionRoute);
+        var target = Choice(step.TargetConnectionId, step.TargetConnectionRoute);
+        bool hasTarget = ScheduleTaskTypes.RequiresTarget(step.TaskType);
+        var button = new Button { Content = "确认绑定" };
+        var hint = new TextBlock
+        {
+            Text = $"原连接：{step.ConnectionName} / {step.DatabaseName ?? "默认库"}" +
+                (hasTarget ? $"\n原目标：{step.TargetConnectionName} / {step.TargetDatabaseName ?? "默认库"}" : ""),
+            TextWrapping = global::Avalonia.Media.TextWrapping.Wrap,
+        };
+        var panel = new StackPanel { Margin = new global::Avalonia.Thickness(16), Spacing = 8 };
+        panel.Children.Add(hint);
+        panel.Children.Add(new TextBlock { Text = "请选择源连接" });
+        panel.Children.Add(source);
+        if (hasTarget)
+        {
+            panel.Children.Add(new TextBlock { Text = "请选择目标连接" });
+            panel.Children.Add(target);
+        }
+        panel.Children.Add(button);
+        var dialog = new Window
+        {
+            Title = "重新绑定步骤连接", Width = 570, SizeToContent = SizeToContent.Height, Content = panel,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner,
+        };
+        button.Click += (_, _) =>
+        {
+            if (source.SelectedItem is not ConnectionItem selected || (hasTarget && target.SelectedItem is not ConnectionItem))
+            {
+                hint.Text = "请明确选择此步骤所需的连接。";
+                return;
+            }
+
+            step.BindSource(selected);
+            if (hasTarget) step.BindTarget((ConnectionItem)target.SelectedItem!);
+            dialog.Close(true);
+        };
+        if (!await dialog.ShowDialog<bool>(this)) return;
+
+        _steps[index] = step;
+        RefreshSteps();
+        TxtSummary.Text = "步骤连接已更新，请保存整个计划。";
+    }
     private void BtnAddStep_Click(object? sender, RoutedEventArgs e)
     {
         _addingStep = true;
@@ -350,8 +434,15 @@ public partial class ScheduleWindow : Window
             return;
         }
 
-        _scheduleService.RunNow(SelectedDefinition);
-        TxtSummary.Text = $"已提交运行：{SelectedDefinition.Name}（可在任务中心查看）。";
+        try
+        {
+            _scheduleService.RunNow(SelectedDefinition);
+            TxtSummary.Text = $"已提交运行：{SelectedDefinition.Name}（可在任务中心查看）。";
+        }
+        catch (InvalidOperationException ex)
+        {
+            TxtSummary.Text = ex.Message;
+        }
     }
 
     private async void BtnDelete_Click(object? sender, RoutedEventArgs e)

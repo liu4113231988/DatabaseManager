@@ -20,7 +20,7 @@ internal static class PostgresJobChecks
                 await using var cmd = new NpgsqlCommand("CREATE DATABASE " + name, admin);
                 await cmd.ExecuteNonQueryAsync(); names.Add(name);
             }
-            ConnectionItem Item(string name) => new() { Name=name, Database=name, DatabaseType="Postgres", Server=builder.Host!, Port=builder.Port.ToString(), UserId=builder.Username, Password=builder.Password };
+            ConnectionItem Item(string name) => new() { Id=Guid.NewGuid().ToString(), Name=name, Database=name, DatabaseType="Postgres", Server=builder.Host!, Port=builder.Port.ToString(), UserId=builder.Username, Password=builder.Password };
             var source = Item(sourceName); var target = Item(targetName);
             var connections = new QueryExecutionChecks.Connections(source, target);
             var query = new DefaultQueryService(connections);
@@ -28,6 +28,8 @@ internal static class PostgresJobChecks
             Check(setup.IsSuccess, "Create migration fixture.");
             var operations = new ScheduledOperations(connections, new DefaultExportImportService(connections), new DefaultConvertService(), new DefaultCompareService(), new DefaultSyncScriptService());
             var step = new ScheduleDefinition { ConnectionName=sourceName, TargetConnectionName=targetName, TaskType=ScheduleTaskTypes.Migration, MigrationMode=ConvertMode.SchemaAndData, ExportTable="sample" };
+            step.BindSource(source);
+            step.BindTarget(target);
             var run = new TaskRun("PG job checks", "test");
             try
             {

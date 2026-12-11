@@ -18,8 +18,9 @@ internal static class P0FeatureChecks
 
         var folder = Path.Combine(Path.GetTempPath(), "dbm-p0-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(folder);
-        var connection = new ConnectionItem { Name = "p0", DatabaseType = "Sqlite", Database = Path.Combine(folder, "test.db") };
-        var connections = new QueryExecutionChecks.Connections(connection);
+        var connection = new ConnectionItem { Id = Guid.NewGuid().ToString(), Name = "p0", DatabaseType = "Sqlite", Database = Path.Combine(folder, "test.db") };
+        ConnectionItem[] catalog = [connection];
+        var connections = new QueryExecutionChecks.Connections(catalog);
         var query = new DefaultQueryService(connections);
         query.NotifyConnected(connection.Name);
         try
@@ -70,6 +71,7 @@ internal static class P0FeatureChecks
                 new() { Name="fail", ConnectionName="p0", SqlText="SELECT * FROM missing" },
                 new() { Name="last", ConnectionName="p0", SqlText="UPDATE items SET name='last' WHERE id=1" },
             }};
+            foreach (var step in definition.Steps) step.BindSource(connection);
             schedules.Save(definition);
             schedules.RunNow(definition);
             await tasks.ExecuteAsync();
@@ -84,6 +86,64 @@ internal static class P0FeatureChecks
             schedules.RunNow(definition);
             tasks.RunItem!.Cts.Cancel(); await tasks.ExecuteAsync();
             Check((await query.ExecuteAsync("p0", "SELECT name FROM items WHERE id=1")).Rows[0][0] == "last", "Cancelled batch must not execute steps.");
+
+            var legacy = new ScheduleDefinition
+            {
+                Name = "legacy", ConnectionName = connection.Name, SqlText = "UPDATE items SET name='unsafe'",
+                ScheduleKind = "EveryNMinutes", IntervalMinutes = 1, CreatedAt = DateTime.Now.AddDays(-1),
+            };
+            schedules.Save(legacy);
+            var previousRun = tasks.RunItem;
+            schedules.CheckAndRunDue(DateTime.Now);
+            Check(ReferenceEquals(previousRun, tasks.RunItem), "Legacy schedules must not run automatically by name.");
+            Throws(() => schedules.RunNow(legacy), "Legacy schedules must not run manually without rebinding.");
+            schedules.Delete(legacy.Id);
+
+            var renamed = connection.Clone();
+            renamed.Name = "renamed connection";
+            catalog[0] = renamed;
+            var job = new ScheduleDefinition { Name = "binding", SqlText = "UPDATE items SET name='renamed route' WHERE id=1" };
+            job.BindSource(connection);
+            schedules.Save(job);
+            schedules.RunNow(job);
+            await tasks.ExecuteAsync();
+            Check(!tasks.Failed && (await query.ExecuteStandaloneAsync(connection, "SELECT name FROM items WHERE id=1"))
+                .Rows[0][0] == "renamed route", "Renaming the selected profile must not break its stable binding.");
+
+            var replacement = connection.Clone();
+            replacement.Database = Path.Combine(folder, "replacement.db");
+            replacement.Id = Guid.NewGuid().ToString();
+            File.WriteAllBytes(replacement.Database, []);
+            Check((await query.ExecuteStandaloneAsync(replacement,
+                "CREATE TABLE items(id integer, name text); INSERT INTO items VALUES (1,'untouched');")).IsSuccess, "Create replacement fixture.");
+            catalog[0] = replacement;
+            schedules.RunNow(job);
+            await tasks.ExecuteAsync();
+            Check(tasks.Failed && schedules.GetAll().Single(d => d.Id == job.Id).LastResult!.Contains("不会改用同名连接") &&
+                (await query.ExecuteStandaloneAsync(replacement, "SELECT name FROM items WHERE id=1")).Rows[0][0] == "untouched",
+                "A same-name replacement must never receive the scheduled SQL.");
+
+            replacement.Id = connection.Id;
+            schedules.RunNow(job);
+            await tasks.ExecuteAsync();
+            Check(tasks.Failed && schedules.GetAll().Single(d => d.Id == job.Id).LastResult!.Contains("已变更") &&
+                (await query.ExecuteStandaloneAsync(replacement, "SELECT name FROM items WHERE id=1")).Rows[0][0] == "untouched",
+                "Changing the target on the same ID must also block the scheduled SQL.");
+
+            catalog[0] = connection;
+            var batch = new ScheduleDefinition { Name = "preflight", ContinueOnFailure = true };
+            var first = new ScheduleDefinition { Name = "would write", SqlText = "UPDATE items SET name='incorrect'" };
+            first.BindSource(connection);
+            var second = new ScheduleDefinition { Name = "missing binding", SqlText = "SELECT 1" };
+            var removed = connection.Clone();
+            removed.Id = Guid.NewGuid().ToString();
+            second.BindSource(removed);
+            batch.Steps = [first, second];
+            schedules.RunNow(batch);
+            await tasks.ExecuteAsync();
+            Check(tasks.Failed && (await query.ExecuteStandaloneAsync(connection, "SELECT name FROM items WHERE id=1"))
+                .Rows[0][0] == "renamed route", "Every batch route must be checked before the first step writes.");
+
         }
         finally
         {

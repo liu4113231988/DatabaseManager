@@ -17,6 +17,8 @@ public static class ScheduleTaskTypes
     public const string DataSync = "DataSync";
     public const string Documentation = "Documentation";
 
+    public static bool RequiresTarget(string type) => type is Migration or SchemaSync or DataSync;
+
     public static readonly string[] All = { SqlScript, Backup, Export, Import, Migration, SchemaSync, DataSync, Documentation };
 }
 
@@ -25,6 +27,8 @@ public class ScheduleDefinition
 {
     public DictionaryOptions Dictionary { get; set; } = new();
     public string? TargetConnectionName { get; set; }
+    public string? TargetConnectionId { get; set; }
+    public string? TargetConnectionRoute { get; set; }
     public string? TargetDatabaseName { get; set; }
     public string MigrationMode { get; set; } = ConvertMode.SchemaAndData;
     public List<ScheduleDefinition> Steps { get; set; } = new();
@@ -43,6 +47,40 @@ public class ScheduleDefinition
     public string TaskType { get; set; } = ScheduleTaskTypes.SqlScript;
 
     public string ConnectionName { get; set; } = string.Empty;
+    public string? ConnectionId { get; set; }
+    public string? ConnectionRoute { get; set; }
+
+    public void BindSource(ConnectionItem item)
+    {
+        if (string.IsNullOrWhiteSpace(item.Id))
+            throw new InvalidOperationException("请从已保存的连接中选择源连接。");
+        ConnectionName = item.Name;
+        ConnectionId = item.Id;
+        ConnectionRoute = ScheduleConnectionBinding.Capture(item);
+    }
+
+    public void BindTarget(ConnectionItem? item)
+    {
+        if (item is not null && string.IsNullOrWhiteSpace(item.Id))
+            throw new InvalidOperationException("请从已保存的连接中选择目标连接。");
+        TargetConnectionName = item?.Name;
+        TargetConnectionId = item?.Id;
+        TargetConnectionRoute = item is null ? null : ScheduleConnectionBinding.Capture(item);
+    }
+
+    [JsonIgnore]
+    public bool HasConnectionBindings => Steps.Count == 0
+        ? !string.IsNullOrWhiteSpace(ConnectionId) && !string.IsNullOrWhiteSpace(ConnectionRoute)
+            && (!ScheduleTaskTypes.RequiresTarget(TaskType)
+                || (!string.IsNullOrWhiteSpace(TargetConnectionId) && !string.IsNullOrWhiteSpace(TargetConnectionRoute)))
+        : Steps.All(step => step.Steps.Count == 0 && step.HasConnectionBindings);
+
+    internal Task<ConnectionItem> ResolveSourceAsync(IDbConnectionService service, CancellationToken ct)
+        => ScheduleConnectionBinding.ResolveAsync(service, ConnectionId, ConnectionRoute, ConnectionName, DatabaseName, ct);
+
+    internal Task<ConnectionItem> ResolveTargetAsync(IDbConnectionService service, CancellationToken ct)
+        => ScheduleConnectionBinding.ResolveAsync(service, TargetConnectionId, TargetConnectionRoute, TargetConnectionName, TargetDatabaseName, ct);
+
 
     /// <summary>数据库覆盖（空 = 连接默认库）。</summary>
     public string? DatabaseName { get; set; }
@@ -223,6 +261,9 @@ public class DefaultScheduleService : IScheduleService
 
     public void RunNow(ScheduleDefinition definition)
     {
+        if (!definition.HasConnectionBindings)
+            throw new InvalidOperationException("计划尚未绑定连接，请编辑计划并重新选择每个步骤的连接。");
+
         lock (_runningIds)
         {
             if (_runningIds.Contains(definition.Id))
@@ -243,7 +284,7 @@ public class DefaultScheduleService : IScheduleService
         lock (_runningIds)
         {
             due = _items
-                .Where(d => d.Enabled
+                .Where(d => d.Enabled && d.HasConnectionBindings
                             && !_runningIds.Contains(d.Id)
                             && ComputeNextRun(d, d.LastRunAt ?? (d.CreatedAt == default ? now : d.CreatedAt)) <= now)
                 .ToList();
@@ -272,6 +313,13 @@ public class DefaultScheduleService : IScheduleService
             {
                 Validate(definition);
                 var steps = definition.Steps.Count > 0 ? definition.Steps : new List<ScheduleDefinition> { definition };
+                // Validate all route bindings before the first step can make changes.
+                foreach (var step in steps)
+                {
+                    await step.ResolveSourceAsync(_connectionService, ct);
+                    if (ScheduleTaskTypes.RequiresTarget(step.TaskType))
+                        await step.ResolveTargetAsync(_connectionService, ct);
+                }
                 var failures = new List<string>();
                 var summaries = new List<string>();
                 for (int i = 0; i < steps.Count; i++)
@@ -348,38 +396,6 @@ public class DefaultScheduleService : IScheduleService
         }
     }
 
-    private async Task<ConnectionItem> ResolveConnectionAsync(ScheduleDefinition definition, CancellationToken ct)
-    {
-        var connection = await _connectionService.FindSavedConnectionAsync(definition.ConnectionName, ct)
-            ?? throw new InvalidOperationException($"找不到连接「{definition.ConnectionName}」。");
-
-        if (!string.IsNullOrWhiteSpace(definition.DatabaseName)
-            && !string.Equals(connection.Database, definition.DatabaseName, StringComparison.Ordinal))
-        {
-            var clone = new ConnectionItem
-            {
-                Ssh = connection.Ssh,
-                Id = connection.Id,
-                AccountId = connection.AccountId,
-                DatabaseType = connection.DatabaseType,
-                Name = connection.Name,
-                Server = connection.Server,
-                Port = connection.Port,
-                ServerVersion = connection.ServerVersion,
-                Database = definition.DatabaseName,
-                IntegratedSecurity = connection.IntegratedSecurity,
-                UserId = connection.UserId,
-                Password = connection.Password,
-                IsDba = connection.IsDba,
-                UseSsl = connection.UseSsl,
-                RememberPassword = connection.RememberPassword,
-            };
-            return clone;
-        }
-
-        return connection;
-    }
-
     private async Task<string> RunSqlScriptAsync(ScheduleDefinition definition, TaskRun run, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(definition.SqlText))
@@ -388,7 +404,7 @@ public class DefaultScheduleService : IScheduleService
         }
 
         run.Report("执行 SQL 脚本...");
-        var connection = await ResolveConnectionAsync(definition, ct);
+        var connection = await definition.ResolveSourceAsync(_connectionService, ct);
         var result = await _queryService.ExecuteStandaloneAsync(connection, definition.SqlText, ct, 600);
 
         if (!result.IsSuccess)
@@ -408,7 +424,7 @@ public class DefaultScheduleService : IScheduleService
             throw new InvalidOperationException("未配置备份保存文件夹。");
         }
 
-        var connection = await ResolveConnectionAsync(definition, ct);
+        var connection = await definition.ResolveSourceAsync(_connectionService, ct);
         run.Report($"开始备份 {connection.Name}/{connection.Database} ...");
 
         var result = await _backupService.BackupAsync(
@@ -430,7 +446,7 @@ public class DefaultScheduleService : IScheduleService
             throw new InvalidOperationException("未配置导出表或导出文件路径。");
         }
 
-        var connection = await ResolveConnectionAsync(definition, ct);
+        var connection = await definition.ResolveSourceAsync(_connectionService, ct);
         run.Report($"导出 {definition.ExportTable} → {definition.ExportFilePath} ...");
 
         var result = await _exportImportService.ExportDataAsync(

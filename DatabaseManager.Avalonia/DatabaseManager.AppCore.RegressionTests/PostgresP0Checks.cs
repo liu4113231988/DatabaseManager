@@ -10,7 +10,7 @@ internal static class PostgresP0Checks
         var connectionString = Environment.GetEnvironmentVariable("DBSMOKE_CONNSTR");
         if (string.IsNullOrWhiteSpace(connectionString)) { Console.WriteLine("PostgreSQL integration skipped: DBSMOKE_CONNSTR is unset."); return; }
         var builder = new NpgsqlConnectionStringBuilder(connectionString) { Timeout = 10, CommandTimeout = 30 };
-        var connection = new ConnectionItem { Name = "P0-PG-Test", DatabaseType = "Postgres", Server = builder.Host!, Port = builder.Port.ToString(), Database = builder.Database!, UserId = builder.Username, Password = builder.Password };
+        var connection = new ConnectionItem { Id = Guid.NewGuid().ToString(), Name = "P0-PG-Test", DatabaseType = "Postgres", Server = builder.Host!, Port = builder.Port.ToString(), Database = builder.Database!, UserId = builder.Username, Password = builder.Password };
         var connections = new QueryExecutionChecks.Connections(connection);
         var query = new DefaultQueryService(connections);
         query.NotifyConnected(connection.Name);
@@ -96,7 +96,9 @@ internal static class PostgresP0Checks
                 await File.WriteAllTextAsync(input, "id,name\r\n1,imported\r\n");
                 var files = new DefaultExportImportService(connections);
                 var operations = new ScheduledOperations(connections, files, null, null, null);
-                await operations.RunAsync(new ScheduleDefinition { TaskType = ScheduleTaskTypes.Import, ConnectionName = connection.Name, ExportSchema = schema, ExportTable = "imports", ExportFilePath = input }, new TaskRun("import", "test"), CancellationToken.None);
+                var importJob = new ScheduleDefinition { TaskType = ScheduleTaskTypes.Import, ExportSchema = schema, ExportTable = "imports", ExportFilePath = input };
+                importJob.BindSource(connection);
+                await operations.RunAsync(importJob, new TaskRun("import", "test"), CancellationToken.None);
                 Check((await query.ExecuteAsync(connection.Name, $"SELECT name FROM {schema}.imports")).Rows[0][0] == "imported", "PG scheduled import.");
                 var exported = await files.ExportDataAsync(connection, "imports", schema, false, "Csv", Path.Combine(fileFolder, "output.csv"));
                 Check(exported.IsSuccess && File.Exists(exported.FilePath), "PG export: " + exported.Message);

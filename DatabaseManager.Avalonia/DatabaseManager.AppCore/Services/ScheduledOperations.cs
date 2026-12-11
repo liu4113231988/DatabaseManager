@@ -9,19 +9,11 @@ namespace DatabaseManager.AppCore.Services;
 public sealed class ScheduledOperations(IDbConnectionService connections, IExportImportService files,
     IConvertService? convert, ICompareService? compare, ISyncScriptService? sync, ITemplateStore? templates = null)
 {
-    private async Task<ConnectionItem> ResolveAsync(string name, string? database, CancellationToken ct)
-    {
-        var item = await connections.FindSavedConnectionAsync(name, ct)
-            ?? throw new InvalidOperationException($"找不到连接：{name}");
-        var copy = item.Clone();
-        if (!string.IsNullOrWhiteSpace(database)) copy.Database = database;
-        return copy;
-    }
     public async Task<string> RunAsync(ScheduleDefinition step, TaskRun run, CancellationToken ct)
     {
         // 对比/同步服务已改用 IProgress 回调，这里把 TaskRun 的日志回报适配为进度对象。
         IProgress<string> progress = new Progress<string>(run.Report);
-        var source = await ResolveAsync(step.ConnectionName, step.DatabaseName, ct);
+        var source = await step.ResolveSourceAsync(connections, ct);
         if (step.TaskType == ScheduleTaskTypes.Documentation)
         {
             run.Report("读取文档元数据…");
@@ -36,7 +28,7 @@ public sealed class ScheduledOperations(IDbConnectionService connections, IExpor
             if (!imported.IsSuccess) throw new InvalidOperationException(imported.Message);
             return imported.Message;
         }
-        var target = await ResolveAsync(step.TargetConnectionName!, step.TargetDatabaseName, ct);
+        var target = await step.ResolveTargetAsync(connections, ct);
         if (source.DatabaseType == target.DatabaseType && source.Server == target.Server && source.Port == target.Port && source.Database == target.Database)
             throw new InvalidOperationException("源库与目标库不能相同。");
         if (step.TaskType == ScheduleTaskTypes.Migration)

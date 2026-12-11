@@ -10,7 +10,7 @@ internal static class PostgresP2Checks
         string? cs = Environment.GetEnvironmentVariable("DBSMOKE_CONNSTR");
         if (string.IsNullOrWhiteSpace(cs)) { Console.WriteLine("P2 PostgreSQL checks skipped: DBSMOKE_CONNSTR unset."); return; }
         var settings = new NpgsqlConnectionStringBuilder(cs) { Timeout = 10, CommandTimeout = 30 };
-        var item = new ConnectionItem { Name = "p2-pg", DatabaseType = "Postgres", Server = settings.Host!, Port = settings.Port.ToString(), Database = settings.Database!, UserId = settings.Username, Password = settings.Password };
+        var item = new ConnectionItem { Id = Guid.NewGuid().ToString(), Name = "p2-pg", DatabaseType = "Postgres", Server = settings.Host!, Port = settings.Port.ToString(), Database = settings.Database!, UserId = settings.Username, Password = settings.Password };
         var connections = new QueryExecutionChecks.Connections(item); var edit = new DefaultDataEditService(connections);
         await using var db = new NpgsqlConnection(settings.ConnectionString); await db.OpenAsync();
         string schema = "dbm_p2_" + Guid.NewGuid().ToString("N");
@@ -44,6 +44,7 @@ internal static class PostgresP2Checks
             await DataDictionaryService.SaveAsync(doc, Path.Combine(folder, "postgres-dictionary.pdf"), default);
             var operations = new ScheduledOperations(connections, new DefaultExportImportService(connections), null, null, null);
             var job = new ScheduleDefinition { Name = "P2 doc", TaskType = ScheduleTaskTypes.Documentation, ConnectionName = item.Name, Dictionary = options, ExportFilePath = Path.Combine(folder, "scheduled-dictionary.html") };
+            job.BindSource(item);
             DefaultScheduleService.Validate(job);
             await operations.RunAsync(job, new TaskRun("P2 dictionary", "Documentation"), default);
             Check(File.Exists(job.ExportFilePath), "Scheduled document created.");

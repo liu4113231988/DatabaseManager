@@ -21,7 +21,7 @@ public static class P0SmokeHarness
         File.Delete(Path.Combine(output, "passed.txt"));
         var folder = Path.Combine(Path.GetTempPath(), "dbm-ui-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(folder);
-        var item = new ConnectionItem { Name = "测试连接", DatabaseType = "Sqlite", Database = Path.Combine(folder, "test.db") };
+        var item = new ConnectionItem { Id = Guid.NewGuid().ToString(), Name = "测试连接", DatabaseType = "Sqlite", Database = Path.Combine(folder, "test.db") };
         var connections = new FixtureConnections(item);
         var query = new DefaultQueryService(connections);
         query.NotifyConnected(item.Name);
@@ -352,10 +352,21 @@ public static class P0SmokeHarness
                 ClickSchedule("编辑");
                 await Task.Delay(200);
                 window.FindControl<TextBox>("TxtName")!.Text = "更新计划";
+                ClickSchedule("重新绑定步骤连接");
+                var desktop = (global::Avalonia.Controls.ApplicationLifetimes.IClassicDesktopStyleApplicationLifetime)Application.Current!.ApplicationLifetime!;
+                var binding = desktop.Windows.Single(w => w.Title == "重新绑定步骤连接");
+                var bindingSource = binding.GetVisualDescendants().OfType<ComboBox>().Single();
+                if (bindingSource.SelectedItem is not null)
+                    throw new InvalidOperationException("A legacy schedule must not preselect a profile by name.");
+                bindingSource.SelectedItem = item;
+                binding.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "确认绑定"))
+                    .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                await Task.Delay(100);
                 ClickSchedule("保存");
                 var saved = OpenSchedules().GetAll().Single();
                 if (original.Name != "旧计划" || saved.Id != "p0" || saved.Name != "更新计划" || saved.Enabled
                     || saved.LastResult != "完成" || saved.Steps.Single().SqlText != "SELECT 1"
+                    || saved.Steps.Single().ConnectionId != item.Id || !saved.HasConnectionBindings
                     || !saved.Dictionary.Objects.SequenceEqual(new[] { "sample" }))
                     throw new InvalidOperationException("Editing a legacy schedule must preserve its steps, settings and history.");
                 ClickSchedule("新建计划");

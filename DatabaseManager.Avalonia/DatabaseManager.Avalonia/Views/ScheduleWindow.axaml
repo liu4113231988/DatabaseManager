@@ -13,7 +13,7 @@
 
     <ctrl:DialogFrame Title="任务定时调度"
                       Subtitle="管理计划任务（SQL / 备份 / 导出 / 迁移等），支持 Cron 表达式与邮件通知"
-                      StatusMessage="到期检查由主窗口每 30 秒触发一次；任务经任务中心执行（可见/可取消/有历史）。应用关闭后定时任务不再触发。">
+                      StatusMessage="到期检查由主窗口每 30 秒触发一次；任务经任务中心执行（可见/可取消/有历史）。应用关闭后定时任务不再触发。旧计划需重新选择连接，避免同名连接被误用。">
         <ctrl:DialogFrame.Body>
             <DockPanel>
                 <!-- 摘要 -->
@@ -119,6 +119,10 @@
                                 <Button Content="移除最后步骤" Click="BtnRemoveStep_Click" />
                             </StackPanel>
                             <TextBlock x:Name="TxtSteps" TextWrapping="Wrap" Opacity="0.6" />
+                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                <ComboBox x:Name="ComboSteps" MinWidth="240" PlaceholderText="选择已有步骤" />
+                                <Button Content="重新绑定步骤连接" Click="BtnStepBinding_Click" />
+                            </StackPanel>
                             <StackPanel Spacing="4">
                                 <TextBlock Text="邮件通知" FontWeight="SemiBold" Foreground="{DynamicResource AppTextBrush}" FontSize="12" />
                                 <Expander Header="展开邮件通知配置（可选，需要 TLS SMTP）" MinHeight="28">
