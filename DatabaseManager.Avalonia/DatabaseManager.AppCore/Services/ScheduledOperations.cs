@@ -25,6 +25,7 @@ public sealed class ScheduledOperations(IDbConnectionService connections, IExpor
         {
             var imported = await files.ImportDataAsync(source, step.ExportTable!, step.ExportSchema, step.ExportFilePath!, onFeedback: run.Report, cancellationToken: ct);
             ct.ThrowIfCancellationRequested();
+            if (imported.IsCancelled) throw new OperationCanceledException(imported.Message, ct);
             if (!imported.IsSuccess) throw new InvalidOperationException(imported.Message);
             return imported.Message;
         }

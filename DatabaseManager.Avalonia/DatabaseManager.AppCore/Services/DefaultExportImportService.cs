@@ -84,15 +84,23 @@ public class DefaultExportImportService : IExportImportService
         CancellationToken cancellationToken = default)
     {
         var result = new ExportResult();
+        string? stagingPath = null;
 
         try
         {
+            cancellationToken.ThrowIfCancellationRequested();
+            string destination = Path.GetFullPath(filePath);
+            // Keeping the staging file alongside the destination makes the final replacement
+            // a rename on the same volume, not a copy that can leave a partial output.
+            stagingPath = Path.Combine(Path.GetDirectoryName(destination)!,
+                $".dbm-export-{Guid.NewGuid():N}{Path.GetExtension(destination)}");
             var interpreter = CreateInterpreter(connection);
+            interpreter.Option.ThrowExceptionWhenErrorOccurs = true;
             var option = new ExportSpecificDataOption
             {
                 FileType = ParseExportFileType(format),
                 ShowColumnNames = showColumnNames,
-                FilePath = filePath,
+                FilePath = stagingPath,
                 ExportAllThatMeetCondition = true,
                 PageSize = 1000,
                 EncodingName = encodingName ?? string.Empty,
@@ -129,9 +137,11 @@ public class DefaultExportImportService : IExportImportService
 
             if (exportResult.IsOK)
             {
+                cancellationToken.ThrowIfCancellationRequested();
+                File.Move(stagingPath, destination, overwrite: true);
                 result.IsSuccess = true;
-                result.FilePath = exportResult.FilePath;
-                result.Message = $"导出成功：{exportResult.FilePath}";
+                result.FilePath = filePath;
+                result.Message = $"导出成功：{filePath}";
                 onFeedback?.Invoke(result.Message);
             }
             else
@@ -143,9 +153,10 @@ public class DefaultExportImportService : IExportImportService
 
             return result;
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            result.Message = "导出已取消。";
+            result.IsCancelled = true;
+            result.Message = "导出已取消，未替换目标文件。";
             onFeedback?.Invoke(result.Message);
             return result;
         }
@@ -154,6 +165,14 @@ public class DefaultExportImportService : IExportImportService
             result.Message = $"导出失败：{ex.Message}";
             onFeedback?.Invoke(result.Message);
             return result;
+        }
+        finally
+        {
+            if (stagingPath is not null)
+            {
+                try { File.Delete(stagingPath); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+            }
         }
     }
 
@@ -174,6 +193,7 @@ public class DefaultExportImportService : IExportImportService
 
         try
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var interpreter = CreateInterpreter(connection);
             var table = new Table { Schema = schema, Name = tableName };
 
@@ -236,9 +256,10 @@ public class DefaultExportImportService : IExportImportService
 
             return result;
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            result.Message = "导入已取消。";
+            result.IsCancelled = true;
+            result.Message = "导入已取消，未提交导入数据。";
             onFeedback?.Invoke(result.Message);
             return result;
         }

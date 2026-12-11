@@ -40,6 +40,7 @@ namespace DatabaseManager.Core
 
             try
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 using (DbConnection connection = dbInterpreter.CreateConnection())
                 {
                     string filePath = info.FilePath;
@@ -79,6 +80,7 @@ namespace DatabaseManager.Core
                     }
 
                     this.Feedback("End read file data.");
+                    cancellationToken.ThrowIfCancellationRequested();
 
                     string[] headerNames = result.HeaderColumns;
 
@@ -136,6 +138,7 @@ namespace DatabaseManager.Core
                     DataValidateResult validateResult = await this.ValidateData(dbInterpreter, connection, table, sortedColumns, filter, pagedData, columnMappings);
 
                     this.Feedback("End validate data.");
+                    cancellationToken.ThrowIfCancellationRequested();
 
                     validateResult.Columns = sortedColumns;
 
@@ -160,43 +163,55 @@ namespace DatabaseManager.Core
 
                     if (connection.State != ConnectionState.Open) await connection.OpenAsync(cancellationToken);
 
-                    var trans = await connection.BeginTransactionAsync();
-
-                    DbScriptGenerator targetDbScriptGenerator = DbScriptGeneratorHelper.GetDbScriptGenerator(dbInterpreter);
-
-                    this.Feedback("Begin to insert data...");
-
-                    int total = result.Data.Count;
-                    int count = 0;
-
-                    foreach (var data in pagedData)
+                    await using var trans = await connection.BeginTransactionAsync(cancellationToken);
+                    bool commitStarted = false;
+                    try
                     {
-                        if (cancellationToken.IsCancellationRequested)
+                        DbScriptGenerator targetDbScriptGenerator = DbScriptGeneratorHelper.GetDbScriptGenerator(dbInterpreter);
+                        this.Feedback("Begin to insert data...");
+
+                        int total = pagedData.Sum(page => page.Value.Count);
+                        int count = 0;
+                        foreach (var data in pagedData)
                         {
-                            trans.Rollback();
-                            break;
+                            cancellationToken.ThrowIfCancellationRequested();
+                            var rows = data.Value;
+                            await DbConverter.InsertData(dbInterpreter, connection, targetDbScriptGenerator, table, sortedColumns, rows.Values.ToList(), cancellationToken, trans);
+                            count += rows.Count;
+                            this.Feedback($"Prepared {count}/{total} rows (not yet committed).");
                         }
 
-                        count += data.Value.Count;
+                        this.Feedback("End insert data.");
+                        cancellationToken.ThrowIfCancellationRequested();
 
-                        this.Feedback($"Inserted data: {count}/{total}.");
-
-                        Dictionary<int, Dictionary<string, object>> rows = data.Value;
-
-                        await DbConverter.InsertData(dbInterpreter, connection, targetDbScriptGenerator, table, sortedColumns, rows.Values.ToList(), cancellationToken, trans);
+                        // Once commit starts, do not let a late cancel imply that no rows were written.
+                        commitStarted = true;
+                        await trans.CommitAsync(CancellationToken.None);
                     }
-
-                    this.Feedback("End insert data.");
-
-                    if (!cancellationToken.IsCancellationRequested)
+                    catch (Exception ex)
                     {
-                        await trans.CommitAsync();
+                        if (ex is not DbCommandException { HasRollbackedTransaction: true })
+                        {
+                            try { await trans.RollbackAsync(CancellationToken.None); }
+                            catch (Exception rollbackError)
+                            {
+                                throw new InvalidOperationException(
+                                    $"无法确认导入事务已回滚，请先核对目标表再重试。原错误：{ex.Message}；回滚错误：{rollbackError.Message}",
+                                    new AggregateException(ex, rollbackError));
+                            }
+                        }
+                        if (commitStarted)
+                            throw new InvalidOperationException($"提交失败，无法确认最终写入结果，请先核对目标表再重试：{ex.Message}", ex);
+                        if (cancellationToken.IsCancellationRequested)
+                            throw new OperationCanceledException("导入已取消，事务已回滚。", ex, cancellationToken);
+                        throw;
                     }
 
                     // 跳过错误行继续导入时，把校验结果一并返回，供 UI 展示错误行报告。
                     return (true, this.Option.ContinueOnInvalidRows && validateResult.IsValid == false ? validateResult : null);
                 }
             }
+            catch (OperationCanceledException) { throw; }
             catch (Exception ex)
             {
                 LastErrorMessage = ex.Message;

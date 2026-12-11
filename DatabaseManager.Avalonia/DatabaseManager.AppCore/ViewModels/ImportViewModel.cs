@@ -379,13 +379,6 @@ public partial class ImportViewModel : ToolViewModelBase
                 .ToList();
         }
 
-        var feedbackBuffer = new List<string>();
-        void CollectFeedback(string message)
-        {
-            feedbackBuffer.Add(message);
-            _currentRun?.Report(message);
-        }
-
         AppendLog($"连接：{connection.Description}");
         AppendLog($"目标表：{table.DisplayName}");
         AppendLog($"文件：{filePath}");
@@ -396,11 +389,15 @@ public partial class ImportViewModel : ToolViewModelBase
         AppendLog("开始导入...");
 
         // 经任务中心登记：窗口中途关闭后导入仍可观测/取消。
-        _currentRun = _taskCenter.Run($"导入 {Path.GetFileName(filePath)} → {table.DisplayName}", "导入", async (run, ct) =>
+        var submittedRun = _taskCenter.Run($"导入 {Path.GetFileName(filePath)} → {table.DisplayName}", "导入", async (run, ct) =>
         {
             try
             {
-                var result = await _exportImportService.ImportDataAsync(
+                var feedback = new List<string>();
+                void Collect(string line) { feedback.Add(line); run.Report(line); }
+                // File readers/writers and some database providers can run synchronously.
+                // Keep the desktop responsive so the user can request cancellation during I/O.
+                var result = await Task.Run(() => _exportImportService.ImportDataAsync(
                     connection,
                     table.Name,
                     table.Schema,
@@ -410,19 +407,18 @@ public partial class ImportViewModel : ToolViewModelBase
                     encoding,
                     skipRows,
                     continueOnInvalidRows,
-                    CollectFeedback,
-                    ct);
-
-                foreach (var line in feedbackBuffer)
-                {
-                    AppendLog(line);
-                }
+                    Collect,
+                    ct));
 
                 PopulateErrorRows(result);
 
-                StatusMessage = result.IsSuccess ? result.Message : $"导入失败：{result.Message}";
+                foreach (var line in feedback.Where(line => line != result.Message)) AppendLog(line);
+                StatusMessage = result.Message;
                 AppendLog(StatusMessage);
                 run.ResultSummary = StatusMessage;
+                if (result.IsCancelled) throw new OperationCanceledException(StatusMessage, ct);
+                if (!result.IsSuccess) throw new InvalidOperationException(StatusMessage);
+                run.HasCommittedResult = true;
             }
             finally
             {
@@ -430,6 +426,7 @@ public partial class ImportViewModel : ToolViewModelBase
                 IsBusy = false;
             }
         });
+        if (IsBusy) _currentRun = submittedRun;
     }
 
     /// <summary>把校验结果中的错误行整理到错误报告集合。</summary>

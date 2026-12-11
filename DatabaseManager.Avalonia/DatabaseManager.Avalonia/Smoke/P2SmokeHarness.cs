@@ -240,9 +240,46 @@ public static class P2SmokeHarness
             Require(preview.IsSuccess && preview.Columns.SequenceEqual(new[] { "id", "value", "note" }) && preview.TotalRows == 2,
                 $"{format} preview failed: {preview.Message}");
             await RunSqlAsync("DELETE FROM aot_target;");
+            if (format == "CSV")
+            {
+                using var cancelImport = new CancellationTokenSource();
+                var previousFile = await File.ReadAllBytesAsync(path);
+                var cancelled = await files.ImportDataAsync(item, target, null, path,
+                    onFeedback: line => { if (line.Contains("End insert data.")) cancelImport.Cancel(); },
+                    cancellationToken: cancelImport.Token);
+                Require(cancelled.IsCancelled && !cancelled.IsSuccess
+                    && (await RunSqlAsync("SELECT COUNT(*) FROM aot_target")).Rows[0][0] == "0",
+                    "Cancellation before the import commit must roll back the staged rows.");
+
+                using var cancelExport = new CancellationTokenSource();
+                var stopped = await files.ExportDataAsync(item, table, null, false, format, path,
+                    onFeedback: line => { if (line.Contains("End write to file.")) cancelExport.Cancel(); },
+                    cancellationToken: cancelExport.Token);
+                var currentFile = await File.ReadAllBytesAsync(path);
+                Require(stopped.IsCancelled && !stopped.IsSuccess && previousFile.SequenceEqual(currentFile),
+                    "Cancellation before export publication must preserve the previous file.");
+            }
             var import = await files.ImportDataAsync(item, target, null, path);
             Require(import.IsSuccess, $"{format} import failed: {import.Message}");
             await VerifyRowsAsync(target);
+        }
+
+        if (string.IsNullOrEmpty(item.Password))
+        {
+            var taskCenter = new DefaultTaskCenterService();
+            var exportVm = new ExportViewModel(connections, files, taskCenter) { SelectedConnection = item, SelectedFormat = "CSV" };
+            using var waitForTables = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            while (exportVm.IsTablesLoading) await Task.Delay(25, waitForTables.Token);
+            exportVm.SelectedTable = exportVm.Tables.Single(t => t.Name == table);
+            var destinationDirectory = Directory.CreateDirectory(Path.Combine(folder, "not-an-export.csv"));
+            exportVm.FilePath = destinationDirectory.FullName;
+            var done = new TaskCompletionSource<TaskRun>(TaskCreationOptions.RunContinuationsAsynchronously);
+            taskCenter.TaskFinished += run => done.TrySetResult(run);
+            await exportVm.ExportCommand.ExecuteAsync(null);
+            var run = await done.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            Require(run.State == TaskRunState.Failed && exportVm.StatusMessage.StartsWith("导出失败")
+                && Directory.Exists(destinationDirectory.FullName),
+                "The export window and task center must both show failure, without replacing a directory.");
         }
 
         if (!string.IsNullOrEmpty(item.Password))

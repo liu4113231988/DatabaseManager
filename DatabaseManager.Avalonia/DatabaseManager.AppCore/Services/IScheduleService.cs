@@ -394,6 +394,7 @@ public class DefaultScheduleService : IScheduleService
 
                 definition.LastResult = $"成功：{summary}";
                 run.ResultSummary = summary;
+                run.HasCommittedResult = true;
             }
             catch (OperationCanceledException)
             {
@@ -490,6 +491,7 @@ public class DefaultScheduleService : IScheduleService
             definition.ExportFormat ?? "Csv", definition.ExportFilePath,
             onFeedback: msg => run.Report(msg), cancellationToken: ct);
 
+        if (result.IsCancelled) throw new OperationCanceledException(result.Message, ct);
         if (!result.IsSuccess)
         {
             throw new InvalidOperationException(result.Message ?? "导出失败。");

@@ -25,6 +25,9 @@ public partial class TaskRun : ObservableObject
 
     public string Category { get; }
 
+    // The operation crossed its final commit/rename boundary. Cancellation can no longer undo it.
+    internal bool HasCommittedResult { get; set; }
+
     public DateTime StartedAt { get; } = DateTime.Now;
 
     public DateTime? FinishedAt { get; internal set; }

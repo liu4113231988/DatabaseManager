@@ -197,13 +197,6 @@ public partial class ExportViewModel : ToolViewModelBase
         var encoding = SelectedEncoding;
         var startPage = StartPageNumber;
 
-        var feedbackBuffer = new List<string>();
-        void CollectFeedback(string message)
-        {
-            feedbackBuffer.Add(message);
-            _currentRun?.Report(message);
-        }
-
         AppendLog($"连接：{connection.Description}");
         AppendLog($"对象：{table.DisplayName}{(table.IsView ? "（视图）" : "（表）")}");
         AppendLog($"格式：{format}");
@@ -215,11 +208,15 @@ public partial class ExportViewModel : ToolViewModelBase
         AppendLog("开始导出...");
 
         // 经任务中心登记：窗口中途关闭后导出仍可观测/取消。
-        _currentRun = _taskCenter.Run($"导出 {table.DisplayName} → {format}", "导出", async (run, ct) =>
+        var submittedRun = _taskCenter.Run($"导出 {table.DisplayName} → {format}", "导出", async (run, ct) =>
         {
             try
             {
-                var result = await _exportImportService.ExportDataAsync(
+                var feedback = new List<string>();
+                void Collect(string line) { feedback.Add(line); run.Report(line); }
+                // File readers/writers and some database providers can run synchronously.
+                // Keep the desktop responsive so the user can request cancellation during I/O.
+                var result = await Task.Run(() => _exportImportService.ExportDataAsync(
                     connection,
                     table.Name,
                     table.Schema,
@@ -229,17 +226,16 @@ public partial class ExportViewModel : ToolViewModelBase
                     showColumnNames,
                     encoding,
                     startPage,
-                    CollectFeedback,
-                    ct);
+                    Collect,
+                    ct));
 
-                foreach (var line in feedbackBuffer)
-                {
-                    AppendLog(line);
-                }
-
-                StatusMessage = result.IsSuccess ? $"导出成功：{result.FilePath}" : $"导出失败：{result.Message}";
+                foreach (var line in feedback.Where(line => line != result.Message)) AppendLog(line);
+                StatusMessage = result.Message;
                 AppendLog(StatusMessage);
                 run.ResultSummary = StatusMessage;
+                if (result.IsCancelled) throw new OperationCanceledException(StatusMessage, ct);
+                if (!result.IsSuccess) throw new InvalidOperationException(StatusMessage);
+                run.HasCommittedResult = true;
             }
             finally
             {
@@ -247,5 +243,6 @@ public partial class ExportViewModel : ToolViewModelBase
                 IsBusy = false;
             }
         });
+        if (IsBusy) _currentRun = submittedRun;
     }
 }

@@ -47,6 +47,7 @@ namespace DatabaseManager.Core
 
             try
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 DataTable mergedDataTable = new DataTable();
 
                 using (var connection = dbInterpreter.CreateConnection())
@@ -57,7 +58,8 @@ namespace DatabaseManager.Core
 
                         foreach (long pageNumber in pageNumbers)
                         {
-                            (long Total, DataTable Data) result = await dbInterpreter.GetPagedDataTableAsync(connection, dbObject as Table, option.OrderColumns, option.PageSize, pageNumber, option.ConditionClause, isForView, tableColumns);
+                            cancellationToken.ThrowIfCancellationRequested();
+                            (long Total, DataTable Data) result = await dbInterpreter.GetPagedDataTableAsync(connection, dbObject as Table, option.OrderColumns, option.PageSize, pageNumber, cancellationToken, option.ConditionClause, isForView, tableColumns);
 
                             mergedDataTable.Merge(result.Data);
                         }
@@ -75,7 +77,7 @@ namespace DatabaseManager.Core
                             this.Feedback($"Resuming export from page {startPage}...");
                         }
 
-                        (long Total, DataTable Data) result = await dbInterpreter.GetPagedDataTableAsync(connection, dbObject as Table, option.OrderColumns, batchCount, startPage, option.ConditionClause, isForView, tableColumns);
+                        (long Total, DataTable Data) result = await dbInterpreter.GetPagedDataTableAsync(connection, dbObject as Table, option.OrderColumns, batchCount, startPage, cancellationToken, option.ConditionClause, isForView, tableColumns);
 
                         count += result.Data.Rows.Count;
 
@@ -89,57 +91,51 @@ namespace DatabaseManager.Core
                         {
                             for (long i = startPage + 1; i <= pageNumber; i++)
                             {
-                                if (cancellationToken.IsCancellationRequested)
-                                {
-                                    exportResult.Message = $"Task has been canceled. (completed to page {i - 1})";
-                                    break;
-                                }
+                                cancellationToken.ThrowIfCancellationRequested();
 
                                 count += (i < pageNumber ? batchCount : total - (pageNumber - 1) * batchCount);
 
                                 this.Feedback($"Reading data {count}/{result.Total}...");
 
-                                result = await dbInterpreter.GetPagedDataTableAsync(connection, dbObject as Table, option.OrderColumns, batchCount, i, option.ConditionClause, isForView, tableColumns);
+                                result = await dbInterpreter.GetPagedDataTableAsync(connection, dbObject as Table, option.OrderColumns, batchCount, i, cancellationToken, option.ConditionClause, isForView, tableColumns);
 
                                 mergedDataTable.Merge(result.Data);
                             }
                         }
                     }
 
-                    if (!cancellationToken.IsCancellationRequested)
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (mergedDataTable.Columns.Count == 0)
+                        throw new InvalidOperationException("没有读取到可导出的列。");
+                    this.Feedback("Writing to file...");
+
+                    if (columns != null)
                     {
-                        this.Feedback("Writing to file...");
-
-                        if (columns != null)
+                        foreach (DataColumn column in mergedDataTable.Columns)
                         {
-                            foreach (DataColumn column in mergedDataTable.Columns)
-                            {
-                                var col = columns.FirstOrDefault(item => item.ColumnName == column.ColumnName);
+                            var col = columns.FirstOrDefault(item => item.ColumnName == column.ColumnName);
 
-                                if (col != null && col.ColumnName != col.DisplayName && !string.IsNullOrEmpty(col.DisplayName))
-                                {
-                                    column.ColumnName = col.DisplayName;
-                                }
+                            if (col != null && col.ColumnName != col.DisplayName && !string.IsNullOrEmpty(col.DisplayName))
+                            {
+                                column.ColumnName = col.DisplayName;
                             }
                         }
-
-                        string filePath = this.ExportDataTable(mergedDataTable, dbObject.Name, option, dbInterpreter);
-
-                        this.Feedback("End write to file.");
-
-                        exportResult.IsOK = true;
-                        exportResult.FilePath = filePath;
-
-                        return exportResult;
                     }
-                    else
-                    {
-                        return exportResult;
-                    }
+
+                    string filePath = this.ExportDataTable(mergedDataTable, dbObject.Name, option, dbInterpreter);
+
+                    this.Feedback("End write to file.");
+
+                    exportResult.IsOK = true;
+                    exportResult.FilePath = filePath;
+
+                    return exportResult;
                 }
             }
+            catch (OperationCanceledException) { throw; }
             catch (Exception ex)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 this.HandleError(ex);
 
                 exportResult.Message = ex.Message;

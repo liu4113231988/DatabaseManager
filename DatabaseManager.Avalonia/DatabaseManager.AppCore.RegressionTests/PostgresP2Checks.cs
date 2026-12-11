@@ -53,6 +53,13 @@ internal static class PostgresP2Checks
             var csv = Path.Combine(folder, "external-snapshot.csv"); await File.WriteAllTextAsync(csv, "id,name\n1,alpha\n2,beta\n3,gamma\n");
             var imported = await new DefaultExportImportService(connections).ImportDataAsync(item, "imported", schema, csv, skipRows: 1);
             Check(imported.IsSuccess && Convert.ToInt32(await Scalar($"SELECT COUNT(*) FROM {schema}.imported")) == 2, "Snapshot continuation uses existing import pipeline: " + imported.Message);
+            await File.WriteAllTextAsync(csv, "id,name\n4,delta\n5,epsilon\n");
+            using var cancel = new CancellationTokenSource();
+            var cancelled = await new DefaultExportImportService(connections).ImportDataAsync(item, "imported", schema, csv,
+                onFeedback: line => { if (line.Contains("End insert data.")) cancel.Cancel(); }, cancellationToken: cancel.Token);
+            Check(cancelled.IsCancelled && !cancelled.IsSuccess
+                && Convert.ToInt32(await Scalar($"SELECT COUNT(*) FROM {schema}.imported")) == 2,
+                "Cancelling a PostgreSQL import must roll back the current import and preserve prior imports.");
             Console.WriteLine("P2 PostgreSQL integration passed: generated FK rows, visual grouped view, quality/NULL sampling, masking, dictionary and scheduled PDF/HTML, snapshot resume.");
         }
         finally { if (created) await Run($"DROP SCHEMA {schema} CASCADE"); }

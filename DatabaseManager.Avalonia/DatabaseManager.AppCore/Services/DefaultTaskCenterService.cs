@@ -73,7 +73,7 @@ public class DefaultTaskCenterService : ITaskCenterService
         {
             await work(run, run.Cts.Token);
 
-            if (run.Cts.IsCancellationRequested)
+            if (run.Cts.IsCancellationRequested && !run.HasCommittedResult)
             {
                 Finalize(run, TaskRunState.Cancelled, string.IsNullOrEmpty(run.ResultSummary) ? "任务已取消。" : run.ResultSummary);
             }

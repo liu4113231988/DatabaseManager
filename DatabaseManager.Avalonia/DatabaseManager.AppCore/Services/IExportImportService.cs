@@ -136,6 +136,7 @@ public class FilePreviewResult
 public class ExportResult
 {
     public bool IsSuccess { get; set; }
+    public bool IsCancelled { get; set; }
 
     public string Message { get; set; } = string.Empty;
 
@@ -146,6 +147,7 @@ public class ExportResult
 public class ImportResult
 {
     public bool IsSuccess { get; set; }
+    public bool IsCancelled { get; set; }
 
     public string Message { get; set; } = string.Empty;
 
