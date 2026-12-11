@@ -73,29 +73,8 @@ public partial class ConnectionManagerWindow : Window
             return;
         }
 
-        var item = new ConnectionItem
-        {
-            Id = selected.Id,
-            AccountId = selected.AccountId,
-            DatabaseType = selected.DatabaseType,
-            Name = selected.Name,
-            Server = selected.Server,
-            Port = selected.Port,
-            ServerVersion = selected.ServerVersion,
-            Database = selected.Database,
-            IntegratedSecurity = selected.IntegratedSecurity,
-            UserId = selected.UserId,
-            Password = selected.Password,
-            IsDba = selected.IsDba,
-            UseSsl = selected.UseSsl,
-            RememberPassword = selected.RememberPassword,
-            Priority = selected.Priority,
-            Group = selected.Group,
-            ColorTag = selected.ColorTag,
-            KingbaseCompatibilityMode = selected.KingbaseCompatibilityMode,
-        };
-
-        var dialog = new ConnectWindow(_vm, item) { DataContext = _vm };
+        // ConnectWindow edits its own copy. Passing the full item keeps SSH and file-mode settings.
+        var dialog = new ConnectWindow(_vm, selected) { DataContext = _vm };
         var result = await dialog.ShowDialog<object?>(this);
         if (IsVisible && dialog.Result is not null)
         {

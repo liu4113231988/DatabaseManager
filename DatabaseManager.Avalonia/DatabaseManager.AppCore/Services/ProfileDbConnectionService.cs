@@ -122,6 +122,7 @@ public class ProfileDbConnectionService : IDbConnectionService, IConnectionImpor
         if (!string.IsNullOrEmpty(id))
         {
             connection.Id = id;
+            connection.AccountId = info.AccountId;
             SaveAdditionalSettings(" SSH 设置", () => SshProfileStore.Save(id, connection.Ssh, rememberPassword));
             SaveAdditionalSettings("分组、标签或连接模式", () =>
                 _visualService.Save(id, connection.Name, connection.Group, connection.ColorTag,

@@ -99,6 +99,8 @@ internal static class SqliteMetadataChecks
             Check(await ConnectionProfileManager.IsNameExisted(true, profile.AccountId, original.Name, null),
                 "Profile lookup must bind a name containing a quote.");
 
+            await VerifyConnectionAccountEditsAsync(path);
+
             string blocked = path + ".visuals";
             try
             {
@@ -158,6 +160,99 @@ internal static class SqliteMetadataChecks
             profileFile.SetValue(null, previousPath);
             SqliteConnection.ClearAllPools();
             File.Delete(path);
+        }
+    }
+
+    private static async Task VerifyConnectionAccountEditsAsync(string path)
+    {
+        string settings = path + ".account-test";
+        try
+        {
+            var visuals = new DefaultConnectionVisualService(settings);
+            var service = new ProfileDbConnectionService(visuals);
+            var edited = new ConnectionItem
+            {
+                Name = "editable", DatabaseType = "Postgres", Server = "old.example.invalid",
+                Port = "5432", Database = "one", UserId = "previous-user",
+                Password = "fixture-previous", RememberPassword = true, UseSsl = true,
+            };
+
+            string editedId = (await service.SaveAsync(edited))!;
+            string sharedAccount = (await service.GetConnectionByIdAsync(editedId))!.AccountId!;
+            var other = edited.Clone();
+            other.Id = null;
+            other.AccountId = sharedAccount;
+            other.Database = "two";
+            other.Name = "sibling";
+            string otherId = (await service.SaveAsync(other))!;
+
+            edited = (await service.GetConnectionByIdAsync(editedId))!;
+            edited.Name = "renamed only";
+            await service.SaveAsync(edited);
+            Check((await service.GetConnectionByIdAsync(editedId))!.AccountId == sharedAccount,
+                "Renaming a connection must not split the shared account.");
+
+            edited.Server = "new.example.invalid";
+            edited.Port = "5433";
+            edited.UserId = "new-user";
+            edited.Password = "fixture-new";
+            edited.UseSsl = false;
+            Check(await service.SaveAsync(edited) == editedId, "Changing settings must retain connection identity.");
+
+            var reopened = (await new ProfileDbConnectionService(new DefaultConnectionVisualService(settings))
+                .GetConnectionByIdAsync(editedId))!;
+            Check(reopened.Server == "new.example.invalid" && reopened.Port == "5433" &&
+                reopened.UserId == "new-user" && reopened.Password == "fixture-new" && !reopened.UseSsl,
+                "Reopening the saved connection must show the new endpoint and credentials.");
+            Check(reopened.AccountId != sharedAccount && edited.AccountId == reopened.AccountId,
+                "Only the edited connection should move to a new account.");
+            var sibling = (await service.GetConnectionByIdAsync(otherId))!;
+            Check(sibling.AccountId == sharedAccount && sibling.Server == "old.example.invalid" &&
+                sibling.Port == "5432" && sibling.UserId == "previous-user" &&
+                sibling.Password == "fixture-previous" && sibling.UseSsl,
+                "The sibling connection must retain its original endpoint and credentials.");
+
+            edited.RememberPassword = false;
+            await service.SaveAsync(edited);
+            var afterClear = (await service.GetConnectionByIdAsync(editedId))!;
+            Check(afterClear.AccountId == edited.AccountId && afterClear.Password is null && !afterClear.RememberPassword,
+                "Turning off remember password must clear it without replacing a private account.");
+
+            // Force an error after a new account would have been written, but before re-linking.
+            var alias = sibling.Clone();
+            alias.Id = null;
+            alias.Name = "rollback alias";
+            var aliasId = (await service.SaveAsync(alias))!;
+            using var sqlite = new SqliteConnection(new Microsoft.Data.Sqlite.SqliteConnectionStringBuilder { DataSource = path, Pooling = false }.ToString());
+            sqlite.Open();
+            using var cmd = sqlite.CreateCommand();
+            cmd.CommandText = """
+                CREATE TRIGGER fail_connection_save BEFORE UPDATE ON "Connection"
+                WHEN NEW.Name='rollback probe' BEGIN SELECT RAISE(ABORT, 'test'); END;
+                """;
+            cmd.ExecuteNonQuery();
+            cmd.CommandText = "SELECT count(*) FROM Account";
+            long accounts = (long)cmd.ExecuteScalar()!;
+            alias.Name = "rollback probe";
+            alias.Server = "rolled-back.example.invalid";
+            try
+            {
+                await service.SaveAsync(alias);
+                throw new InvalidOperationException("The trigger must block the profile update.");
+            }
+            catch (SqliteException)
+            {
+                Check((long)cmd.ExecuteScalar()! == accounts, "An account created before a failed connection update must roll back.");
+                Check((await service.GetConnectionByIdAsync(aliasId))!.Server == "old.example.invalid",
+                    "The connection must still point to its original account after rollback.");
+            }
+
+            var missing = new ConnectionItem { Id = Guid.NewGuid().ToString(), DatabaseType = "Postgres", Name = "stale" };
+            Check(await service.SaveAsync(missing) is null, "A stale edit must not recreate a deleted connection.");
+        }
+        finally
+        {
+            File.Delete(settings);
         }
     }
 

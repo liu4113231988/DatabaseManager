@@ -1,6 +1,8 @@
 ﻿using DatabaseInterpreter.Core;
 using DatabaseInterpreter.Model;
 using DatabaseManager.Profile.Model;
+using DatabaseManager.Profile.Security;
+using Microsoft.Data.Sqlite;
 using System;
 using System.Collections.Generic;
 using System.Data;
@@ -179,100 +181,146 @@ namespace DatabaseManager.Profile.Manager
 
         public static async Task<string> Save(ConnectionProfileInfo info, bool rememberPassword)
         {
-            string profileId = null;              
-
-            ConnectionProfileInfo oldProfile = null;
-
-            if(!string.IsNullOrEmpty(info.Id))
+            if (!ExistsProfileDataFile())
             {
-                oldProfile = await GetProfileById(info.Id);
+                return null;
             }
 
-            using (var connection = CreateDbConnection())
+            using var connection = CreateDbConnection();
+            await connection.OpenAsync();
+            using var transaction = connection.BeginTransaction(deferred: false);
+
+            bool editing = !string.IsNullOrEmpty(info.Id);
+            string profileId = editing ? info.Id : Guid.NewGuid().ToString();
+            string accountId = info.AccountId;
+
+            string password = rememberPassword && !info.IntegratedSecurity && !string.IsNullOrEmpty(info.Password)
+                ? info.Password : null;
+
+            if (editing)
             {
-                await connection.OpenAsync();
+                // 把账号读取、共享判断和更新放在同一个 SQLite 写事务里。
+                using var lookup = CreateProfileCommand(connection, """
+                    SELECT a.Id,a.DatabaseType,a.Server,a.ServerVersion,a.Port,a.IntegratedSecurity,
+                           a.UserId,a.Password,a.IsDba,a.UseSsl,
+                           EXISTS(SELECT 1 FROM Connection other WHERE other.AccountId=a.Id AND other.Id<>c.Id)
+                    FROM Connection c JOIN Account a ON a.Id=c.AccountId WHERE c.Id=@Id
+                    """, new Dictionary<string, object> { ["@Id"] = profileId });
+                lookup.Transaction = transaction;
 
-                var trans = await connection.BeginTransactionAsync();
-               
-                int affectedRows = 0;
-
-                if (oldProfile == null)
+                bool same;
+                bool shared;
+                using (var row = await lookup.ExecuteReaderAsync())
                 {
-                    string accountProfileId = info.AccountId;
-
-                    if (string.IsNullOrEmpty(accountProfileId))
+                    if (!await row.ReadAsync())
                     {
-                        AccountProfileInfo accountProfile = new AccountProfileInfo()
-                        {
-                            DatabaseType = info.DatabaseType,
-                            Server = info.Server,
-                            Port = info.Port,
-                            IntegratedSecurity = info.IntegratedSecurity,
-                            ServerVersion = info.ServerVersion,
-                            UserId = info.UserId,
-                            Password = info.Password,
-                            IsDba = info.IsDba,
-                            UseSsl = info.UseSsl
-                        };
-
-                        SaveResultInfo resultInfo = await AccountProfileManager.Save(accountProfile, rememberPassword, connection);
-
-                        accountProfileId = resultInfo.Id;
-                    }       
-                    
-                    string sql = $"SELECT IFNULL(MAX(Priority),0) as MaxId FROM Connection where AccountId=@AccountId";
-
-                    Dictionary<string, object> para = new Dictionary<string, object>();
-                    para.Add("@AccountId", accountProfileId);
-
-                    int priority = await ReadProfileIntAsync(connection, sql, para) + 1;
-
-                    string id = Guid.NewGuid().ToString();
-
-                    sql = $@"INSERT INTO Connection(Id,AccountId,Name,Database,Priority)
-                                    VALUES(@Id,@AccountId,@Name,@Database,{priority})";
-
-                    var cmd = connection.CreateCommand();
-                    cmd.CommandText = sql;
-
-                    cmd.Parameters.AddWithValue("@Id", id);
-                    cmd.Parameters.AddWithValue("@AccountId", accountProfileId);
-                    cmd.Parameters.AddWithValue("@Name", info.Name);
-                    cmd.Parameters.AddWithValue("@Database", info.Database);
-
-                    affectedRows = await cmd.ExecuteNonQueryAsync();        
-                    
-                    if(affectedRows>0)
-                    {
-                        profileId = id;
+                        // 编辑已被删除的记录时不应意外新建。
+                        return null;
                     }
-                }
-                else
-                {
-                    string sql = $@"UPDATE Connection
-                                    SET Name=@Name,Database=@Database
-                                    WHERE ID=@Id";
 
-                    var cmd = connection.CreateCommand();
-                    cmd.CommandText = sql;
+                    accountId = row.GetString(0);
+                    shared = row.GetBoolean(10);
+                    string oldSecret = ReadProfileString(row, 7);
 
-                    cmd.Parameters.AddWithValue("@Id", oldProfile.Id);
-                    cmd.Parameters.AddWithValue("@Name", info.Name);
-                    cmd.Parameters.AddWithValue("@Database", info.Database);
+                    bool SameText(int column, string value) =>
+                        string.Equals(ReadProfileString(row, column) ?? "", value ?? "", StringComparison.Ordinal);
+                    bool SameFlag(int column, bool value) =>
+                        (!row.IsDBNull(column) && row.GetBoolean(column)) == value;
 
-                    affectedRows = await cmd.ExecuteNonQueryAsync();
-
-                    if(affectedRows>0)
-                    {
-                        profileId = oldProfile.Id;
-                    }
+                    same = SameText(1, info.DatabaseType) && SameText(2, info.Server)
+                        && SameText(3, info.ServerVersion) && SameText(4, info.Port)
+                        && SameFlag(5, info.IntegratedSecurity) && SameText(6, info.UserId)
+                        && SameFlag(8, info.IsDba) && SameFlag(9, info.UseSsl)
+                        && (password == null
+                            ? string.IsNullOrEmpty(oldSecret)
+                            : !string.IsNullOrEmpty(oldSecret) && CredentialProtector.Default.Unprotect(oldSecret) == password);
                 }
 
-                await trans.CommitAsync();
+                if (!same)
+                {
+                    if (shared)
+                    {
+                        // 连接窗口只编辑此连接，不修改其他连接共用的账号。
+                        accountId = Guid.NewGuid().ToString();
+                    }
 
-                return profileId;
-            }          
-        }       
+                    if (!await SaveConnectionAccountAsync(connection, transaction, info, accountId, password, insert: shared))
+                    {
+                        return null;
+                    }
+                }
+            }
+            else if (string.IsNullOrEmpty(accountId))
+            {
+                accountId = Guid.NewGuid().ToString();
+                if (!await SaveConnectionAccountAsync(connection, transaction, info, accountId, password, insert: true))
+                {
+                    return null;
+                }
+            }
+            else
+            {
+                using var lookup = CreateProfileCommand(connection, "SELECT 1 FROM Account WHERE Id=@Id",
+                    new Dictionary<string, object> { ["@Id"] = accountId });
+                lookup.Transaction = transaction;
+                if (await lookup.ExecuteScalarAsync() == null)
+                {
+                    return null;
+                }
+            }
+
+            using var save = CreateProfileCommand(connection, editing
+                ? """UPDATE Connection SET AccountId=@AccountId, Name=@Name, "Database"=@Database WHERE Id=@Id"""
+                : """
+                    INSERT INTO Connection(Id,AccountId,Name,"Database",Priority)
+                    SELECT @Id,@AccountId,@Name,@Database,COALESCE(MAX(Priority),0)+1
+                    FROM Connection WHERE AccountId=@AccountId
+                    """, new Dictionary<string, object>
+                    {
+                        ["@Id"] = profileId,
+                        ["@AccountId"] = accountId,
+                        ["@Name"] = info.Name,
+                        ["@Database"] = info.Database,
+                    });
+            save.Transaction = transaction;
+            if (await save.ExecuteNonQueryAsync() != 1)
+            {
+                return null;
+            }
+
+            await transaction.CommitAsync();
+            info.AccountId = accountId;
+            return profileId;
+        }
+
+        private static async Task<bool> SaveConnectionAccountAsync(SqliteConnection connection, SqliteTransaction transaction,
+            ConnectionProfileInfo info, string accountId, string password, bool insert)
+        {
+            using var command = CreateProfileCommand(connection, insert
+                ? """
+                    INSERT INTO Account(Id,DatabaseType,Server,ServerVersion,Port,IntegratedSecurity,UserId,Password,IsDba,UseSsl,Priority)
+                    SELECT @Id,@DbType,@Server,@Version,@Port,@Integrated,@User,@Password,@Dba,@Ssl,COALESCE(MAX(Priority),0)+1
+                    FROM Account WHERE DatabaseType=@DbType
+                    """
+                : """
+                    UPDATE Account SET DatabaseType=@DbType,Server=@Server,ServerVersion=@Version,Port=@Port,
+                        IntegratedSecurity=@Integrated,UserId=@User,Password=@Password,IsDba=@Dba,UseSsl=@Ssl WHERE Id=@Id
+                    """, new Dictionary<string, object>
+                    {
+                        ["@Id"] = accountId,
+                        ["@DbType"] = info.DatabaseType,
+                        ["@Server"] = info.Server ?? string.Empty,
+                        ["@Version"] = GetParameterValue(info.ServerVersion),
+                        ["@Port"] = GetParameterValue(info.Port),
+                        ["@Integrated"] = info.IntegratedSecurity ? 1 : 0,
+                        ["@User"] = GetParameterValue(info.UserId),
+                        ["@Password"] = password == null ? DBNull.Value : CredentialProtector.Default.Protect(password),
+                        ["@Dba"] = info.IsDba ? 1 : 0,
+                        ["@Ssl"] = info.UseSsl ? 1 : 0,
+                    });
+            command.Transaction = transaction;
+            return await command.ExecuteNonQueryAsync() == 1;
+        }
 
         public static async Task<bool> Delete(IEnumerable<string> ids)
         {
