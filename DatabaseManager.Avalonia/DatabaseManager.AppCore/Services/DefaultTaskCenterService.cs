@@ -50,8 +50,7 @@ public class DefaultTaskCenterService : ITaskCenterService
 
     public TaskRun Register(string title, string category)
     {
-        var reporter = new Progress<string>();
-        var run = new TaskRun(title, category, reporter);
+        var run = new TaskRun(title, category);
 
         _runs.Insert(0, run);
         while (_runs.Count > MaxRuns)

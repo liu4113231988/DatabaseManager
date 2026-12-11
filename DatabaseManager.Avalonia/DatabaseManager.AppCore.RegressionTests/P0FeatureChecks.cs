@@ -6,6 +6,7 @@ internal static class P0FeatureChecks
 {
     public static async Task RunAsync()
     {
+        VerifyConcurrentTaskLogs();
         await VerifyQueryDatabaseRefreshAsync();
         var plan = ExecutionPlanParser.Parse(new QueryResult { Rows = new[] { new[] { "[{\"Plan\":{\"Node Type\":\"Hash Join\",\"Total Cost\":40,\"Plans\":[{\"Node Type\":\"Seq Scan\",\"Relation Name\":\"items\",\"Total Cost\":30,\"Actual Total Time\":2.5}]}}]" } } });
         Check(plan.Count == 1 && plan[0].Children[0].ObjectName == "items" && plan[0].Children[0].Milliseconds == 2.5 && plan[0].Children[0].IsHotspot, "Structured execution plan tree and metrics.");
@@ -286,6 +287,68 @@ internal static class P0FeatureChecks
 
     private static void Check(bool value, string message) { if (!value) throw new InvalidOperationException(message); }
     private static void Throws(Action action, string message) { try { action(); } catch (InvalidOperationException) { return; } throw new InvalidOperationException(message); }
+    private static void VerifyConcurrentTaskLogs()
+    {
+        var previousContext = SynchronizationContext.Current;
+        try
+        {
+            SynchronizationContext.SetSynchronizationContext(null);
+            var run = new TaskRun("Parallel logs", "test");
+            Parallel.For(0, 4_000, i =>
+            {
+                run.Report($"message {i}");
+                if (i % 32 == 0)
+                    Check(run.GetLogSnapshot().Count <= 500, "A live history snapshot must stay bounded.");
+            });
+            run.Report(" ");
+            Check(run.GetLogSnapshot().Count == 500 && run.Logs.SequenceEqual(run.GetLogSnapshot()),
+                "Concurrent reports must keep the last 500 lines in the same order in the display and history.");
+
+            var ui = new QueuedTaskContext();
+            SynchronizationContext.SetSynchronizationContext(ui);
+            var tasks = new DefaultTaskCenterService();
+            var owner = Environment.CurrentManagedThreadId;
+            const string summary = "test task finished";
+            var finished = tasks.Run("Queued logs", "test", (item, _) =>
+            {
+                item.Logs.CollectionChanged += (_, _) =>
+                    Check(Environment.CurrentManagedThreadId == owner, "Task log notifications must run on the owner thread.");
+                var producer = new Thread(() =>
+                {
+                    for (int i = 0; i < 1_000; i++) item.Report($"queued {i}");
+                });
+                producer.Start();
+                producer.Join();
+                Check(ui.Pending.Count == 1 && item.Logs.Count == 1,
+                    "Background reports must queue only one callback and not mutate the UI collection.");
+                item.ResultSummary = summary;
+                return Task.CompletedTask;
+            });
+
+            var history = tasks.GetHistory().First();
+            Check(finished.State == TaskRunState.Completed && finished.ProgressText == "queued 999"
+                && finished.Logs.Count == 500 && finished.Logs[^2].EndsWith("queued 999", StringComparison.Ordinal)
+                && finished.Logs[^1].EndsWith(summary, StringComparison.Ordinal)
+                && history.Logs.SequenceEqual(finished.Logs),
+                "Completion must drain pending logs before the final summary and persistence.");
+            if (!ui.Pending.TryDequeue(out var callback))
+                throw new InvalidOperationException("Expected a queued UI callback after completion.");
+            callback();
+            Check(finished.Logs.SequenceEqual(history.Logs), "The delayed callback must not append duplicates.");
+            run.Cts.Dispose();
+        }
+        finally
+        {
+            SynchronizationContext.SetSynchronizationContext(previousContext);
+        }
+    }
+
+    private sealed class QueuedTaskContext : SynchronizationContext
+    {
+        public System.Collections.Concurrent.ConcurrentQueue<Action> Pending { get; } = new();
+        public override void Post(SendOrPostCallback d, object? state) => Pending.Enqueue(() => d(state));
+    }
+
     private sealed class CaptureTasks : ITaskCenterService
     {
         private Func<TaskRun,CancellationToken,Task>? _work;

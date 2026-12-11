@@ -15,7 +15,7 @@ public enum TaskRunState
 /// <summary>
 /// 任务中心的一条后台任务（转换/导入导出/备份/统计/脚本执行等）。
 /// 属性只在 UI 线程更新（由 <see cref="Services.ITaskCenterService"/> 保证），
-/// 后台工作通过 <see cref="Report"/>/<see cref="Log"/> 回报进度与日志（内部经 Progress 封送）。
+/// 后台工作通过 <see cref="Report"/>/<see cref="Log"/> 回报进度与日志。
 /// </summary>
 public partial class TaskRun : ObservableObject
 {
@@ -44,7 +44,7 @@ public partial class TaskRun : ObservableObject
     /// <summary>取消令牌源（任务执行期间可取消）。</summary>
     public CancellationTokenSource Cts { get; } = new();
 
-    /// <summary>任务日志（UI 线程追加，上限 500 行，绑定到任务中心窗口）。</summary>
+    /// <summary>任务日志（有 UI 时在创建线程追加，上限 500 行）。</summary>
     public ObservableCollection<string> Logs { get; } = new();
 
     /// <summary>状态显示文本。</summary>
@@ -73,63 +73,111 @@ public partial class TaskRun : ObservableObject
         }
     }
 
-    public TaskRun(string title, string category) : this(title, category, new Progress<string>()) { }
-    private readonly List<string> _recordedLogs = new();
-    public IReadOnlyList<string> GetLogSnapshot() { lock (_recordedLogs) return _recordedLogs.ToArray(); }
-    private void RecordLog(string message)
-    {
-        lock (_recordedLogs)
-        {
-            _recordedLogs.Add($"[{DateTime.Now:HH:mm:ss}] {message}");
-            if (_recordedLogs.Count > MaxLogLines) _recordedLogs.RemoveAt(0);
-        }
-    }
-
-    /// <summary>回报进度文本并追加日志（可从后台线程调用，自动封送到 UI 线程）。</summary>
-    public void Report(string message)
-    {
-        RecordLog(message);
-        _progressReporter.Report(message ?? string.Empty);
-    }
-
-    /// <summary>仅追加日志（可从后台线程调用）。</summary>
-    public void Log(string message)
-    {
-        Report(message);
-    }
-
-    /// <summary>在 UI 线程上追加日志（供服务内部使用）。</summary>
-    internal void AppendLog(string message, bool record = true)
-    {
-        if (string.IsNullOrWhiteSpace(message))
-        {
-            return;
-        }
-
-        if (record) RecordLog(message);
-        Logs.Add($"[{DateTime.Now:HH:mm:ss}] {message}");
-        while (Logs.Count > MaxLogLines)
-        {
-            Logs.RemoveAt(0);
-        }
-    }
-
-    internal void NotifyProgress(string message)
-    {
-        ProgressText = message;
-        AppendLog(message, false);
-    }
-
     private const int MaxLogLines = 500;
+    private readonly object _logGate = new();
+    private readonly Queue<string> _recordedLogs = new();
+    private readonly Queue<string> _pendingLogs = new();
+    private readonly SynchronizationContext? _context;
+    private readonly int _ownerThreadId;
+    private string? _pendingProgress;
+    private bool _dispatchScheduled;
+    private bool _draining;
 
-    /// <summary>经 UI 线程封送的进度回报器（在创建任务的 UI 线程上构造）。</summary>
-    private readonly IProgress<string> _progressReporter;
-
-    internal TaskRun(string title, string category, Progress<string> reporter)
+    public TaskRun(string title, string category)
     {
         Title = title;
         Category = category;
-        _progressReporter = reporter;
-        reporter.ProgressChanged += (_, message) => NotifyProgress(message);
+        _context = SynchronizationContext.Current;
+        _ownerThreadId = Environment.CurrentManagedThreadId;
+    }
+
+    public IReadOnlyList<string> GetLogSnapshot()
+    {
+        lock (_logGate) return _recordedLogs.ToArray();
+    }
+
+    /// <summary>回报进度文本并追加日志（可从后台线程调用）。</summary>
+    public void Report(string message) => Publish(message, updateProgress: true);
+
+    public void Log(string message) => Report(message);
+
+    internal void AppendLog(string message) => Publish(message, updateProgress: false);
+
+    private void Publish(string? message, bool updateProgress)
+    {
+        bool post;
+        lock (_logGate)
+        {
+            if (updateProgress)
+                _pendingProgress = message ?? string.Empty;
+
+            if (!string.IsNullOrWhiteSpace(message))
+            {
+                string line = $"[{DateTime.Now:HH:mm:ss}] {message}";
+                EnqueueCapped(_recordedLogs, line);
+                EnqueueCapped(_pendingLogs, line);
+            }
+            else if (!updateProgress)
+            {
+                return;
+            }
+
+            // Progress<T> uses the thread pool without a context. Drain synchronously
+            // under the same lock in that case so collection mutations cannot overlap.
+            if (_context is null || Environment.CurrentManagedThreadId == _ownerThreadId)
+            {
+                DrainLocked();
+                return;
+            }
+
+            post = !_dispatchScheduled;
+            _dispatchScheduled = true;
+        }
+
+        // At most one callback is queued, even during bursty imports.
+        if (post)
+        {
+            _context.Post(_ =>
+            {
+                lock (_logGate)
+                {
+                    _dispatchScheduled = false;
+                    DrainLocked();
+                }
+            }, null);
+        }
+    }
+
+    private static void EnqueueCapped(Queue<string> queue, string value)
+    {
+        if (queue.Count == MaxLogLines) queue.Dequeue();
+        queue.Enqueue(value);
+    }
+
+    private void DrainLocked()
+    {
+        if (_draining) return;
+        _draining = true;
+        try
+        {
+            while (_pendingProgress is not null || _pendingLogs.Count > 0)
+            {
+                if (_pendingProgress is { } progress)
+                {
+                    _pendingProgress = null;
+                    ProgressText = progress;
+                }
+
+                if (_pendingLogs.TryDequeue(out var line))
+                {
+                    if (Logs.Count == MaxLogLines) Logs.RemoveAt(0);
+                    Logs.Add(line);
+                }
+            }
+        }
+        finally
+        {
+            _draining = false;
+        }
     }
 }
