@@ -45,6 +45,7 @@
 ### 1. 连接与配置管理
 - 连接的新建、编辑、重命名、删除、测试、连接/重连/断开/断开全部；Profile 持久化。
 - 支持 SSL、集成认证、记住密码、优先级；按数据库类型过滤连接列表。
+- 启动时升级本地连接配置前，先在 `Profiles/` 创建独立 SQLite 备份 `profiles.db3.before-upgrade-*.bak`，然后在事务内更新原库；失败不覆盖原配置。该备份可能含旧版本保存的凭据，请勿公开分享。
 - SQLite 支持普通文件与 SQLCipher 4 默认参数加密文件，连接窗口提供数据库密码输入；依赖及限制见 [SQLite 加密说明](DatabaseManager.Avalonia/docs/sqlite-encryption.md)。
 - 连接分组（对象树按「📁 分组」归档）与颜色标签（连接色点标识，便于区分生产/测试环境）。
 

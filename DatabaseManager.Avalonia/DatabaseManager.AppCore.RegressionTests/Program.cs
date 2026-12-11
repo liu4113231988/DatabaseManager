@@ -286,6 +286,7 @@ static class Program
         VerifyCredentialProtection();
         VerifyOracleRestoreDoesNotExposePassword();
         VerifyProfileInitializationIsCatchable();
+        ProfileUpgradeChecks.Run();
         var kingbaseCondition = new QueryConditionBuilder
         {
             DatabaseType = DatabaseType.KingbaseES,

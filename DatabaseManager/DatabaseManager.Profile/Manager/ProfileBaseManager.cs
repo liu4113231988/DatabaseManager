@@ -1,4 +1,3 @@
-using DatabaseInterpreter.Core;
 using DatabaseInterpreter.Model;
 using DatabaseManager.Profile.Model;
 using DatabaseManager.Profile.Security;
@@ -13,91 +12,18 @@ namespace DatabaseManager.Profile.Manager
 {
     public class ProfileBaseManager
     {
-        private readonly static string dataFileName = "profiles.db3";
         internal static string ProfileFolder => "Profiles";
         internal static string ProfileDataFile { get; private set; }
 
-        static ProfileBaseManager()
-        {
-           
-        }
-
         public static void Init()
         {
-            // 在独立线程池上下文运行异步初始化，避免调用方处于 UI 同步上下文时
-            // （如版本迁移 KeepUserData 的 await 回贴）与阻塞等待互相死锁。
-            Task.Run(() => InitAsync()).GetAwaiter().GetResult();
+            InitAsync().GetAwaiter().GetResult();
         }
 
-        public static async Task InitAsync()
+        public static Task InitAsync()
         {
-            var assemblyFolder = AppContext.BaseDirectory;
-
-            string folder = Path.Combine(assemblyFolder, ProfileFolder);
-
-            if (!Directory.Exists(folder))
-            {
-                Directory.CreateDirectory(folder);
-            }
-
-            string dataFilePath = Path.Combine(folder, dataFileName);
-
-            string templateFilePath = Path.Combine(assemblyFolder, "Config", "Template", "Data", dataFileName);
-
-            if (!File.Exists(templateFilePath))
-            {
-                throw new FileNotFoundException($@"File ""{templateFilePath}"" is not found.", templateFilePath);
-            }
-
-            if (!File.Exists(dataFilePath))
-            {
-                try
-                {
-                    File.Copy(templateFilePath, dataFilePath);
-                }
-                catch (IOException) when (File.Exists(dataFilePath))
-                {
-                    // 并发启动或冒烟与正式入口同时初始化时，另一个实例可能已创建数据文件。
-                    // 文件已存在即可继续，无需覆盖。
-                }
-
-                ProfileDataFile = dataFilePath;
-            }
-            else
-            {
-                string templateVersion = GetVersion(templateFilePath);
-                string dataVersion = GetVersion(dataFilePath);
-
-                if (!string.IsNullOrEmpty(templateVersion) && !string.IsNullOrEmpty(dataVersion) && templateVersion != dataVersion)
-                {
-                    string backupFileName = $"{Path.GetFileNameWithoutExtension(dataFilePath)}_{(DateTime.Now.ToString("yyyyMMddHH"))}{Path.GetExtension(dataFilePath)}";
-                    string backupFilePath = Path.Combine(Path.GetDirectoryName(dataFilePath), backupFileName);
-
-                    File.Copy(dataFilePath, backupFilePath, true);
-
-                    File.Copy(templateFilePath, dataFilePath, true);
-
-                    await ProfileDataManager.KeepUserData(backupFilePath, dataFilePath);
-                }
-
-                ProfileDataFile = dataFilePath;
-            }
-        }
-
-        private static string GetVersion(string dataFilePath)
-        {
-            using (var connection = CreateDbConnection(dataFilePath))
-            {
-                connection.Open();
-
-                string sql = "SELECT Version FROM VersionInfo";
-
-                var cmd = connection.CreateCommand();
-
-                cmd.CommandText = sql;
-
-                return cmd.ExecuteScalar()?.ToString();
-            }
+            // SQLite 初始化是同步 I/O，不占用界面线程；保留可等待的启动异常。
+            return Task.Run(() => ProfileDataFile = ProfileDataManager.Initialize(AppContext.BaseDirectory));
         }
 
         private static ConnectionInfo GetConnectionInfo(string dataFilePath)
@@ -108,18 +34,6 @@ namespace DatabaseManager.Profile.Manager
         protected static ConnectionInfo GetConnectionInfo()
         {
             return GetConnectionInfo(ProfileDataFile);
-        }
-
-        internal static DbInterpreter GetDbInterpreter(string dataFilePath = null)
-        {
-            if (dataFilePath == null)
-            {
-                dataFilePath = ProfileDataFile;
-            }
-
-            DbInterpreter dbInterpreter = DbInterpreterHelper.GetDbInterpreter(DatabaseType.Sqlite, GetConnectionInfo(dataFilePath), new DbInterpreterOption());
-
-            return dbInterpreter;
         }
 
         internal static SqliteConnection CreateDbConnection(string dataFilePath = null)
