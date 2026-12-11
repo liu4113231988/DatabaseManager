@@ -105,8 +105,8 @@
                                     <CheckBox Margin="0,0,12,0" Content="出错继续" IsChecked="{Binding ContinueWhenErrorOccurs}" IsEnabled="{Binding CanContinueOnObjectError}" />
                                     <CheckBox Margin="0,0,12,0" Content="自动建 Schema" IsChecked="{Binding CreateSchemaIfNotExists}" IsEnabled="{Binding CanCreateTargetSchema}" />
                                     <CheckBox Margin="0,0,12,0" Content="Schema 预览" IsChecked="{Binding NeedPreview}" />
-                                    <CheckBox Content="转换后校验" IsChecked="{Binding VerifyAfterConvert}" IsEnabled="{Binding CanVerifyAfterConvert}"
-                                              ToolTip.Tip="数据写入目标库后，逐表比较源/目标行数与内容校验和；大表会额外增加读取耗时。" />
+                                    <CheckBox Content="转换后全表校验" IsChecked="{Binding VerifyAfterConvert}" IsEnabled="{Binding CanVerifyAfterConvert}"
+                                              ToolTip.Tip="写入后重新读取源表和目标表的现有数据，比较行数与校验和。包含目标原有数据，不单独验证导入批次；大表耗时较长。" />
                                 </WrapPanel>
                             </Border>
                         </StackPanel>

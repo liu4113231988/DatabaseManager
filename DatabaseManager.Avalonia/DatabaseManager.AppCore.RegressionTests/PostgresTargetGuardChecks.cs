@@ -43,9 +43,10 @@ internal static class PostgresTargetGuardChecks
             var source = Item(config.Database!);
             var target = Item(database);
             var keys = (await service.LoadSourceObjectsAsync(source, schema: scope)).ToHashSet();
-            ConvertOptions Options(bool useTransaction = true, bool bulkCopy = true) => new()
+            ConvertOptions Options(bool useTransaction = true, bool bulkCopy = true,
+                ConvertVerifyMode verify = ConvertVerifyMode.None) => new()
             {
-                UseTransaction = useTransaction, BulkCopy = bulkCopy, VerifyMode = ConvertVerifyMode.None,
+                UseTransaction = useTransaction, BulkCopy = bulkCopy, VerifyMode = verify,
                 SourceSchema = scope, TargetSchema = scope, ObjectSelection = new(DatabaseObjectType.Table, keys)
             };
 
@@ -104,7 +105,37 @@ internal static class PostgresTargetGuardChecks
                 Equals(2L, await Sql(dst, $"SELECT count(*) FROM {scope}.readings")),
                 "不使用事务的普通 INSERT 流程应保持可用：" + noTransaction.Message);
 
-            Console.WriteLine("PostgreSQL target guard checks passed: pre-write contention, precision, concurrent INSERT, cancellation, and non-transaction mode.");
+            await Sql(dst, $"DELETE FROM {scope}.readings WHERE id=1");
+            var append = await service.ConvertAsync(source, target, ConvertMode.Data, Options(verify: ConvertVerifyMode.Checksum));
+            Check(append.ResultType == ConvertResultType.Warning &&
+                append.TableVerifications is [{ IsVerified: false, SourceRows: 1, TargetRows: 2 }] &&
+                append.Message.Contains("本次导入批次未单独校验") && append.Message.Contains("目标写入阶段已完成") &&
+                Equals(true, await Sql(dst, $"SELECT count(*) = 2 AND count(*) FILTER (WHERE id=1 AND observed=timestamp '2025-03-02 01:02:03.456') = 1 AND count(*) FILTER (WHERE id=2 AND observed=timestamp '2025-01-01') = 1 FROM {scope}.readings")),
+                "正常追加不能把全表行数差异当作写入失败或批次校验成功：" + append.Message);
+
+            await Sql(dst, $"TRUNCATE {scope}.readings");
+            var changed = await service.ConvertAsync(source, target, ConvertMode.Data, Options(verify: ConvertVerifyMode.Checksum),
+                onFeedback: line =>
+                {
+                    if (line.StartsWith("正在校验转换结果", StringComparison.Ordinal))
+                        Sql(dst, $"UPDATE {scope}.readings SET observed = '2025-01-01' WHERE id=1").GetAwaiter().GetResult();
+                });
+            Check(changed.ResultType == ConvertResultType.Warning &&
+                changed.TableVerifications is [{ IsVerified: false, CheckFailed: false, SourceRows: 1, TargetRows: 1 }] &&
+                changed.TableVerifications[0].Message.Contains("内容校验和不一致"),
+                "行数相同但值真正不同仍须提示：" + changed.Message);
+
+            await Sql(dst, $"TRUNCATE {scope}.readings");
+            var unreadable = await service.ConvertAsync(source, Item(database, insertRole), ConvertMode.Data,
+                Options(verify: ConvertVerifyMode.Checksum));
+            Check(unreadable.ResultType == ConvertResultType.Warning &&
+                unreadable.TableVerifications is [{ IsVerified: false, CheckFailed: true }] &&
+                unreadable.Message.Contains("不一致 0 张，未完成 1 张") &&
+                unreadable.Message.Contains("目标写入阶段已完成") &&
+                Equals(1L, await Sql(dst, $"SELECT count(*) FROM {scope}.readings")),
+                "仅 INSERT 权限的账号应能完成迁移；读回权限不足是未完成校验，不是数据不同：" + unreadable.Message);
+
+            Console.WriteLine("PostgreSQL target guard checks passed: pre-write contention, precision, concurrent INSERT, cancellation, non-transaction mode and full-table verification outcomes.");
         }
         finally
         {

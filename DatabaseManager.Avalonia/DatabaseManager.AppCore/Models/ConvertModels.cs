@@ -78,8 +78,11 @@ public class ConvertTableVerification
     /// <summary>是否完成校验且一致。</summary>
     public bool IsVerified { get; set; }
 
-    /// <summary>是否因不支持的类型/缺少对象而跳过校验。</summary>
+    /// <summary>是否因无可比较列或类型不受支持而跳过校验。</summary>
     public bool IsSkipped { get; set; }
+
+    /// <summary>读取或比较失败，未能得出一致或不一致的结论。</summary>
+    public bool CheckFailed { get; set; }
 
     /// <summary>校验说明（不一致时会给出第一处差异）。</summary>
     public string Message { get; set; } = string.Empty;

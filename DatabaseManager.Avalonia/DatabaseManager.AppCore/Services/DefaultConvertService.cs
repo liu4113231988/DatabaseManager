@@ -134,6 +134,7 @@ public class DefaultConvertService : IConvertService
             if (options.VerifyMode != ConvertVerifyMode.None
                 && options.ExecuteScriptOnTargetServer
                 && (scriptMode & GenerateScriptMode.Data) != 0
+                && schemaInfo.Tables.Count > 0
                 && convertResult.InfoType != DbConvertResultInfoType.Error)
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -150,7 +151,7 @@ public class DefaultConvertService : IConvertService
             result.IsCanceled = true;
             result.ResultType = ConvertResultType.Warning;
             result.Message = targetPhaseCompleted
-                ? "已取消转换后校验；目标端执行阶段已完成，请勿直接重跑。"
+                ? "已取消转换后全表校验；目标端执行阶段已完成，请勿直接重跑。"
                 : "转换已取消。";
             if (!targetPhaseCompleted) ReportTargetOutcome(result, activeConverter, onFeedback);
             return result;
@@ -625,7 +626,8 @@ public class DefaultConvertService : IConvertService
     {
         try
         {
-            Feedback(result, onFeedback, "正在校验转换结果（逐表行数/内容校验和）...");
+            Feedback(result, onFeedback, "正在校验转换结果（全表对比）：重新读取源表和目标表的现有数据，非本次导入批次校验。");
+            cancellationToken.ThrowIfCancellationRequested();
 
             var verifier = new ConvertVerifier(
                 sourceInterpreter,
@@ -641,29 +643,17 @@ public class DefaultConvertService : IConvertService
 
             int verified = tableResults.Count(item => item.IsVerified);
             int skipped = tableResults.Count(item => item.IsSkipped);
-            int failed = tableResults.Count(item => !item.IsVerified && !item.IsSkipped);
-            string summary = $"数据校验完成：一致 {verified} 张，不一致 {failed} 张，跳过 {skipped} 张。";
-
+            int unavailable = tableResults.Count(item => item.CheckFailed);
+            int mismatched = tableResults.Count - verified - skipped - unavailable;
+            string summary = $"全表校验：一致 {verified} 张，不一致 {mismatched} 张，未完成 {unavailable} 张，跳过 {skipped} 张。";
             Feedback(result, onFeedback, summary);
-
-            if (tableResults.Count > 0 && tableResults.All(item => item.TargetTable.Length == 0))
-            {
-                result.ResultType = ConvertResultType.Error;
-                result.Message = $"目标库未找到本次转换的表。{summary}";
-            }
-            else if (tableResults.Any(item => item.SourceRows > 0) && tableResults.All(item => item.TargetRows == 0))
-            {
-                result.ResultType = ConvertResultType.Error;
-                result.Message = $"源表包含数据，目标表仍为空。{summary}";
-            }
-            else if (failed > 0)
+            result.Message = $"{result.Message} {summary}";
+            if (mismatched > 0 || unavailable > 0 || skipped > 0)
             {
                 result.ResultType = ConvertResultType.Warning;
-                result.Message = $"转换后发现数据差异。{summary}";
-            }
-            else
-            {
-                result.Message = $"{result.Message} {summary}";
+                result.Message += mismatched > 0
+                    ? "全表差异可能来自目标原有数据、并发写入或实际导入偏差。本次导入批次未单独校验，请先核对日志和目标数据，不要直接重跑。"
+                    : "部分表未完成全表校验，请核对日志和目标数据，不要直接重跑。";
             }
         }
         catch (OperationCanceledException)
@@ -672,12 +662,12 @@ public class DefaultConvertService : IConvertService
         }
         catch (Exception ex)
         {
-            // 校验失败不回滚已完成的转换，只标记为警告并保留完整错误日志。
+            // The write phase has already returned. Verification cannot undo it.
             result.ResultType = ConvertResultType.Warning;
-            string message = $"数据校验失败：{ex.Message}";
+            string message = $"全表校验未完成：{ex.Message}。请先核对目标数据，不要直接重跑。";
             Feedback(result, onFeedback, message);
             Feedback(result, onFeedback, ex.ToString());
-            result.Message = message;
+            result.Message = $"{result.Message} {message}";
         }
     }
 

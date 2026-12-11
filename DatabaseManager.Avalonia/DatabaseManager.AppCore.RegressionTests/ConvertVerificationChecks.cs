@@ -169,7 +169,7 @@ internal static class ConvertVerificationChecks
             var options = new ConvertOptions
             {
                 SourceSchema = scope, TargetSchema = scope, CreateSchemaIfNotExists = true,
-                UseTransaction = true, BulkCopy = true, VerifyMode = ConvertVerifyMode.None,
+                UseTransaction = true, BulkCopy = true, VerifyMode = ConvertVerifyMode.Checksum,
                 ObjectSelection = new(DatabaseObjectType.Table, new HashSet<ConvertObjectKey> { table })
             };
 
@@ -186,8 +186,11 @@ internal static class ConvertVerificationChecks
                 { Database = targetName }.ConnectionString);
             await targetDb.OpenAsync();
             Check(changed, "The concurrent source edit must happen during conversion, after the first batch.");
-            Check(result.ResultType == ConvertResultType.Information && Equals((long)batch,
-                await SqlAsync(sourceDb, $"SELECT count(*) FROM {scope}.stream_rows")), "Migration failed: " + result.Message);
+            Check(result.ResultType == ConvertResultType.Warning && result.Message.Contains("目标写入阶段已完成") &&
+                result.TableVerifications is [{ IsVerified: false }] &&
+                result.TableVerifications[0].SourceRows == batch && result.TableVerifications[0].TargetRows == rows &&
+                Equals((long)batch, await SqlAsync(sourceDb, $"SELECT count(*) FROM {scope}.stream_rows")),
+                "The fresh full-table comparison must not describe a different live source as a failed copy: " + result.Message);
             Check(Equals(true, await SqlAsync(targetDb,
                 $"SELECT count(*) = {rows} AND min(id) = 1 AND max(id) = {rows} AND bool_and(payload = id::text) FROM {scope}.stream_rows")),
                 "Migration must copy the original source snapshot, including the last row.");
@@ -454,6 +457,22 @@ internal static class ConvertVerificationChecks
             targetSchemaInfo: preview.TranslatedSchemaInfo);
         Check(converted.ResultType == ConvertResultType.Information, "应提交目标迁移事务：" + converted.Message);
         Check(converted.TableVerifications is [{ IsVerified: true, TargetRows: 2 }], "提交后应从目标数据库读回两行。");
+
+        string appendPath = Path.Combine(folder, "append.db");
+        await CreateDatabaseAsync(appendPath, CreateTableSql);
+        await ExecuteAsync(appendPath, "INSERT INTO verify_sample(id, name) VALUES (99, 'existing')");
+        var append = await service.ConvertAsync(source, Connect(appendPath), ConvertMode.Data, options);
+        Check(append.ResultType == ConvertResultType.Warning &&
+            append.TableVerifications is [{ IsVerified: false, SourceRows: 2, TargetRows: 3 }] &&
+            append.Message.Contains("目标写入阶段已完成") && append.Message.Contains("本次导入批次未单独校验"),
+            "追加后的全表差异不能描述成写入失败：" + append.Message);
+        using (var appended = new SqliteConnection($"Data Source={appendPath};Pooling=False"))
+        {
+            await appended.OpenAsync();
+            using var verify = appended.CreateCommand();
+            verify.CommandText = "SELECT COUNT(*) FROM verify_sample WHERE (id=1 AND name='alpha') OR (id=2 AND name='beta') OR (id=99 AND name='existing')";
+            Check(Equals(3L, await verify.ExecuteScalarAsync()), "追加后目标旧行和导入新行都必须保留。");
+        }
 
         string reorderedPath = Path.Combine(folder, "reordered.db");
         await CreateDatabaseAsync(reorderedPath, """

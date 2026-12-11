@@ -98,8 +98,8 @@ internal sealed class ConvertVerifier
             }
             catch (Exception ex)
             {
-                entry.IsVerified = false;
-                entry.Message = $"校验失败：{ex.Message}";
+                entry.CheckFailed = true;
+                entry.Message = $"无法完成校验：{ex.Message}";
             }
 
             results.Add(entry);
@@ -122,7 +122,7 @@ internal sealed class ConvertVerifier
         {
             string targetSchemaName = SchemaInfoHelper.GetMappedSchema(sourceTable.Schema, _schemaMappings) ?? sourceTable.Schema;
             var target = new Table { Schema = targetSchemaName, Name = sourceTable.Name };
-            entry.Message = $"目标库未找到表 {DisplayName(target)}。";
+            entry.Message = $"目标目录中未找到可见表 {DisplayName(target)}，请核对表是否存在及账号权限。";
             return;
         }
 
@@ -675,11 +675,13 @@ internal sealed class ConvertVerifier
 
     private static string FormatFeedback(ConvertTableVerification entry)
     {
-        string status = entry.IsVerified ? "一致" : entry.IsSkipped ? "跳过" : "不一致";
+        string status = entry.IsVerified ? "一致" : entry.IsSkipped ? "跳过" :
+            entry.CheckFailed ? "未完成" : "不一致";
         if (string.IsNullOrEmpty(entry.TargetTable))
-            return $"校验 {entry.SourceTable}：{entry.Message}";
+            return $"全表校验 {entry.SourceTable}：{entry.Message}";
 
-        return $"校验 {entry.SourceTable} → {entry.TargetTable}：源 {entry.SourceRows} 行 / 目标 {entry.TargetRows} 行，{status}。{entry.Message}";
+        static string Rows(long value) => value < 0 ? "未读取" : $"{value} 行";
+        return $"全表校验 {entry.SourceTable} → {entry.TargetTable}：源 {Rows(entry.SourceRows)} / 目标 {Rows(entry.TargetRows)}，{status}。{entry.Message}";
     }
 
     private static bool Same(string? left, string? right)
