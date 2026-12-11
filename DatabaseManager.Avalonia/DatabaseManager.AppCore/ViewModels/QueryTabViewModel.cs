@@ -133,6 +133,17 @@ public partial class QueryTabViewModel : ViewModelBase
     public ObservableCollection<string> Columns { get; } = new();
     public DataTableInfo? EditableTable => _editableTableInfo;
     public string SourceColumnName(string displayName) => _columnAliasByDisplay.TryGetValue(displayName, out var source) ? source : displayName;
+    public void ApplyCellValue(QueryResultRow row, int column, string value)
+    {
+        if (IsSavingChanges || IsExecuting || !IsColumnEditable(column)
+            || row.State == DataRowState.Deleted || !_allRows.Contains(row)
+            || string.Equals(row[column], value, StringComparison.Ordinal))
+            return;
+
+        row.SetValue(column, value);
+        RecalculatePendingChanges();
+    }
+
     public void ApplyFormValues(QueryResultRow row, IReadOnlyList<string?> values)
     {
         if (!IsResultEditable || IsSavingChanges || IsExecuting || !_allRows.Contains(row)) return;

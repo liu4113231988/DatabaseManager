@@ -490,10 +490,52 @@ public static class P0SmokeHarness
                 if (center is null || Math.Abs(center.Value - cell.Bounds.Height / 2) > 2)
                     throw new InvalidOperationException("Result cell text must be vertically centered inside its row.");
 
-                // 模拟真实点击（可编辑单元格内容是 TextBox）：按下事件必须仍能选中所在行。
-                Click(body);
-                if (grid.SelectedItem is not QueryResultRow)
-                    throw new InvalidOperationException("Clicking an editable result cell must select its row.");
+                queryTab.SqlText = "SELECT * FROM sample";
+                await queryTab.ExecuteAsync();
+                Controls.ResultGridHelper.RebuildColumns(grid, queryTab);
+                await Task.Delay(150);
+                if (!queryTab.IsResultEditable)
+                    throw new InvalidOperationException("Single-table query must be editable: " + queryTab.EditReadOnlyReason);
+                cells = grid.GetVisualDescendants().OfType<DataGridCell>().Where(c => c.IsEffectivelyVisible).ToArray();
+
+                TextBox? ActiveEditor() => grid.GetVisualDescendants().OfType<DataGridCell>()
+                    .Where(c => c.IsEffectivelyVisible).SelectMany(c => c.GetVisualDescendants().OfType<TextBox>())
+                    .FirstOrDefault(t => t.IsEffectivelyVisible);
+                var title = cells.SelectMany(c => c.GetVisualDescendants().OfType<TextBlock>())
+                    .First(t => t.Text == "测试文本");
+                Click(title);
+                Click(title); // Clicking the already-selected cell must not start editing either.
+                if (grid.SelectedItem is not QueryResultRow editedRow || ActiveEditor() is not null)
+                    throw new InvalidOperationException("A normal click must select the row without creating an editor.");
+
+                Click(title, clickCount: 2);
+                await Task.Delay(50);
+                var editor = ActiveEditor() ?? throw new InvalidOperationException("Double-click must open the active cell editor.");
+                editor.Text = "cancelled edit";
+                if (!grid.CancelEdit() || editedRow["title"] as string != "测试文本" || queryTab.HasPendingChanges)
+                    throw new InvalidOperationException("Cancelling the cell must not modify the row.");
+
+                grid.RaiseEvent(new global::Avalonia.Input.KeyEventArgs
+                {
+                    RoutedEvent = global::Avalonia.Input.InputElement.KeyDownEvent,
+                    Key = global::Avalonia.Input.Key.F2,
+                });
+                await Task.Delay(50);
+                editor = ActiveEditor() ?? throw new InvalidOperationException("F2 must open the active cell editor.");
+                editor.Text = "confirmed edit";
+                bool committed = grid.CommitEdit();
+                if (!committed || editedRow["title"] as string != "confirmed edit" || !queryTab.HasPendingChanges)
+                    throw new InvalidOperationException($"Committing the cell must stage the edit (committed={committed}, dirty={queryTab.HasPendingChanges}, editorOpen={ActiveEditor() is not null}).");
+                await Task.Delay(50);
+                if (ActiveEditor() is not null || !grid.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "confirmed edit"))
+                    throw new InvalidOperationException("After editing, the new value must appear as plain text.");
+                var stored = await query.ExecuteStandaloneAsync(item, "SELECT title FROM sample WHERE id=1");
+                if (!stored.IsSuccess || stored.Rows[0][0] != "测试文本")
+                    throw new InvalidOperationException("Confirming the cell must not save to the database before the user clicks Save.");
+                queryTab.RevertEdits();
+                await Task.Delay(50);
+                if (queryTab.HasPendingChanges || !grid.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "测试文本"))
+                    throw new InvalidOperationException("Reverting a staged edit must refresh the displayed cell value.");
 
                 // 只读结果（无主键列）：点击 TextBlock 单元格也必须选中所在行，Ctrl+点击第二行必须保留两行选中（多选）。
                 grid.SelectedItem = null;
@@ -508,6 +550,9 @@ public static class P0SmokeHarness
                 Click(readOnlyCell.GetVisualDescendants().OfType<TextBlock>().First(t => t.Text?.Length > 0));
                 if (grid.SelectedItem is not QueryResultRow)
                     throw new InvalidOperationException("Clicking a read-only result cell must select its row.");
+                Click(readOnlyCell.GetVisualDescendants().OfType<TextBlock>().First(t => t.Text?.Length > 0), clickCount: 2);
+                if (grid.BeginEdit() || ActiveEditor() is not null)
+                    throw new InvalidOperationException("Read-only query results must never open a cell editor.");
 
                 var dataRows = grid.GetVisualDescendants().OfType<DataGridRow>()
                     .Where(r => r.IsEffectivelyVisible).OrderBy(r => r.Bounds.Y).ToList();
@@ -542,7 +587,7 @@ public static class P0SmokeHarness
                 File.WriteAllText(Path.Combine(output, "pause-done.txt"), $"done {DateTime.Now:HH:mm:ss} status={queryTab.StatusMessage}");
             }
 
-            void Click(Control target, bool ctrl = false)
+            void Click(Control target, bool ctrl = false, int clickCount = 1)
             {
                 var modifiers = ctrl
                     ? global::Avalonia.Input.RawInputModifiers.LeftMouseButton | global::Avalonia.Input.RawInputModifiers.Control
@@ -552,7 +597,7 @@ public static class P0SmokeHarness
                 target.RaiseEvent(new global::Avalonia.Input.PointerPressedEventArgs(
                     target, pointer, window, position, 0,
                     new global::Avalonia.Input.PointerPointProperties(modifiers, global::Avalonia.Input.PointerUpdateKind.LeftButtonPressed),
-                    ctrl ? global::Avalonia.Input.KeyModifiers.Control : global::Avalonia.Input.KeyModifiers.None, 1));
+                    ctrl ? global::Avalonia.Input.KeyModifiers.Control : global::Avalonia.Input.KeyModifiers.None, clickCount));
                 target.RaiseEvent(new global::Avalonia.Input.PointerReleasedEventArgs(
                     target, pointer, window, position, 0,
                     new global::Avalonia.Input.PointerPointProperties(modifiers, global::Avalonia.Input.PointerUpdateKind.LeftButtonReleased),
