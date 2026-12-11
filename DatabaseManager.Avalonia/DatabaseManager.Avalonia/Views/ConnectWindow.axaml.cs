@@ -37,7 +37,7 @@ public partial class ConnectWindow : Window
         ComboAuthentication.SelectionChanged += (_, _) => UpdateAuthenticationFields();
 
         _vm = vm;
-        _working = connection ?? ConnectionItem.New(string.Empty);
+        _working = connection?.Clone() ?? ConnectionItem.New(string.Empty);
         // 连接管理窗口的「新增」也会传入新建项，故用 Id 判断新增/编辑，避免新增走编辑的重名校验分支。
         _isAdd = string.IsNullOrEmpty(_working.Id);
         _visualService = (App.Current as App)?.Services?.GetService(typeof(IConnectionVisualService)) as IConnectionVisualService;
@@ -218,6 +218,8 @@ public partial class ConnectWindow : Window
 
         connection.DatabaseType = GetDatabaseType().ToString();
         connection.Name = TxtProfileName.Text?.Trim() ?? string.Empty;
+        connection.Group = TxtGroup.Text?.Trim();
+        connection.ColorTag = ResolveSelectedColorTag();
         connection.Server = ConnectionHelper.IsFileDatabase(GetDatabaseType()) ? string.Empty : TxtServer.Text?.Trim() ?? string.Empty;
         connection.Port = ConnectionHelper.IsFileDatabase(GetDatabaseType()) ? null : TxtPort.Text?.Trim();
         connection.IntegratedSecurity = UsesWindowsAuthentication;
@@ -379,29 +381,36 @@ public partial class ConnectWindow : Window
             return;
         }
 
-        // 名称唯一性校验
-        var isNameExisted = await _vm.IsNameExistedAsync(_isAdd, connection.AccountId, connection.Name, connection.Id);
-        if (isNameExisted)
+        var button = sender as Button;
+        if (button is not null) button.IsEnabled = false;
+        try
         {
-            await ShowErrorAsync($"连接名称“{connection.Name}”已存在。");
-            return;
-        }
+            // A partial save leaves the committed Id on the working copy so a retry updates it.
+            var isNameExisted = await _vm.IsNameExistedAsync(string.IsNullOrEmpty(connection.Id), connection.AccountId, connection.Name, connection.Id);
+            if (isNameExisted)
+            {
+                await ShowErrorAsync($"连接名称“{connection.Name}”已存在。");
+                return;
+            }
 
-        var success = await _vm.SaveAsync(connection);
-        if (!success)
+            if (!await _vm.SaveAsync(connection))
+            {
+                await ShowErrorAsync("保存连接失败，请检查配置。");
+                return;
+            }
+
+            Result = connection;
+            Close();
+        }
+        catch (PartialConnectionSaveException ex)
         {
-            await ShowErrorAsync("保存连接失败，请检查配置。");
-            return;
+            AppExceptionHandler.Report(ex, "保存连接附加设置", showDialog: false);
+            await ShowErrorAsync(ex.Message);
         }
-
-        // 保存分组与颜色标签（侧车存储，随连接 Id 关联）。
-        connection.Group = TxtGroup.Text?.Trim();
-        connection.ColorTag = ResolveSelectedColorTag();
-        _visualService?.Save(connection.Id ?? string.Empty, connection.Name, connection.Group, connection.ColorTag,
-            connection.KingbaseCompatibilityMode, connection.DuckDbReadOnly);
-
-        Result = connection;
-        Close();
+        finally
+        {
+            if (button is not null) button.IsEnabled = true;
+        }
     }
 
     /// <summary>取当前选中的颜色标签（「无」或未选择时返回 null）。</summary>

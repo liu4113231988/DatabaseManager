@@ -122,11 +122,23 @@ public class ProfileDbConnectionService : IDbConnectionService, IConnectionImpor
         if (!string.IsNullOrEmpty(id))
         {
             connection.Id = id;
-            SshProfileStore.Save(id, connection.Ssh, rememberPassword);
-            _visualService.Save(id, connection.Name, connection.Group, connection.ColorTag, connection.KingbaseCompatibilityMode, connection.DuckDbReadOnly);
+            SaveAdditionalSettings(" SSH 设置", () => SshProfileStore.Save(id, connection.Ssh, rememberPassword));
+            SaveAdditionalSettings("分组、标签或连接模式", () =>
+                _visualService.Save(id, connection.Name, connection.Group, connection.ColorTag,
+                    connection.KingbaseCompatibilityMode, connection.DuckDbReadOnly));
         }
 
         return string.IsNullOrEmpty(id) ? null : id;
+    }
+
+    private static void SaveAdditionalSettings(string name, Action save)
+    {
+        try { save(); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Text.Json.JsonException
+                                  or System.Security.Cryptography.CryptographicException)
+        {
+            throw new PartialConnectionSaveException(name, ex);
+        }
     }
 
     public async Task<bool> DeleteAsync(IEnumerable<string> ids, CancellationToken cancellationToken = default)

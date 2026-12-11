@@ -50,13 +50,13 @@ public interface IConnectionVisualService
 }
 
 /// <summary>
-/// 默认实现：JSON 文件持久化（仿 task-history 的锁 + 静默容错模式）。
+/// 默认实现：读取尽量容错，写入失败反馈给调用方。
 /// </summary>
 public class DefaultConnectionVisualService : IConnectionVisualService
 {
     private static readonly object FileLock = new();
     private readonly string _filePath;
-    private readonly List<ConnectionVisualInfo> _items;
+    private List<ConnectionVisualInfo> _items;
 
     public IReadOnlyList<string> PaletteColors { get; } = new[]
     {
@@ -65,11 +65,14 @@ public class DefaultConnectionVisualService : IConnectionVisualService
     };
 
     public DefaultConnectionVisualService()
+        : this(Path.Combine(AppContext.BaseDirectory, "Profiles", "connection-visuals.json"))
     {
-        var dir = Path.Combine(AppContext.BaseDirectory, "Profiles");
-        Directory.CreateDirectory(dir);
-        _filePath = Path.Combine(dir, "connection-visuals.json");
-        _items = Load();
+    }
+
+    internal DefaultConnectionVisualService(string path)
+    {
+        _filePath = path;
+        _items = LoadForDisplay();
     }
 
     public IReadOnlyList<ConnectionVisualInfo> GetAll()
@@ -97,21 +100,22 @@ public class DefaultConnectionVisualService : IConnectionVisualService
 
         lock (FileLock)
         {
-            int index = _items.FindIndex(i => string.Equals(i.ConnectionId, connectionId, StringComparison.OrdinalIgnoreCase));
+            var items = Load();
+            int index = items.FindIndex(i => string.Equals(i.ConnectionId, connectionId, StringComparison.OrdinalIgnoreCase));
             var item = new ConnectionVisualInfo
             {
-                ConnectionId = index >= 0 ? _items[index].ConnectionId : connectionId,
+                ConnectionId = index >= 0 ? items[index].ConnectionId : connectionId,
                 ConnectionName = connectionName,
                 Group = group,
                 ColorTag = colorTag,
                 KingbaseCompatibilityMode = kingbaseCompatibilityMode,
-                DuckDbReadOnly = duckDbReadOnly ?? (index >= 0 && _items[index].DuckDbReadOnly),
+                DuckDbReadOnly = duckDbReadOnly ?? (index >= 0 && items[index].DuckDbReadOnly),
             };
             if (index < 0)
-                _items.Add(item);
+                items.Add(item);
             else
-                _items[index] = item;
-            Persist();
+                items[index] = item;
+            Persist(items);
         }
     }
 
@@ -122,8 +126,9 @@ public class DefaultConnectionVisualService : IConnectionVisualService
 
         lock (FileLock)
         {
-            if (_items.RemoveAll(i => string.Equals(i.ConnectionId, connectionId, StringComparison.OrdinalIgnoreCase)) > 0)
-                Persist();
+            var items = Load();
+            if (items.RemoveAll(i => string.Equals(i.ConnectionId, connectionId, StringComparison.OrdinalIgnoreCase)) > 0)
+                Persist(items);
         }
     }
 
@@ -131,29 +136,31 @@ public class DefaultConnectionVisualService : IConnectionVisualService
     {
         try
         {
-            if (File.Exists(_filePath))
-            {
-                return JsonSerializer.Deserialize(File.ReadAllText(_filePath), ConnectionVisualJsonContext.Default.ListConnectionVisualInfo)
-                       ?? new List<ConnectionVisualInfo>();
-            }
+            return JsonSerializer.Deserialize(File.ReadAllText(_filePath), ConnectionVisualJsonContext.Default.ListConnectionVisualInfo)
+                   ?? new List<ConnectionVisualInfo>();
         }
-        catch
+        catch (FileNotFoundException)
         {
-            // 损坏时静默重建，不影响主流程。
+            return new List<ConnectionVisualInfo>();
         }
-
-        return new List<ConnectionVisualInfo>();
+        catch (DirectoryNotFoundException)
+        {
+            return new List<ConnectionVisualInfo>();
+        }
     }
 
-    private void Persist()
+    private List<ConnectionVisualInfo> LoadForDisplay()
     {
-        try
+        try { return Load(); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
         {
-            File.WriteAllText(_filePath, JsonSerializer.Serialize(_items, ConnectionVisualJsonContext.Default.ListConnectionVisualInfo));
+            return new List<ConnectionVisualInfo>();
         }
-        catch
-        {
-            // 持久化失败不抛出（与 task-history 同策略）。
-        }
+    }
+
+    private void Persist(List<ConnectionVisualInfo> items)
+    {
+        ConnectionSidecarFile.Write(_filePath, JsonSerializer.Serialize(items, ConnectionVisualJsonContext.Default.ListConnectionVisualInfo));
+        _items = items;
     }
 }

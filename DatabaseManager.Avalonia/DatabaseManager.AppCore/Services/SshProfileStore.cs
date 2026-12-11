@@ -18,33 +18,32 @@ public static class SshProfileStore
     private static Dictionary<string, SshTunnelOptions>? _cachedItems;
     private static string FilePath => Path.Combine(AppContext.BaseDirectory, "Profiles", "ssh-tunnels.json");
 
-    private static Dictionary<string, SshTunnelOptions> Load()
+    private static Dictionary<string, SshTunnelOptions> Load(string path)
     {
-        if (_cachedItems is not null)
-        {
-            return _cachedItems;
-        }
-
         try
         {
-            _cachedItems = File.Exists(FilePath)
-                ? JsonSerializer.Deserialize(File.ReadAllText(FilePath), SshProfileJsonContext.Default.DictionaryStringSshTunnelOptions)
-                  ?? new Dictionary<string, SshTunnelOptions>()
-                : new Dictionary<string, SshTunnelOptions>();
+            return JsonSerializer.Deserialize(File.ReadAllText(path), SshProfileJsonContext.Default.DictionaryStringSshTunnelOptions)
+                   ?? new Dictionary<string, SshTunnelOptions>();
         }
-        catch (JsonException)
+        catch (FileNotFoundException)
         {
-            _cachedItems = new Dictionary<string, SshTunnelOptions>();
+            return new Dictionary<string, SshTunnelOptions>();
         }
-        return _cachedItems;
+        catch (DirectoryNotFoundException)
+        {
+            return new Dictionary<string, SshTunnelOptions>();
+        }
     }
 
     public static SshTunnelOptions? Find(string? id)
     {
         lock (Gate)
         {
-            var items = Load();
-            if (id is null || !items.TryGetValue(id, out var options)) return null;
+            if (id is null) return null;
+            Dictionary<string, SshTunnelOptions> items;
+            try { items = _cachedItems ??= Load(FilePath); }
+            catch (JsonException) { return null; } // Do not rewrite a corrupt JSON file on read.
+            if (!items.TryGetValue(id, out var options)) return null;
             if (SessionSecrets.TryGetValue(id, out var secret))
             {
                 options.Secret = secret;
@@ -58,8 +57,12 @@ public static class SshProfileStore
                 options.Secret = CredentialProtector.Default.Unprotect(options.EncryptedSecret, out bool needsMigration);
                 if (needsMigration)
                 {
-                    options.EncryptedSecret = CredentialProtector.Default.Protect(options.Secret);
-                    Write(items);
+                    var refreshed = Load(FilePath);
+                    if (refreshed.TryGetValue(id, out var current) && current.EncryptedSecret == options.EncryptedSecret)
+                    {
+                        current.EncryptedSecret = CredentialProtector.Default.Protect(options.Secret);
+                        Write(FilePath, refreshed);
+                    }
                 }
             }
             return options;
@@ -67,30 +70,33 @@ public static class SshProfileStore
     }
 
     public static void Save(string id, SshTunnelOptions? options, bool remember)
+        => Save(FilePath, id, options, remember);
+
+    internal static void Save(string path, string id, SshTunnelOptions? options, bool remember)
     {
         lock (Gate)
         {
-            var items = Load();
-            if (options is null) { items.Remove(id); SessionSecrets.Remove(id); }
-            else
+            var items = Load(path);
+            if (options is null)
             {
-                SessionSecrets[id] = options.Secret;
-                var copy = JsonSerializer.Deserialize(
-                    JsonSerializer.SerializeToUtf8Bytes(options, SshProfileJsonContext.Default.SshTunnelOptions),
-                    SshProfileJsonContext.Default.SshTunnelOptions)!;
-                copy.EncryptedSecret = remember && options.Secret.Length > 0 ? CredentialProtector.Default.Protect(options.Secret) : "";
-                items[id] = copy;
+                if (items.Remove(id)) Write(path, items);
+                SessionSecrets.Remove(id);
+                return;
             }
-            Write(items);
+
+            var copy = JsonSerializer.Deserialize(
+                JsonSerializer.SerializeToUtf8Bytes(options, SshProfileJsonContext.Default.SshTunnelOptions),
+                SshProfileJsonContext.Default.SshTunnelOptions)!;
+            copy.EncryptedSecret = remember && options.Secret.Length > 0 ? CredentialProtector.Default.Protect(options.Secret) : "";
+            items[id] = copy;
+            Write(path, items);
+            SessionSecrets[id] = options.Secret;
         }
     }
 
-    private static void Write(Dictionary<string, SshTunnelOptions> items)
+    private static void Write(string path, Dictionary<string, SshTunnelOptions> items)
     {
-        Directory.CreateDirectory(Path.GetDirectoryName(FilePath)!);
-        var temp = FilePath + ".tmp";
-        File.WriteAllText(temp, JsonSerializer.Serialize(items, SshProfileJsonContext.Default.DictionaryStringSshTunnelOptions));
-        File.Move(temp, FilePath, true);
-        _cachedItems = items;
+        ConnectionSidecarFile.Write(path, JsonSerializer.Serialize(items, SshProfileJsonContext.Default.DictionaryStringSshTunnelOptions));
+        if (path == FilePath) _cachedItems = items;
     }
 }

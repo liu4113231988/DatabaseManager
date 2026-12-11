@@ -1,3 +1,5 @@
+using DatabaseManager.AppCore.Models;
+using DatabaseManager.AppCore.Services;
 using DatabaseInterpreter.Core;
 using DatabaseInterpreter.Model;
 using DatabaseManager.Profile.Manager;
@@ -96,6 +98,60 @@ internal static class SqliteMetadataChecks
                 "Stored account must preserve nullable fields.");
             Check(await ConnectionProfileManager.IsNameExisted(true, profile.AccountId, original.Name, null),
                 "Profile lookup must bind a name containing a quote.");
+
+            string blocked = path + ".visuals";
+            try
+            {
+                Directory.CreateDirectory(blocked); // A file cannot replace the directory.
+                var visuals = new DefaultConnectionVisualService(blocked);
+                var service = new ProfileDbConnectionService(visuals);
+                var item = new ConnectionItem
+                {
+                    DatabaseType = "DuckDB",
+                    Name = "readonly regression",
+                    Database = "fixture.duckdb",
+                    DuckDbReadOnly = true,
+                    Group = "生产",
+                    ColorTag = "#D81B60",
+                };
+                try
+                {
+                    await service.SaveAsync(item);
+                    throw new InvalidOperationException("A sidecar write failure must not return a successful save.");
+                }
+                catch (PartialConnectionSaveException)
+                {
+                    Check(item.Id is not null && await ConnectionProfileManager.GetProfileById(item.Id) is not null,
+                        "A partial save must retain the committed profile ID so a retry cannot duplicate it.");
+                    Check(visuals.Find(item.Id) is null, "Failed writes must not update in-memory metadata.");
+                }
+
+                Directory.Delete(blocked);
+                Check(await service.SaveAsync(item) == item.Id, "Retry must update the same connection.");
+                var restored = new DefaultConnectionVisualService(blocked).Find(item.Id);
+                Check(restored is { DuckDbReadOnly: true, Group: "生产", ColorTag: "#D81B60" },
+                    "Read-only configuration and labels must survive a new service instance.");
+                Check((await ConnectionProfileManager.GetProfiles("DuckDB")).Count() == 1,
+                    "Retry must not create a duplicate connection.");
+
+                const string invalid = "{ this file must not be discarded";
+                File.WriteAllText(blocked, invalid);
+                try
+                {
+                    visuals.Save(item.Id!, item.Name, "未保存", null);
+                    throw new InvalidOperationException("Invalid existing JSON must block write instead of replacing it.");
+                }
+                catch (System.Text.Json.JsonException)
+                {
+                    Check(File.ReadAllText(blocked) == invalid && visuals.Find(item.Id)?.Group == "生产",
+                        "The corrupt source bytes and previously loaded state must both be preserved.");
+                }
+            }
+            finally
+            {
+                if (Directory.Exists(blocked)) Directory.Delete(blocked);
+                if (File.Exists(blocked)) File.Delete(blocked);
+            }
         }
         finally
         {
