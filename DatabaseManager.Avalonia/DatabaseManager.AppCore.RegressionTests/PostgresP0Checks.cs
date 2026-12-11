@@ -102,6 +102,8 @@ internal static class PostgresP0Checks
                 Check((await query.ExecuteAsync(connection.Name, $"SELECT name FROM {schema}.imports")).Rows[0][0] == "imported", "PG scheduled import.");
                 var exported = await files.ExportDataAsync(connection, "imports", schema, false, "Csv", Path.Combine(fileFolder, "output.csv"));
                 Check(exported.IsSuccess && File.Exists(exported.FilePath), "PG export: " + exported.Message);
+                await VerifySqlReplayAsync(connection, files, fileFolder);
+
             }
             finally { Directory.Delete(fileFolder, true); }
             Console.WriteLine("PostgreSQL P0 integration passed: multi-results, transaction isolation, plan metrics, foreign keys, binary editing, cancellation.");
@@ -111,6 +113,51 @@ internal static class PostgresP0Checks
             await query.CloseConnectionAsync(connection.Name);
             if (created) await Run($"DROP SCHEMA {schema} CASCADE");
         }
+        async Task VerifySqlReplayAsync(ConnectionItem item, DefaultExportImportService files, string folder)
+        {
+            string other = schema + "_shadow";
+            string owner = schema + " Mixed";
+            const string table = "Replay Items";
+            try
+            {
+                await Run($"CREATE SCHEMA \"{owner}\"; CREATE SCHEMA {other};");
+                await Run($"CREATE TABLE \"{owner}\".\"{table}\" (id integer PRIMARY KEY, \"Display Name\" text);"
+                    + $" CREATE TABLE {other}.\"{table}\" (id integer PRIMARY KEY, \"Display Name\" text);"
+                    + $" INSERT INTO \"{owner}\".\"{table}\" VALUES (1, 'quoted '' value');"
+                    + $" INSERT INTO {other}.\"{table}\" VALUES (9, 'sentinel');");
+
+                await Run($"ALTER TABLE \"{owner}\".\"{table}\" ADD COLUMN doubled integer GENERATED ALWAYS AS (id * 2) STORED;");
+                var destination = Path.Combine(folder, "schema-replay.sql");
+                var export = await files.ExportDataAsync(item, table, owner, false, "SQL", destination);
+                Check(export.IsSuccess, "Qualified SQL export: " + export.Message);
+                string script = await File.ReadAllTextAsync(destination);
+                await Run($"TRUNCATE \"{owner}\".\"{table}\";");
+                await Run($"SET search_path TO {other}, public");
+                Check(!script.Contains("\"doubled\"", StringComparison.Ordinal),
+                    "Generated columns must not appear in the INSERT column list.");
+                await Run(script);
+                await using var check = new NpgsqlCommand($"SELECT (SELECT \"Display Name\" FROM \"{owner}\".\"{table}\" WHERE id=1),"
+                    + $" (SELECT count(*) FROM {other}.\"{table}\"), (SELECT \"Display Name\" FROM {other}.\"{table}\" WHERE id=9)", db);
+                await using (var read = await check.ExecuteReaderAsync())
+                    Check(await read.ReadAsync() && !read.IsDBNull(0) && read.GetString(0) == "quoted ' value"
+                        && read.GetInt64(1) == 1 && read.GetString(2) == "sentinel",
+                        "SQL replay must write only to the explicitly selected schema, never the search_path shadow table.");
+
+                var ambiguous = await files.ExportDataAsync(item, table, null, false, "SQL", destination);
+                Check(!ambiguous.IsSuccess && ambiguous.Message.Contains("架构") && await File.ReadAllTextAsync(destination) == script,
+                    "An unqualified name shared by two schemas must be rejected without replacing the previous script.");
+
+                var binary = await files.ExportDataAsync(item, "items", schema, false, "SQL", destination);
+                Check(!binary.IsSuccess && binary.Message.Contains("参数") && await File.ReadAllTextAsync(destination) == script,
+                    "SQL export must not overwrite a valid script with one requiring unbound binary parameters.");
+
+            }
+            finally
+            {
+                await Run($"RESET search_path; DROP SCHEMA IF EXISTS \"{owner}\" CASCADE; DROP SCHEMA IF EXISTS {other} CASCADE;");
+            }
+        }
+
         async Task Run(string sql) { await using var command = new NpgsqlCommand(sql, db); await command.ExecuteNonQueryAsync(); }
     }
     private static void Check(bool value, string message) { if (!value) throw new InvalidOperationException(message); }

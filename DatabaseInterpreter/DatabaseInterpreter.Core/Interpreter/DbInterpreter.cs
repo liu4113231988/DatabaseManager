@@ -1174,7 +1174,8 @@ namespace DatabaseInterpreter.Core
         protected virtual void SubscribeInfoMessage(DbCommand dbCommand) { }
         public string GetQuotedDbObjectNameWithSchema(DatabaseObject obj)
         {
-            if (this.DatabaseType is DatabaseType.SqlServer or DatabaseType.Postgres or DatabaseType.KingbaseES
+            if (this.Option.QuoteAndQualifyExportIdentifiers
+                || this.DatabaseType is DatabaseType.SqlServer or DatabaseType.Postgres or DatabaseType.KingbaseES
                 || (obj is Table && this.DatabaseType is (DatabaseType.MySql or DatabaseType.Oracle)))
             {
                 if (!string.IsNullOrEmpty(obj.Schema))
@@ -1209,6 +1210,15 @@ namespace DatabaseInterpreter.Core
 
         public string GetQuotedString(string str)
         {
+            if (str != null && this.Option.QuoteAndQualifyExportIdentifiers)
+            {
+                // SQLite accepts standard quoted identifiers even though legacy code leaves them bare.
+                string startQuote = this.DatabaseType == DatabaseType.Sqlite ? "\"" : this.QuotationLeftChar.ToString();
+                string endQuote = this.DatabaseType == DatabaseType.Sqlite ? "\"" : this.QuotationRightChar.ToString();
+                if (string.IsNullOrEmpty(startQuote) || string.IsNullOrEmpty(endQuote))
+                    throw new NotSupportedException("当前数据库不支持安全限定 SQL 导出的对象名。");
+                return $"{startQuote}{str.Replace(endQuote, endQuote + endQuote)}{endQuote}";
+            }
             if (str != null && this.SupportQuotationChar && (this.DbObjectNameMode == DbObjectNameMode.WithQuotation || str.Contains(" ")))
             {
                 return $"{this.QuotationLeftChar}{str}{this.QuotationRightChar}";

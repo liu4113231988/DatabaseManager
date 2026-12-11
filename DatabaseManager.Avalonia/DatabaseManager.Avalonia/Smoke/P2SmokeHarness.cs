@@ -231,7 +231,9 @@ public static class P2SmokeHarness
             if (format == "SQL")
             {
                 await RunSqlAsync("DELETE FROM aot_source;");
-                await RunSqlAsync(await File.ReadAllTextAsync(path));
+                string script = await File.ReadAllTextAsync(path);
+                Require(script.Contains("\"main\".\"aot_source\""), "SQLite SQL export must explicitly target the main database.");
+                await RunSqlAsync(script);
                 await VerifyRowsAsync(table);
                 continue;
             }

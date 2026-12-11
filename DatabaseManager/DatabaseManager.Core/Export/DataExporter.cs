@@ -109,7 +109,7 @@ namespace DatabaseManager.Core
                         throw new InvalidOperationException("没有读取到可导出的列。");
                     this.Feedback("Writing to file...");
 
-                    if (columns != null)
+                    if (columns != null && option.FileType != ExportFileType.SQL)
                     {
                         foreach (DataColumn column in mergedDataTable.Columns)
                         {
@@ -122,7 +122,7 @@ namespace DatabaseManager.Core
                         }
                     }
 
-                    string filePath = this.ExportDataTable(mergedDataTable, dbObject.Name, option, dbInterpreter);
+                    string filePath = this.ExportDataTable(mergedDataTable, dbObject.Name, option, dbInterpreter, dbObject.Schema, columns);
 
                     this.Feedback("End write to file.");
 
@@ -177,7 +177,8 @@ namespace DatabaseManager.Core
             return exportResult;
         }
 
-        private string ExportDataTable(DataTable dataTable, string tableName, ExportDataOption option, DbInterpreter dbInterpreter = null)
+        private string ExportDataTable(DataTable dataTable, string tableName, ExportDataOption option, DbInterpreter dbInterpreter = null,
+            string schema = null, List<DataExportColumn> sourceColumns = null)
         {
             string filePath = null;
 
@@ -195,7 +196,7 @@ namespace DatabaseManager.Core
             }
             else if (option.FileType == ExportFileType.SQL)
             {
-                filePath = this.WriteToSql(dataTable, option, tableName, dbInterpreter);
+                filePath = this.WriteToSql(dataTable, option, new Table { Schema = schema, Name = tableName }, dbInterpreter, sourceColumns);
             }
             else
             {
@@ -206,7 +207,8 @@ namespace DatabaseManager.Core
         }
 
         /// <summary>把 DataTable 写出为 INSERT 语句脚本（SQL 格式导出）。</summary>
-        private string WriteToSql(DataTable dataTable, ExportDataOption option, string tableName, DbInterpreter dbInterpreter)
+        private string WriteToSql(DataTable dataTable, ExportDataOption option, Table table, DbInterpreter dbInterpreter,
+            List<DataExportColumn> sourceColumns)
         {
             if (dbInterpreter == null)
             {
@@ -224,21 +226,35 @@ namespace DatabaseManager.Core
                     Directory.CreateDirectory(folder);
                 }
 
-                filePath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, folder, $"{tableName}_{DateTime.Now:yyyyMMdd}.sql");
+                filePath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, folder, $"{table.Name}_{DateTime.Now:yyyyMMdd}.sql");
             }
 
             dbInterpreter.Option.ScriptOutputMode = GenerateScriptOutputMode.WriteToString;
 
             var scriptGenerator = DbScriptGeneratorHelper.GetDbScriptGenerator(dbInterpreter);
-            var table = new Table() { Name = tableName };
-            var columns = dataTable.Columns.Cast<DataColumn>()
-                .Select(c => new TableColumn() { Name = c.ColumnName, DataType = MapToSqlDataType(c.DataType) })
-                .ToList();
+            var columns = dataTable.Columns.Cast<DataColumn>().Select(c =>
+            {
+                var metadata = sourceColumns?.FirstOrDefault(source => source.ColumnName == c.ColumnName)?.SourceMetadata;
+                if (metadata?.IsIdentity == true && !dbInterpreter.CanInsertIdentityByDefault)
+                    throw new NotSupportedException($"列「{c.ColumnName}」需要显式启用标识值写入；请使用数据库原生备份或导出为 CSV。");
+                return new TableColumn
+                {
+                    Name = c.ColumnName,
+                    DataType = MapToSqlDataType(c.DataType),
+                    Order = c.Ordinal,
+                    ComputeExp = metadata?.ComputeExp,
+                    IsIdentity = metadata?.IsIdentity == true,
+                    IsGeneratedAlways = metadata?.IsGeneratedAlways == true,
+                };
+            }).ToList();
+            if (columns.All(column => column.IsComputed))
+                throw new NotSupportedException("所选对象没有可写入的列，不能生成 INSERT 脚本。");
 
             var rows = dbInterpreter.ConvertDataTableToDictionaryList(dataTable, columns);
 
             var sb = new StringBuilder();
-            sb.AppendLine($"-- Exported from table {tableName} at {DateTime.Now:yyyy-MM-dd HH:mm:ss}");
+            var qualifiedName = scriptGenerator.GetQuotedFullTableName(table);
+            sb.AppendLine($"-- Exported from {qualifiedName.Replace('\r', ' ').Replace('\n', ' ')} at {DateTime.Now:yyyy-MM-dd HH:mm:ss}");
 
             int batchCount = 500;
             long pageCount = rows.Count == 0 ? 0 : (rows.Count % batchCount == 0 ? rows.Count / batchCount : rows.Count / batchCount + 1);
@@ -250,7 +266,9 @@ namespace DatabaseManager.Core
                 dictPagedData[i + 1] = rows.Skip(i * batchCount).Take(batchCount).ToList();
             }
 
-            scriptGenerator.AppendDataScripts(sb, table, columns, dictPagedData);
+            var parameters = scriptGenerator.AppendDataScripts(sb, table, columns, dictPagedData);
+            if (parameters.Count != 0)
+                throw new NotSupportedException("部分列值需要绑定参数，无法生成可独立执行的 SQL 文件。请使用数据库原生备份或导出为其他格式。");
 
             var encoding = TextEncoding.Resolve(option.EncodingName) ?? Encoding.UTF8;
 

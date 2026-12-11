@@ -10,6 +10,7 @@ namespace DatabaseInterpreter.Model
         public bool RemoveEmoji { get; set; }
         public bool TreatBytesAsNullForReading { get; set; }
         public bool TreatBytesAsNullForExecuting { get; set; }
+        public bool QuoteAndQualifyExportIdentifiers { get; set; }
         public bool TreatBytesAsHexStringForFile { get; set; }     
         public bool ExcludeGeometryForData { get; set; }
         public bool ExcludeIdentityForData { get; set; }

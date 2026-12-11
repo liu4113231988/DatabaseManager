@@ -9,5 +9,6 @@
     public class DataExportColumn : CustomColumn
     {
         public string DataType { get; set; }
+        public DatabaseInterpreter.Model.TableColumn SourceMetadata { get; set; }
     }
 }

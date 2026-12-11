@@ -107,25 +107,59 @@ public class DefaultExportImportService : IExportImportService
                 StartPageNumber = Math.Max(1, startPageNumber),
             };
 
-            DatabaseObject dbObject;
-            if (isView)
+            bool isSql = option.FileType == ExportFileType.SQL;
+            if (isSql)
             {
-                dbObject = new View { Schema = schema, Name = tableName };
-            }
-            else
-            {
-                dbObject = new Table { Schema = schema, Name = tableName };
+                // Catalog queries in some providers interpolate names into SQL literals.
+                if (UnsupportedCatalogIdentifier(schema) || UnsupportedCatalogIdentifier(tableName))
+                    throw new NotSupportedException("SQL 导出暂不支持含单引号或反斜线的架构名或对象名；未生成脚本。");
+                interpreter.Option.QuoteAndQualifyExportIdentifiers = true;
+                interpreter.Option.ObjectFetchMode = DatabaseObjectFetchMode.Details;
+                interpreter.Option.AllowSqlServerDefaultDatabaseFallback = false;
             }
 
-            // 读取列定义（供导出列选择）。
-            var filter = new SchemaInfoFilter { Schema = schema, TableNames = new[] { tableName } };
+            var filter = new SchemaInfoFilter
+            {
+                Schema = schema,
+                TableNames = new[] { tableName },
+                ColumnType = isView ? ColumnType.ViewColumn : ColumnType.TableColumn,
+            };
             var tableColumns = await interpreter.GetTableColumnsAsync(filter);
+            if (isSql)
+            {
+                var isSqlite = interpreter.DatabaseType == DatabaseType.Sqlite;
+                if (isSqlite && !string.IsNullOrEmpty(schema) && !string.Equals(schema, "main", StringComparison.OrdinalIgnoreCase))
+                    throw new NotSupportedException("SQLite SQL 导出仅支持当前连接的 main 架构。");
 
+                tableColumns = tableColumns.Where(column =>
+                    string.Equals(column.TableName, tableName, StringComparison.Ordinal)
+                    && (isSqlite || string.IsNullOrEmpty(schema) || string.Equals(column.Schema, schema, StringComparison.Ordinal)))
+                    .ToList();
+
+                if (isSqlite)
+                {
+                    schema = "main";
+                }
+                else
+                {
+                    var schemas = tableColumns.Select(column => column.Schema).Distinct(StringComparer.Ordinal).ToArray();
+                    if (schemas.Length != 1 || string.IsNullOrWhiteSpace(schemas[0]))
+                        throw new InvalidOperationException("无法唯一确认 SQL 导出的对象架构，请明确指定架构并核对对象名称。");
+                    schema = schemas[0];
+                }
+                if (tableColumns.Count == 0)
+                    throw new InvalidOperationException("没有读取到目标对象的列定义，未生成 SQL 文件。");
+            }
+
+            DatabaseObject dbObject = isView
+                ? new View { Schema = schema, Name = tableName }
+                : new Table { Schema = schema, Name = tableName };
             var columns = tableColumns.Select(c => new DataExportColumn
             {
                 ColumnName = c.Name,
                 DataType = c.DataType,
                 DisplayName = c.Name,
+                SourceMetadata = isSql ? c : null,
             }).ToList();
 
             onFeedback?.Invoke($"正在导出 {tableName} 数据到 {format}...");
@@ -337,6 +371,9 @@ public class DefaultExportImportService : IExportImportService
 
         return result;
     }
+
+    private static bool UnsupportedCatalogIdentifier(string? identifier)
+        => identifier?.IndexOfAny(new[] { '\'', '\\' }) >= 0;
 
     private static ExportFileType ParseExportFileType(string format)
         => format?.Trim().ToUpperInvariant() switch
