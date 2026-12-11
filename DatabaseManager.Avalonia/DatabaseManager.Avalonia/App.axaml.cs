@@ -5,6 +5,7 @@ using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Markup.Xaml;
 using Avalonia.Platform;
+using Avalonia.Threading;
 using DatabaseManager.AppCore;
 using DatabaseManager.AppCore.ViewModels;
 using DatabaseManager.Avalonia.Views;
@@ -33,7 +34,10 @@ public partial class App : Application
     {
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {
-            _ = InitializeDesktopAsync(desktop);
+            // Start on the running UI dispatcher; an async profile load can outlast
+            // Avalonia's initial attempt to show MainWindow.
+            desktop.ShutdownMode = ShutdownMode.OnExplicitShutdown;
+            Dispatcher.UIThread.Post(() => _ = InitializeDesktopAsync(desktop));
         }
 
         base.OnFrameworkInitializationCompleted();
@@ -56,11 +60,13 @@ public partial class App : Application
                 .BuildServiceProvider();
             System.Diagnostics.Trace.WriteLine("startup|container-end");
 
-            desktop.MainWindow = Program.SmokeArgs.Any(a => a is "--p0" or "--p2") ? new global::Avalonia.Controls.Window() : new MainWindow
+            // The fixture suites need a real owner for menus and modal dialogs.
+            desktop.MainWindow = Program.SmokeArgs.Any(a => a is "--p0" or "--p2") ? new Window() : new MainWindow
             {
                 DataContext = _services.GetRequiredService<MainWindowViewModel>(),
                 Icon = new WindowIcon(AssetLoader.Open(new Uri("avares://DatabaseManager/Assets/database-manager.ico"))),
             };
+            desktop.MainWindow.Show();
             System.Diagnostics.Trace.WriteLine("startup|main-window-ready");
         }
         catch (Exception ex)
@@ -73,6 +79,12 @@ public partial class App : Application
             }
 
             desktop.MainWindow = CreateStartupErrorWindow(ex);
+            desktop.MainWindow.Show();
+        }
+
+        if (!Program.SmokeRequested)
+        {
+            desktop.ShutdownMode = ShutdownMode.OnLastWindowClose;
         }
 
         // 冒烟测试模式：主窗口就绪后异步驱动全界面拍屏；完成后自动 Shutdown。
@@ -92,8 +104,20 @@ public partial class App : Application
             finally
             {
                 // --pause：保留窗口供真实鼠标点击验证（配合 --smoke --p0），窗口关闭后应用自然退出。
-                if (!Program.SmokeArgs.Contains("--pause"))
-                    try { desktop.Shutdown(Environment.ExitCode); } catch { /* ignore */ }
+                bool pause = Program.SmokeArgs.Contains("--pause");
+                if (pause && Program.SmokeArgs.Any(a => a is "--p0" or "--p2"))
+                {
+                    desktop.MainWindow?.Close();
+                }
+
+                if (Environment.ExitCode != 0 || !pause || !desktop.Windows.Any(w => w.IsVisible))
+                {
+                    desktop.Shutdown(Environment.ExitCode);
+                }
+                else
+                {
+                    desktop.ShutdownMode = ShutdownMode.OnLastWindowClose;
+                }
             }
         }
     }
