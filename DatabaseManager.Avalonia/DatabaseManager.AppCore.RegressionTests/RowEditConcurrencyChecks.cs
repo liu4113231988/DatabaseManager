@@ -1,0 +1,84 @@
+using DatabaseManager.AppCore.Models;
+using DatabaseManager.AppCore.Services;
+using DatabaseManager.AppCore.ViewModels;
+using Microsoft.Data.Sqlite;
+
+internal static class RowEditConcurrencyChecks
+{
+    public static async Task RunAsync()
+    {
+        var folder = Directory.CreateTempSubdirectory("dbm-edit-conflict-");
+        var item = new ConnectionItem { Name = "edit_conflict", DatabaseType = "Sqlite", Database = Path.Combine(folder.FullName, "fixture.db") };
+        var connections = new QueryExecutionChecks.Connections(item);
+        var query = new DefaultQueryService(connections);
+        var service = new DefaultDataEditService(connections);
+        try
+        {
+            File.WriteAllBytes(item.Database, []);
+            query.NotifyConnected(item.Name);
+            await Sql("CREATE TABLE sample(id INTEGER PRIMARY KEY, text_value TEXT, note TEXT);"
+                + "INSERT INTO sample VALUES(1,NULL,'original'),(2,'','empty'),(3,'saved','delete me'),(4,NULL,'batch');");
+            var vm = new QueryTabViewModel(query, service) { ConnectionName = item.Name, DatabaseName = item.Database,
+                SqlText = "SELECT * FROM sample ORDER BY id", AutoRefreshAfterSave = false };
+            await vm.ExecuteAsync();
+            Check(vm.IsResultEditable, "Fixture must be editable.");
+            Check(vm.Rows[0][0] == "1", "Unexpected test row order.");
+            vm.ReplaceValues(2, "original", "my edit", true);
+            await Sql("UPDATE sample SET text_value='other session' WHERE id=1;");
+            await vm.SaveEditsAsync();
+            Check(vm.HasPendingChanges && vm.StatusMessage.Contains("修改或删除")
+                && (await Sql("SELECT note FROM sample WHERE id=1")).Rows[0][0] == "original",
+                $"The query grid must reject an update when the original NULL changed: {vm.StatusMessage}");
+
+            vm.RevertEdits();
+            await vm.ExecuteAsync();
+            vm.ReplaceValues(2, "empty", "empty preserved", true);
+            await vm.SaveEditsAsync();
+            Check(!vm.HasPendingChanges && (await Sql("SELECT note FROM sample WHERE id=2 AND text_value=''")).Rows.Single()[0] == "empty preserved",
+                $"An actual empty string must not be treated as NULL in the saved snapshot: {vm.StatusMessage}");
+
+            vm.RemoveRowForEdit(vm.Rows.Single(row => row[0] == "3"));
+            await vm.SaveEditsAsync();
+            Check(!vm.HasPendingChanges && (await Sql("SELECT COUNT(*) FROM sample WHERE id=3")).Rows[0][0] == "0",
+                $"A delete-only save must actually delete exactly the chosen row: {vm.StatusMessage}");
+
+            await vm.ExecuteAsync();
+            vm.RemoveRowForEdit(vm.Rows.Single(row => row[0] == "2"));
+            vm.ReplaceValues(2, "batch", "local", true);
+            await Sql("DELETE FROM sample WHERE id=4;");
+            await vm.SaveEditsAsync();
+            Check(vm.HasPendingChanges && vm.StatusMessage.Contains("修改或删除")
+                && (await Sql("SELECT COUNT(*) FROM sample WHERE id=2")).Rows[0][0] == "1",
+                "A later conflict must roll back an earlier delete in the same save.");
+            vm.RevertEdits();
+            vm.SqlText = "SELECT id, note FROM sample WHERE id=2";
+            await vm.ExecuteAsync();
+            vm.RemoveRowForEdit(vm.Rows.Single());
+            Check(!vm.HasPendingChanges && vm.StatusMessage.Contains("全部列"),
+                "Deleting from a partial projection must first require a full row snapshot.");
+            vm.ReplaceValues(1, "empty preserved", "projected edit", true);
+            await vm.SaveEditsAsync();
+            Check(!vm.HasPendingChanges && (await Sql("SELECT note FROM sample WHERE id=2")).Rows.Single()[0] == "projected edit",
+                "Partial projections must not treat unloaded columns as NULL.");
+            Console.WriteLine("Row editing concurrency passed: NULL vs empty, delete-only and all-or-nothing saves.");
+
+            async Task<QueryResult> Sql(string sql)
+            {
+                var r = await query.ExecuteStandaloneAsync(item, sql);
+                Check(r.IsSuccess, r.ErrorMessage ?? "SQLite command failed.");
+                return r;
+            }
+        }
+        finally
+        {
+            await query.CloseConnectionAsync(item.Name);
+            SqliteConnection.ClearAllPools();
+            folder.Delete(recursive: true);
+        }
+    }
+
+    private static void Check(bool condition, string message)
+    {
+        if (!condition) throw new InvalidOperationException(message);
+    }
+}

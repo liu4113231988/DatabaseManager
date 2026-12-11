@@ -87,6 +87,24 @@ internal static class PostgresP0Checks
             Check(saved.Rows[0][0] == "aabb" && saved.Rows[0][1] == "20", "PG binary and foreign key roundtrip.");
             using var canceled = new CancellationTokenSource(); canceled.Cancel();
             Check(!(await query.ExecuteAsync(connection.Name, $"DELETE FROM {schema}.items", canceled.Token)).IsSuccess, "PG cancellation.");
+            await Run($"CREATE TABLE {schema}.row_edit(id integer PRIMARY KEY, note text, optional_text text);"
+                + $" INSERT INTO {schema}.row_edit VALUES (1,'original',NULL),(2,'to delete','');");
+            var conflictEditor = new QueryTabViewModel(query, edit) { ConnectionName = connection.Name,
+                DatabaseName = connection.Database, SqlText = $"SELECT * FROM {schema}.row_edit ORDER BY id", AutoRefreshAfterSave = false };
+            await conflictEditor.ExecuteAsync();
+            conflictEditor.ReplaceValues(1, "original", "my edit", true);
+            await Run($"UPDATE {schema}.row_edit SET optional_text='other session' WHERE id=1;");
+            await conflictEditor.SaveEditsAsync();
+            Check(conflictEditor.HasPendingChanges && conflictEditor.StatusMessage.Contains("修改或删除")
+                && (await query.ExecuteStandaloneAsync(connection, $"SELECT note FROM {schema}.row_edit WHERE id=1")).Rows[0][0] == "original",
+                "PostgreSQL must reject edits based on a stale NULL snapshot.");
+            conflictEditor.RevertEdits();
+            await conflictEditor.ExecuteAsync();
+            conflictEditor.RemoveRowForEdit(conflictEditor.Rows.Single(row => row[0] == "2"));
+            await conflictEditor.SaveEditsAsync();
+            Check(!conflictEditor.HasPendingChanges
+                && (await query.ExecuteStandaloneAsync(connection, $"SELECT count(*) FROM {schema}.row_edit")).Rows[0][0] == "1",
+                "PostgreSQL delete-only save must delete exactly one row with empty text.");
             var fileFolder = Path.Combine(Path.GetTempPath(), "dbm-pg-files-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(fileFolder);
             try

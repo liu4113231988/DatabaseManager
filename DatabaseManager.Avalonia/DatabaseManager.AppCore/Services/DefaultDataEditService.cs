@@ -258,17 +258,15 @@ public class DefaultDataEditService : IDataEditService
 
         // 组装 Table 与 TableColumn 元数据。
         var table = new Table { Schema = schema, Name = tableName };
-        var columns = BuildTableColumns(inserts, updates);
 
-        // 无主键表无法安全定位行，拒绝保存（编辑应在 ViewModel 层已置为只读，此处兜底）。
-        // 主键信息从待编辑行内部（DataColumnInfo.IsPrimaryKey）推断。
-        var hasPk = (updates.Concat(deletes)).Any(r => r.GetPrimaryKeyConditions().Any());
-        if (!hasPk && (updates.Count > 0 || deletes.Count > 0))
+        // Validate each changed row independently; never infer one row's key from another.
+        if (updates.Concat(deletes).Any(row => !row.GetPrimaryKeyConditions().Any()
+            || row.GetPrimaryKeyConditions().Any(key => key.Value is null or DBNull
+                || !row.OriginalValues.ContainsKey(key.Column))))
         {
             return new DataSaveResult
             {
-                IsSuccess = false,
-                ErrorMessage = "该表没有主键，无法安全执行更新/删除操作。",
+                ErrorMessage = "缺少完整的原始主键，无法安全更新或删除；请重新加载数据。",
             };
         }
 
@@ -281,7 +279,7 @@ public class DefaultDataEditService : IDataEditService
             // 生成 INSERT 脚本（复用 scriptGenerator 批量插入生成，简化用逐行生成）。
             foreach (var row in inserts)
             {
-                var script = BuildInsertScript(interpreter, scriptGenerator, table, columns, row);
+                var script = BuildInsertScript(interpreter, scriptGenerator, table, BuildTableColumns(row), row);
                 if (!string.IsNullOrWhiteSpace(script))
                     insertScripts.Add(script);
             }
@@ -289,7 +287,7 @@ public class DefaultDataEditService : IDataEditService
             // 生成 UPDATE 脚本（基于原始主键值定位）。
             foreach (var row in updates)
             {
-                var script = BuildUpdateScript(interpreter, scriptGenerator, table, columns, row);
+                var script = BuildUpdateScript(interpreter, scriptGenerator, table, BuildTableColumns(row), row);
                 if (!string.IsNullOrWhiteSpace(script))
                     updateScripts.Add(script);
             }
@@ -297,7 +295,7 @@ public class DefaultDataEditService : IDataEditService
             // 生成 DELETE 脚本（基于原始主键值定位）。
             foreach (var row in deletes)
             {
-                var script = BuildDeleteScript(interpreter, scriptGenerator, table, columns, row);
+                var script = BuildDeleteScript(interpreter, scriptGenerator, table, BuildTableColumns(row), row);
                 if (!string.IsNullOrWhiteSpace(script))
                     deleteScripts.Add(script);
             }
@@ -364,11 +362,11 @@ public class DefaultDataEditService : IDataEditService
                 }
 
                 int rows = result?.NumberOfRowsAffected ?? 0;
-                if (rows == 0)
+                if (rows != 1)
                 {
-                    // 受影响 0 行：行已被他人修改或删除，触发乐观锁冲突。
-                    throw new ConcurrencyConflictException(
-                        "保存失败：目标行已被其他用户修改或删除，请刷新数据后重试。");
+                    throw new ConcurrencyConflictException(rows == 0
+                        ? "目标行已被其他用户修改或删除，请刷新数据后重试。"
+                        : $"无法确认只修改一行（影响行数：{rows}），本次保存已停止。");
                 }
 
                 affected += rows;
@@ -401,7 +399,7 @@ public class DefaultDataEditService : IDataEditService
         }
         catch
         {
-            try { await transaction.RollbackAsync(cancellationToken); } catch { /* 忽略 */ }
+            try { await transaction.RollbackAsync(CancellationToken.None); } catch { /* 忽略 */ }
             throw;
         }
     }
@@ -505,7 +503,7 @@ public class DefaultDataEditService : IDataEditService
         foreach (var (colName, value) in pkColumns)
         {
             var tc = FindColumn(columns, colName);
-            if (tc is null) continue;
+            if (tc is null) throw new InvalidOperationException($"无法定位原始主键列「{colName}」。");
 
             var literal = ParseValueLiteral(scriptGenerator, tc, value, interpreter.DatabaseType);
             conditions.Add($"{interpreter.GetQuotedString(colName)} = {literal}");
@@ -519,15 +517,20 @@ public class DefaultDataEditService : IDataEditService
             var colName = col.Name;
 
             // 跳过主键列（已在上面添加，避免重复）。
-            if (pkColumns.Any(p => string.Equals(p.Column, colName, StringComparison.OrdinalIgnoreCase)))
+            if (pkColumns.Any(p => string.Equals(p.Column, colName, StringComparison.Ordinal)))
                 continue;
 
-            var original = row.GetOriginal(colName);
-            if (original is null || original == DBNull.Value)
-                continue;
+            if (!row.OriginalValues.TryGetValue(colName, out var original))
+                throw new InvalidOperationException($"缺少列「{colName}」的原始值，请重新加载数据。");
 
-            var literal = ParseValueLiteral(scriptGenerator, col, original, interpreter.DatabaseType);
-            conditions.Add($"{interpreter.GetQuotedString(colName)} = {literal}");
+            var quoted = interpreter.GetQuotedString(colName);
+            if (original is null or DBNull)
+                conditions.Add($"{quoted} IS NULL");
+            else
+            {
+                var literal = ParseValueLiteral(scriptGenerator, col, original, interpreter.DatabaseType);
+                conditions.Add($"{quoted} = {literal}");
+            }
         }
 
         return string.Join(" AND ", conditions);
@@ -568,27 +571,10 @@ public class DefaultDataEditService : IDataEditService
     }
 
     private static TableColumn? FindColumn(List<TableColumn> columns, string name)
-        => columns.FirstOrDefault(c => string.Equals(c.Name, name, StringComparison.OrdinalIgnoreCase));
+        => columns.FirstOrDefault(column => string.Equals(column.Name, name, StringComparison.Ordinal));
 
-    /// <summary>从待编辑行集合中推断出 TableColumn 元数据（名称 + 类型 + 标识/计算属性）。</summary>
-    private static List<TableColumn> BuildTableColumns(IReadOnlyList<DataEditRow> inserts, IReadOnlyList<DataEditRow> updates)
-    {
-        var result = new List<TableColumn>();
-        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-
-        foreach (var row in inserts.Concat(updates))
-        {
-            foreach (var (column, _) in row.GetAllValues())
-            {
-                if (seen.Add(column.Name))
-                {
-                    result.Add(ToTableColumn(column));
-                }
-            }
-        }
-
-        return result;
-    }
+    private static List<TableColumn> BuildTableColumns(DataEditRow row)
+        => row.GetAllValues().Select(value => ToTableColumn(value.Column)).ToList();
 
     /// <summary>将 AppCore 的 <see cref="DataColumnInfo"/> 转为脚本生成用的 <see cref="TableColumn"/>。</summary>
     private static TableColumn ToTableColumn(DataColumnInfo column)

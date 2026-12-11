@@ -1,3 +1,4 @@
+using System.Collections;
 using System.Collections.Concurrent;
 using System.Data.Common;
 using System.Diagnostics;
@@ -201,6 +202,7 @@ public class DefaultQueryService : IQueryService
             bool capture = reader.FieldCount > 0 && sets.Count < 64;
             var columns = capture ? Enumerable.Range(0, reader.FieldCount).Select(reader.GetName).ToList() : new List<string>();
             var rows = new List<IReadOnlyList<string>>();
+            var nullsByRow = new List<BitArray?>();
             bool setTruncated = reader.FieldCount > 0 && !capture;
             while (await reader.ReadAsync(cancellationToken))
             {
@@ -211,8 +213,20 @@ public class DefaultQueryService : IQueryService
                     continue;
                 }
                 var values = new string[reader.FieldCount];
+                BitArray? nulls = null;
                 for (int i = 0; i < values.Length; i++)
-                    values[i] = reader.IsDBNull(i) ? string.Empty : reader.GetValue(i) is byte[] bytes ? "0x" + Convert.ToHexString(bytes) : reader.GetValue(i).ToString() ?? string.Empty;
+                {
+                    if (reader.IsDBNull(i))
+                    {
+                        (nulls ??= new BitArray(values.Length))[i] = true;
+                        values[i] = string.Empty;
+                    }
+                    else
+                    {
+                        var value = reader.GetValue(i);
+                        values[i] = value is byte[] bytes ? "0x" + Convert.ToHexString(bytes) : value.ToString() ?? string.Empty;
+                    }
+                }
                 long size = values.Sum(v => (long)v.Length + 24);
                 if (size > maxCharacters - retainedCharacters)
                 {
@@ -222,9 +236,10 @@ public class DefaultQueryService : IQueryService
                 retainedCharacters += size;
                 retainedRows++;
                 rows.Add(values);
+                nullsByRow.Add(nulls);
             }
             truncated |= setTruncated;
-            if (capture) sets.Add(new QueryResult { Columns = columns, Rows = rows, RowCount = rows.Count, IsTruncated = setTruncated });
+            if (capture) sets.Add(new QueryResult { Columns = columns, Rows = rows, NullCellsByRow = nullsByRow, RowCount = rows.Count, IsTruncated = setTruncated });
         } while (await reader.NextResultAsync(cancellationToken));
 
         stopwatch.Stop();
@@ -232,6 +247,7 @@ public class DefaultQueryService : IQueryService
         {
             Columns = sets.FirstOrDefault()?.Columns ?? Array.Empty<string>(),
             Rows = sets.FirstOrDefault()?.Rows ?? Array.Empty<IReadOnlyList<string>>(),
+            NullCellsByRow = sets.FirstOrDefault()?.NullCellsByRow,
             ResultSets = sets,
             IsTruncated = truncated,
             WarningMessage = truncated ? "结果已截断：单次最多保留 64 个结果集、100000 行和约 32 MiB 文本；后续语句仍已执行。" : null,

@@ -121,6 +121,31 @@ public static class P0SmokeHarness
                 throw new InvalidOperationException("Result grid must use reflection-free template columns.");
             await Capture(new RecordEditorWindow(tab, tab.Rows[0], item), "record");
             await Capture(new ResultCompareWindow(tab.ResultSnapshots.ToArray()), "compare");
+            var conflictFixture = await query.ExecuteStandaloneAsync(item,
+                "CREATE TABLE conflict_smoke(id INTEGER PRIMARY KEY, note TEXT, nullable_text TEXT);"
+                + " INSERT INTO conflict_smoke VALUES (1,'original',NULL),(2,'delete-only','');");
+            if (!conflictFixture.IsSuccess)
+                throw new InvalidOperationException(conflictFixture.ErrorMessage);
+            var conflictTab = new QueryTabViewModel(query, new DefaultDataEditService(connections))
+            {
+                ConnectionName = item.Name,
+                DatabaseName = item.Database,
+                SqlText = "SELECT * FROM conflict_smoke ORDER BY id",
+                AutoRefreshAfterSave = false,
+            };
+            await conflictTab.ExecuteAsync();
+            conflictTab.ReplaceValues(1, "original", "stale edit", true);
+            await query.ExecuteStandaloneAsync(item, "UPDATE conflict_smoke SET nullable_text='other writer' WHERE id=1;");
+            await conflictTab.SaveEditsCommand.ExecuteAsync(null);
+            if (!conflictTab.HasPendingChanges || !conflictTab.StatusMessage.Contains("修改或删除"))
+                throw new InvalidOperationException("A stale NULL in the grid must make save fail while preserving edits.");
+            conflictTab.RevertEdits();
+            await conflictTab.ExecuteAsync();
+            conflictTab.RemoveRowForEdit(conflictTab.Rows.Single(row => row[0] == "2"));
+            await conflictTab.SaveEditsCommand.ExecuteAsync(null);
+            var savedRows = await query.ExecuteStandaloneAsync(item, "SELECT note FROM conflict_smoke ORDER BY id;");
+            if (conflictTab.HasPendingChanges || savedRows.Rows.Count != 1 || savedRows.Rows[0][0] != "original")
+                throw new InvalidOperationException("A delete-only save must remove its row without committing the earlier stale edit.");
             await CaptureResultAreaAsync();
             var server = new ConnectionItem { Id = "postgres-profile", Name = "数据库切换测试", DatabaseType = "Postgres", Database = "app_db", Group = "生产环境" };
             var serverConnections = new FixtureConnections(server, item) { ReadGate = new() };

@@ -1,3 +1,4 @@
+using System.Collections;
 using System.Collections.Generic;
 using System.Data;
 using System.Linq;
@@ -18,6 +19,9 @@ public class QueryResult
 
     /// <summary>行数据（每行为列值的字符串化集合）。</summary>
     public IReadOnlyList<IReadOnlyList<string>> Rows { get; init; } = System.Array.Empty<IReadOnlyList<string>>();
+
+    // Display remains string-based. Keep database NULL distinct from empty text for editing.
+    internal IReadOnlyList<BitArray?>? NullCellsByRow { get; init; }
 
     /// <summary>受影响/返回的行数。</summary>
     public int RowCount { get; init; }
@@ -46,21 +50,26 @@ public class QueryResult
         var columns = table.Columns.Cast<DataColumn>().Select(c => c.ColumnName).ToList();
 
         var rows = new List<IReadOnlyList<string>>();
+        var nullsByRow = new List<BitArray?>();
         foreach (DataRow row in table.Rows)
         {
             var values = new List<string>(table.Columns.Count);
+            BitArray? nulls = null;
             foreach (DataColumn col in table.Columns)
             {
                 var value = row[col];
-                values.Add(value is null || value == System.DBNull.Value ? string.Empty : value.ToString() ?? string.Empty);
+                if (value is null or DBNull) (nulls ??= new BitArray(table.Columns.Count))[col.Ordinal] = true;
+                values.Add(value is null or DBNull ? string.Empty : value.ToString() ?? string.Empty);
             }
             rows.Add(values);
+            nullsByRow.Add(nulls);
         }
 
         return new QueryResult
         {
             Columns = columns,
             Rows = rows,
+            NullCellsByRow = nullsByRow,
             RowCount = rows.Count,
             ElapsedMilliseconds = elapsedMilliseconds,
         };
@@ -81,7 +90,7 @@ public class QueryResultRow : System.ComponentModel.INotifyPropertyChanged
 
     public event System.ComponentModel.PropertyChangedEventHandler? PropertyChanged;
 
-    public QueryResultRow(IReadOnlyList<string> columnNames, IReadOnlyList<string?>? values = null)
+    public QueryResultRow(IReadOnlyList<string> columnNames, IReadOnlyList<string?>? values = null, BitArray? nullCells = null)
     {
         _columnNames = columnNames;
         _values = new object?[columnNames.Count];
@@ -91,7 +100,7 @@ public class QueryResultRow : System.ComponentModel.INotifyPropertyChanged
         {
             for (int i = 0; i < _values.Length && i < values.Count; i++)
             {
-                _values[i] = values[i];
+                _values[i] = nullCells?[i] == true ? null : values[i];
             }
         }
 
@@ -174,7 +183,9 @@ public class QueryResultRow : System.ComponentModel.INotifyPropertyChanged
     {
         if (index < 0 || index >= _values.Length) return;
 
-        // 空字符串归一化为 NULL（与数据编辑器行为一致）。
+        // Keeping an already-empty display cell unchanged must not turn stored empty text into NULL.
+        if (value is string { Length: 0 } && _values[index] is string { Length: 0 }) return;
+        // 清空已填写的单元格仍归一化为 NULL。
         object? normalized = value is string s && s.Length == 0 ? null : value;
 
         if (Equals(_values[index], normalized)) return;
@@ -242,6 +253,9 @@ public class QueryResultRow : System.ComponentModel.INotifyPropertyChanged
         _dirtyIndexes.Clear();
         State = DataRowState.Unchanged;
     }
+
+    internal object? OriginalAt(int index) => _originalValues[index];
+    internal object? ValueAt(int index) => _values[index];
 
     /// <summary>获取指定列的原始值。</summary>
     public object? GetOriginal(string columnName)

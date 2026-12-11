@@ -103,6 +103,7 @@ public class DataEditRow : INotifyPropertyChanged
         if (index < 0 || index >= _values.Count) return;
 
         var column = _columns[index];
+        if (value is string { Length: 0 } && _values[index] is string { Length: 0 }) return;
         var normalized = NormalizeValue(value);
 
         // 只读列（计算/自增/二进制/几何）不允许编辑。
@@ -125,7 +126,7 @@ public class DataEditRow : INotifyPropertyChanged
     public void SetCellValueDirect(int index, object? value)
     {
         if (index < 0 || index >= _values.Count) return;
-        _values[index] = NormalizeValue(value);
+        _values[index] = value is System.DBNull ? null : value;
         OnPropertyChanged($"Item[{index}]");
         OnPropertyChanged($"Item[{_columns[index].Name}]");
         OnPropertyChanged($"[{index}]");
@@ -236,6 +237,11 @@ public class DataEditRow : INotifyPropertyChanged
 
     private int FindColumnIndex(string columnName)
     {
+        for (int i = 0; i < _columns.Count; i++)
+        {
+            if (string.Equals(_columns[i].Name, columnName, StringComparison.Ordinal))
+                return i;
+        }
         for (int i = 0; i < _columns.Count; i++)
         {
             if (string.Equals(_columns[i].Name, columnName, StringComparison.OrdinalIgnoreCase))

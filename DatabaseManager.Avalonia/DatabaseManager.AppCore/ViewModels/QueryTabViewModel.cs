@@ -892,8 +892,8 @@ public partial class QueryTabViewModel : ViewModelBase
             return new List<QueryResultRow>();
 
         var rows = new List<QueryResultRow>(result.Rows.Count);
-        foreach (var row in result.Rows)
-            rows.Add(new QueryResultRow(result.Columns, row));
+        for (int row = 0; row < result.Rows.Count; row++)
+            rows.Add(new QueryResultRow(result.Columns, result.Rows[row], result.NullCellsByRow?[row]));
         return rows;
     }
 
@@ -991,6 +991,14 @@ public partial class QueryTabViewModel : ViewModelBase
         if (!metadata.HasPrimaryKey)
         {
             EditReadOnlyReason = "结果只读：目标表没有主键，无法安全定位行。";
+            return;
+        }
+
+        if (Columns.Select(ResolveTableColumnName).Distinct(StringComparer.OrdinalIgnoreCase).Count() != Columns.Count
+            || metadata.TableInfo.Columns.Select(column => column.Name).Distinct(StringComparer.OrdinalIgnoreCase).Count()
+                != metadata.TableInfo.Columns.Count)
+        {
+            EditReadOnlyReason = "结果只读：列名存在重复或仅大小写不同，无法安全定位编辑列。";
             return;
         }
 
@@ -1124,6 +1132,13 @@ public partial class QueryTabViewModel : ViewModelBase
         if (!IsResultEditable || row is null)
             return;
 
+        if (row.State != DataRowState.Added && _editableTableInfo?.Columns
+                .Any(column => !column.IsComputed && FindDisplayColumnIndex(column.Name) < 0) == true)
+        {
+            StatusMessage = "删除需要完整的原始行。请查询全部列后再删除。";
+            return;
+        }
+
         if (row.State == DataRowState.Added)
         {
             _allRows.Remove(row);
@@ -1225,46 +1240,35 @@ public partial class QueryTabViewModel : ViewModelBase
                 inserts.Add(dataRow);
             }
 
-            // 修改行：先写入全部原始值作为 WHERE 基线并快照，再应用新值产生脏标记。
-            // （两段写入，避免逐列快照把已写的新值误当作原始值。）
-            foreach (var r in _allRows.Where(r => r.State == DataRowState.Modified))
+            // A projected query may omit columns. Compare only values actually read,
+            // rather than treating omitted columns as NULL.
+            var loadedColumns = tableColumns.Select(column => (Column: column, Index: FindDisplayColumnIndex(column.Name)))
+                .Where(entry => entry.Index >= 0).ToArray();
+            var loadedMetadata = loadedColumns.Select(entry => entry.Column).ToArray();
+
+            DataEditRow Snapshot(QueryResultRow row)
             {
-                var dataRow = new DataEditRow(tableColumns);
-
-                for (int i = 0; i < tableColumns.Count; i++)
-                {
-                    var original = Normalize(r.GetOriginal(DisplayNameFor(tableColumns[i].Name)));
-                    dataRow.SetCellValueDirect(i, original);
-                }
-                dataRow.MarkAsSaved();
-
-                foreach (var col in tableColumns)
-                {
-                    var current = r.GetValue(DisplayNameFor(col.Name));
-                    var original = r.GetOriginal(DisplayNameFor(col.Name));
-                    if (!Equals(Normalize(original), Normalize(current)))
-                    {
-                        dataRow[col.Name] = current;
-                    }
-                }
-                updates.Add(dataRow);
+                var change = new DataEditRow(loadedMetadata);
+                for (int i = 0; i < loadedColumns.Length; i++)
+                    change.SetCellValueDirect(i, row.OriginalAt(loadedColumns[i].Index));
+                change.MarkAsSaved();
+                return change;
             }
 
-            // 删除行：以原始值构造 WHERE 条件。
-            foreach (var (r, _) in _pendingDeletes)
+            foreach (var row in _allRows.Where(row => row.State == DataRowState.Modified))
             {
-                var dataRow = new DataEditRow(tableColumns);
-                for (int i = 0; i < tableColumns.Count; i++)
-                {
-                    var original = Normalize(r.GetOriginal(DisplayNameFor(tableColumns[i].Name)));
-                    if (original is not null)
-                    {
-                        dataRow.SetCellValueDirect(i, original);
-                    }
-                }
-                dataRow.MarkAsSaved();
-                dataRow.MarkAsDeleted();
-                deletes.Add(dataRow);
+                var change = Snapshot(row);
+                for (int i = 0; i < loadedColumns.Length; i++)
+                    if (row.DirtyIndexes.Contains(loadedColumns[i].Index))
+                        change[i] = row.ValueAt(loadedColumns[i].Index);
+                updates.Add(change);
+            }
+
+            foreach (var (row, _) in _pendingDeletes)
+            {
+                var change = Snapshot(row);
+                change.MarkAsDeleted();
+                deletes.Add(change);
             }
 
             if (inserts.Count == 0 && updates.Count == 0 && deletes.Count == 0)
@@ -1444,10 +1448,6 @@ public partial class QueryTabViewModel : ViewModelBase
             return string.Join(" · ", parts);
         }
     }
-
-    /// <summary>查询结果的显示值（字符串化）转回存储值：空字符串视为 NULL。</summary>
-    internal static object? Normalize(object? value)
-        => value is string s && s.Length == 0 ? null : value;
 
     #endregion
 
