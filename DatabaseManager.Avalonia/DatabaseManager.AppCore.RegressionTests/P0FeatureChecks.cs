@@ -88,17 +88,51 @@ internal static class P0FeatureChecks
             tasks.RunItem!.Cts.Cancel(); await tasks.ExecuteAsync();
             Check((await query.ExecuteAsync("p0", "SELECT name FROM items WHERE id=1")).Rows[0][0] == "last", "Cancelled batch must not execute steps.");
 
-            var legacy = new ScheduleDefinition
+            // Stock v1.4.3 stored only connection names. Load a copy of that on-disk format,
+            // rather than serializing a definition with the new scheduler before testing it.
+            var oldProfiles = Path.Combine(folder, "v143-Profiles");
+            var migratedProfiles = Path.Combine(folder, "v144-Profiles");
+            Directory.CreateDirectory(oldProfiles);
+            Directory.CreateDirectory(migratedProfiles);
+            var oldFile = Path.Combine(oldProfiles, "schedules.json");
+            var upgradedFile = Path.Combine(migratedProfiles, "schedules.json");
+            File.WriteAllText(oldFile, """
+                [
+                  {"Id":"legacy-single","Name":"old SQL","ConnectionName":"p0","Enabled":true,
+                   "ScheduleKind":"EveryNMinutes","IntervalMinutes":1,"CreatedAt":"2024-01-01T00:00:00",
+                   "SqlText":"UPDATE items SET name='rebound single' WHERE id=1"},
+                  {"Id":"legacy-batch","Name":"old batch","ConnectionName":"p0","Enabled":true,
+                   "ScheduleKind":"EveryNMinutes","IntervalMinutes":1,"CreatedAt":"2024-01-01T00:00:00",
+                   "Steps":[{"ConnectionName":"p0","SqlText":"UPDATE items SET name='rebound batch' WHERE id=1"}]}
+                ]
+                """);
+            File.Copy(oldFile, upgradedFile);
+            var legacyTasks = new CaptureTasks();
+            var upgraded = new DefaultScheduleService(legacyTasks, connections, query, new DefaultBackupService(),
+                new DefaultExportImportService(connections), storageDirectory: migratedProfiles);
+            var oldDefinitions = upgraded.GetAll().OrderBy(d => d.Id).ToArray();
+            Check(oldDefinitions.Length == 2 && oldDefinitions.All(d => d.Enabled && !d.HasConnectionBindings),
+                "Both enabled v1.4.3 schedules must remain visible and require binding.");
+            upgraded.CheckAndRunDue(DateTime.Now);
+            Check(legacyTasks.RunItem is null && File.ReadAllText(oldFile) == File.ReadAllText(upgradedFile),
+                "The first scan must not run or rewrite name-only plans.");
+            foreach (var legacy in oldDefinitions)
             {
-                Name = "legacy", ConnectionName = connection.Name, SqlText = "UPDATE items SET name='unsafe'",
-                ScheduleKind = "EveryNMinutes", IntervalMinutes = 1, CreatedAt = DateTime.Now.AddDays(-1),
-            };
-            schedules.Save(legacy);
-            var previousRun = tasks.RunItem;
-            schedules.CheckAndRunDue(DateTime.Now);
-            Check(ReferenceEquals(previousRun, tasks.RunItem), "Legacy schedules must not run automatically by name.");
-            Throws(() => schedules.RunNow(legacy.Id), "Legacy schedules must not run manually without rebinding.");
-            schedules.Delete(legacy.Id);
+                Throws(() => upgraded.RunNow(legacy.Id), "Legacy schedules must not run manually without rebinding.");
+                if (legacy.Steps.Count == 0) legacy.BindSource(connection);
+                else foreach (var step in legacy.Steps) step.BindSource(connection);
+                legacy.Enabled = false;
+                upgraded.Save(legacy);
+                Check(upgraded.GetAll().Any(d => d.Id == legacy.Id && d.HasConnectionBindings && !d.Enabled),
+                    "Rebinding must persist while a plan remains disabled.");
+                Check(upgraded.RunNow(legacy.Id), "The rebound plan should be available for a controlled manual run.");
+                await legacyTasks.ExecuteAsync();
+                var expected = legacy.Steps.Count == 0 ? "rebound single" : "rebound batch";
+                Check(!legacyTasks.Failed && (await query.ExecuteStandaloneAsync(connection, "SELECT name FROM items WHERE id=1"))
+                    .Rows[0][0] == expected, "The rebound plan must execute only on its selected disposable database.");
+            }
+            Check(!File.ReadAllText(oldFile).Contains("ConnectionId"), "Verification must not change the original test profiles.");
+            Console.WriteLine("v1.4.3 schedule upgrade passed: enabled name-only plans blocked until rebound.");
 
             var renamed = connection.Clone();
             renamed.Name = "renamed connection";
