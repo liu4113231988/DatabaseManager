@@ -137,12 +137,15 @@ internal partial class ScheduleJsonContext : JsonSerializerContext;
 /// <summary>
 /// 任务定时调度服务：计划定义持久化 + 到期检查；
 /// 到期任务经 ITaskCenterService 提交为后台任务（复用任务中心的取消/日志/历史/通知）。
-/// 主窗口需定期调用 <see cref="CheckAndRunDueAsync"/>（UI 线程，如 30 秒一次）。
+/// 主窗口需定期调用 <see cref="CheckAndRunDue"/>（UI 线程，如 30 秒一次）。
 /// </summary>
 public interface IScheduleService
 {
     /// <summary>读取全部计划。</summary>
     IReadOnlyList<ScheduleDefinition> GetAll();
+
+    /// <summary>读取计划失败时的提示；原文件保留，需修复后重启。</summary>
+    string? StorageLoadError { get; }
 
     /// <summary>计算下一次运行时间（自 from 起）。</summary>
     DateTime ComputeNextRun(ScheduleDefinition definition, DateTime from);
@@ -156,8 +159,8 @@ public interface IScheduleService
     /// <summary>检查并提交到期的计划任务（幂等，可在 UI 线程频繁调用）。</summary>
     void CheckAndRunDue(DateTime now);
 
-    /// <summary>立即运行指定计划（等同到期触发）。</summary>
-    void RunNow(ScheduleDefinition definition);
+    /// <summary>立即运行已保存的计划；正在运行时返回 false。</summary>
+    bool RunNow(string id);
 
     /// <summary>计划状态变化（保存/删除/运行结束）时触发（UI 线程）。</summary>
     event Action? SchedulesChanged;
@@ -167,7 +170,9 @@ public interface IScheduleService
 public class DefaultScheduleService : IScheduleService
 {
     private static readonly object FileLock = new();
+    private readonly object _stateLock = new();
     private readonly string _filePath;
+    private byte[]? _savedContents;
     private List<ScheduleDefinition> _items;
     private readonly HashSet<string> _runningIds = new();
 
@@ -179,6 +184,7 @@ public class DefaultScheduleService : IScheduleService
     private readonly ScheduledOperations _operations;
 
     public event Action? SchedulesChanged;
+    public string? StorageLoadError { get; }
 
     public DefaultScheduleService(
         ITaskCenterService taskCenter,
@@ -197,15 +203,35 @@ public class DefaultScheduleService : IScheduleService
         _operations = new ScheduledOperations(connectionService, exportImportService, convertService, compareService, syncService, templateStore);
 
         var dir = storageDirectory ?? Path.Combine(AppContext.BaseDirectory, "Profiles");
-        Directory.CreateDirectory(dir);
         _filePath = Path.Combine(dir, "schedules.json");
-        _items = Load();
+        try
+        {
+            Directory.CreateDirectory(dir);
+            _savedContents = ReadScheduleFile();
+            _items = _savedContents is null
+                ? new()
+                : (JsonSerializer.Deserialize(DecodeScheduleFile(_savedContents), ScheduleJsonContext.Default.ListScheduleDefinition)
+                    ?? throw new JsonException("计划文件不能为 null。"));
+            if (_items.Any(d => d is null || string.IsNullOrWhiteSpace(d.Id) || d.Steps is null
+                    || d.Steps.Any(step => step is null || step.Steps is null))
+                || _items.Select(d => d.Id).Distinct(StringComparer.Ordinal).Count() != _items.Count)
+                throw new JsonException("计划或步骤格式无效，或计划 ID 重复。");
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        {
+            _items = new();
+            StorageLoadError = $"无法读取定时计划，自动调度已暂停；原文件不会被覆盖。请修复计划文件后重启：{ex.Message}";
+        }
 
         // 任务结束时同步计划状态（完成/失败/取消都记录 LastRunAt，避免失败后立即重试风暴）。
         _taskCenter.TaskFinished += OnTaskFinished;
     }
 
-    public IReadOnlyList<ScheduleDefinition> GetAll() => _items.ToList();
+    public IReadOnlyList<ScheduleDefinition> GetAll()
+    {
+        lock (_stateLock)
+            return _items.Select(d => d.Clone()).ToArray();
+    }
 
     public DateTime ComputeNextRun(ScheduleDefinition definition, DateTime from)
     {
@@ -233,55 +259,71 @@ public class DefaultScheduleService : IScheduleService
 
     public void Save(ScheduleDefinition definition)
     {
-        Validate(definition);
-        var existing = _items.FirstOrDefault(d => d.Id == definition.Id);
-        if (existing is not null)
+        var saved = definition.Clone();
+        Validate(saved);
+        lock (_stateLock)
         {
-            int index = _items.IndexOf(existing);
-            _items[index] = definition;
-        }
-        else
-        {
-            _items.Add(definition);
-        }
+            var next = new List<ScheduleDefinition>(_items);
+            int index = next.FindIndex(d => d.Id == saved.Id);
+            if (index >= 0)
+            {
+                // An edit form opened before a run finished must not reset its newer history.
+                saved.LastRunAt = next[index].LastRunAt;
+                saved.LastResult = next[index].LastResult;
+                next[index] = saved;
+            }
+            else next.Add(saved);
 
-        Persist();
+            Persist(next);
+            _items = next;
+        }
         SchedulesChanged?.Invoke();
     }
 
     public void Delete(string id)
     {
-        int removed = _items.RemoveAll(d => d.Id == id);
-        if (removed > 0)
+        lock (_stateLock)
         {
-            Persist();
-            SchedulesChanged?.Invoke();
+            EnsureStorageLoaded();
+            var next = _items.Where(d => d.Id != id).ToList();
+            if (next.Count == _items.Count)
+                return;
+
+            Persist(next);
+            _items = next;
         }
+        SchedulesChanged?.Invoke();
     }
 
-    public void RunNow(ScheduleDefinition definition)
+    public bool RunNow(string id)
     {
-        if (!definition.HasConnectionBindings)
-            throw new InvalidOperationException("计划尚未绑定连接，请编辑计划并重新选择每个步骤的连接。");
-
-        lock (_runningIds)
+        ScheduleDefinition definition;
+        lock (_stateLock)
         {
-            if (_runningIds.Contains(definition.Id))
-            {
-                return;
-            }
+            EnsureStorageLoaded();
+            definition = _items.FirstOrDefault(d => d.Id == id)
+                ?? throw new InvalidOperationException("计划不存在或尚未保存。");
+            if (!definition.HasConnectionBindings)
+                throw new InvalidOperationException("计划尚未绑定连接，请编辑计划并重新选择每个步骤的连接。");
 
-            _runningIds.Add(definition.Id);
+            if (!_runningIds.Add(id))
+                return false;
         }
 
-        SubmitScheduled(definition, DateTime.Now);
+        try { SubmitScheduled(definition); }
+        catch
+        {
+            lock (_stateLock) _runningIds.Remove(id);
+            throw;
+        }
+        return true;
     }
 
     public void CheckAndRunDue(DateTime now)
     {
         List<ScheduleDefinition> due;
 
-        lock (_runningIds)
+        lock (_stateLock)
         {
             due = _items
                 .Where(d => d.Enabled && d.HasConnectionBindings
@@ -297,11 +339,11 @@ public class DefaultScheduleService : IScheduleService
 
         foreach (var definition in due)
         {
-            SubmitScheduled(definition, now);
+            SubmitScheduled(definition);
         }
     }
 
-    private void SubmitScheduled(ScheduleDefinition definition, DateTime now)
+    private void SubmitScheduled(ScheduleDefinition definition)
     {
         // Freeze the definition so editing a running plan cannot change its remaining steps.
         definition = definition.Clone();
@@ -368,20 +410,14 @@ public class DefaultScheduleService : IScheduleService
                 definition.LastRunAt = DateTime.Now;
                 try
                 {
-                    var existing = _items.FirstOrDefault(d => d.Id == definition.Id);
-                    if (existing is not null)
-                    {
-                        existing.LastRunAt = definition.LastRunAt;
-                        existing.LastResult = definition.LastResult;
-                        Persist();
-                    }
+                    RecordRunResult(definition, run);
                     using var notifyTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
                     try { await ScheduledOperations.NotifyAsync(definition, notifyTimeout.Token); }
                     catch (Exception ex) { run.Report($"邮件通知失败：{ex.Message}"); }
                 }
                 finally
                 {
-                    lock (_runningIds) _runningIds.Remove(definition.Id);
+                    lock (_stateLock) _runningIds.Remove(definition.Id);
                 }
             }
         });
@@ -462,31 +498,74 @@ public class DefaultScheduleService : IScheduleService
         return result.Message ?? "导出完成";
     }
 
-    private List<ScheduleDefinition> Load()
+    private void RecordRunResult(ScheduleDefinition finished, TaskRun run)
     {
-        try
+        string? warning = null;
+        lock (_stateLock)
         {
-            if (File.Exists(_filePath))
+            int index = _items.FindIndex(d => d.Id == finished.Id);
+            if (index < 0) return;
+            var current = _items[index].Clone();
+            current.LastRunAt = finished.LastRunAt;
+            current.LastResult = finished.LastResult;
+            var next = new List<ScheduleDefinition>(_items) { [index] = current };
+            try { Persist(next); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
-                return JsonSerializer.Deserialize(File.ReadAllText(_filePath), ScheduleJsonContext.Default.ListScheduleDefinition)
-                       ?? new List<ScheduleDefinition>();
+                // This was an actual attempt, not an unsaved edit. Keep its cadence in this
+                // process even if disk writes fail, without masking the database outcome.
+                warning = $"任务执行结果未写入计划文件；重启后可能再次到期，请先核对任务结果：{ex.Message}";
             }
+            _items = next;
         }
-        catch
-        {
-            // 损坏时静默重建。
-        }
-
-        return new List<ScheduleDefinition>();
+        if (warning is not null) run.Report(warning);
     }
 
-    private void Persist()
+    private void EnsureStorageLoaded()
     {
+        if (StorageLoadError is not null)
+            throw new IOException(StorageLoadError);
+    }
+
+    private byte[]? ReadScheduleFile()
+    {
+        try { return File.ReadAllBytes(_filePath); }
+        catch (FileNotFoundException) { return null; }
+    }
+
+    private static string DecodeScheduleFile(byte[] file)
+    {
+        using var reader = new StreamReader(new MemoryStream(file));
+        return reader.ReadToEnd();
+    }
+
+    // Caller holds _stateLock: only a successful replacement may publish a definition.
+    private void Persist(List<ScheduleDefinition> items)
+    {
+        EnsureStorageLoaded();
+        var contents = JsonSerializer.SerializeToUtf8Bytes(items, ScheduleJsonContext.Default.ListScheduleDefinition);
         lock (FileLock)
         {
-            var temp = _filePath + ".tmp";
-            File.WriteAllText(temp, JsonSerializer.Serialize(_items, ScheduleJsonContext.Default.ListScheduleDefinition));
-            File.Move(temp, _filePath, true);
+            var onDisk = ReadScheduleFile();
+            if (_savedContents is null ? onDisk is not null : onDisk is null || !_savedContents.AsSpan().SequenceEqual(onDisk))
+                throw new IOException("计划文件已在应用外部变更，未覆盖。请重启后核对最新的计划。");
+
+            var temp = _filePath + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            try
+            {
+                using (var stream = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                {
+                    stream.Write(contents);
+                    stream.Flush(flushToDisk: true);
+                }
+                File.Move(temp, _filePath, overwrite: true);
+                _savedContents = contents;
+            }
+            finally
+            {
+                try { File.Delete(temp); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+            }
         }
     }
 

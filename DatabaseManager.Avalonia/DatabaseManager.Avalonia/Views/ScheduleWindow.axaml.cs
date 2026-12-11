@@ -135,7 +135,7 @@ public partial class ScheduleWindow : Window
             .ToList();
 
         SchedulesGrid.ItemsSource = rows;
-        TxtSummary.Text = $"共 {rows.Count} 个计划，启用 {rows.Count(r => r.Enabled)} 个。";
+        TxtSummary.Text = _scheduleService.StorageLoadError ?? $"共 {rows.Count} 个计划，启用 {rows.Count(r => r.Enabled)} 个。";
     }
 
     private ScheduleDefinition? SelectedDefinition
@@ -325,7 +325,7 @@ public partial class ScheduleWindow : Window
             if (_addingStep) { _steps.Add(definition); RefreshSteps(); return; }
             _scheduleService.Save(definition);
         }
-        catch (Exception ex) { TxtSummary.Text = ex.Message; return; }
+        catch (Exception ex) { TxtSummary.Text = $"保存失败：{ex.Message} 原计划未更改。"; return; }
         FormPanel.IsVisible = false;
         _editing = null;
     }
@@ -428,7 +428,8 @@ public partial class ScheduleWindow : Window
 
     private void BtnRunNow_Click(object? sender, RoutedEventArgs e)
     {
-        if (SelectedDefinition is null)
+        var selected = SelectedDefinition;
+        if (selected is null)
         {
             TxtSummary.Text = "请先选择要运行的计划。";
             return;
@@ -436,10 +437,11 @@ public partial class ScheduleWindow : Window
 
         try
         {
-            _scheduleService.RunNow(SelectedDefinition);
-            TxtSummary.Text = $"已提交运行：{SelectedDefinition.Name}（可在任务中心查看）。";
+            TxtSummary.Text = _scheduleService.RunNow(selected.Id)
+                ? $"已提交运行：{selected.Name}（可在任务中心查看）。"
+                : $"计划「{selected.Name}」正在运行，未重复提交。";
         }
-        catch (InvalidOperationException ex)
+        catch (Exception ex) when (ex is InvalidOperationException or IOException)
         {
             TxtSummary.Text = ex.Message;
         }
@@ -447,21 +449,23 @@ public partial class ScheduleWindow : Window
 
     private async void BtnDelete_Click(object? sender, RoutedEventArgs e)
     {
-        if (SelectedDefinition is null)
+        var selected = SelectedDefinition;
+        if (selected is null)
         {
             TxtSummary.Text = "请先选择要删除的计划。";
             return;
         }
 
         var confirm = await AppCore.Common.DialogHelper.ShowConfirmAsync(
-            "删除计划", $"确定删除计划「{SelectedDefinition.Name}」吗？");
+            "删除计划", $"确定删除计划「{selected.Name}」吗？");
 
-        if (confirm != true)
+        if (confirm != true) return;
+
+        try { _scheduleService.Delete(selected.Id); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            return;
+            TxtSummary.Text = $"删除失败：{ex.Message} 原计划仍保留，启用的计划仍会按原设置运行。";
         }
-
-        _scheduleService.Delete(SelectedDefinition.Id);
     }
 
     private async void BtnRefresh_Click(object? sender, RoutedEventArgs e) => await LoadConnectionsAsync();

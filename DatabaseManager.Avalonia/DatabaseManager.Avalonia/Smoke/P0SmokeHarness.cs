@@ -369,6 +369,30 @@ public static class P0SmokeHarness
                     || saved.Steps.Single().ConnectionId != item.Id || !saved.HasConnectionBindings
                     || !saved.Dictionary.Objects.SequenceEqual(new[] { "sample" }))
                     throw new InvalidOperationException("Editing a legacy schedule must preserve its steps, settings and history.");
+                var scheduleFile = Path.Combine(folder, "schedules.json");
+                var heldScheduleFile = scheduleFile + ".held";
+                window.FindControl<DataGrid>("SchedulesGrid")!.SelectedIndex = 0;
+                ClickSchedule("编辑");
+                await Task.Delay(100);
+                window.FindControl<TextBox>("TxtName")!.Text = "未保存的改名";
+                File.Move(scheduleFile, heldScheduleFile);
+                Directory.CreateDirectory(scheduleFile);
+                try
+                {
+                    ClickSchedule("保存");
+                    if (window.FindControl<TextBlock>("TxtSummary")!.Text?.Contains("保存失败") != true
+                        || window.FindControl<TextBox>("TxtName")!.Text != "未保存的改名"
+                        || schedule.GetAll().Single().Name != "更新计划")
+                        throw new InvalidOperationException("A schedule save error must preserve the form and the active saved plan.");
+                }
+                finally
+                {
+                    Directory.Delete(scheduleFile);
+                    File.Move(heldScheduleFile, scheduleFile);
+                }
+                ClickSchedule("保存");
+                if (OpenSchedules().GetAll().Single().Name != "未保存的改名")
+                    throw new InvalidOperationException("Retrying a failed save must update the same plan.");
                 ClickSchedule("新建计划");
             });
             File.WriteAllText(Path.Combine(output, "passed.txt"), "P0 UI fixtures opened and rendered successfully.");

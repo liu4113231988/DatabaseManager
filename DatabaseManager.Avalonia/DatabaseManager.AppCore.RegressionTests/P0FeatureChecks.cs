@@ -73,17 +73,17 @@ internal static class P0FeatureChecks
             }};
             foreach (var step in definition.Steps) step.BindSource(connection);
             schedules.Save(definition);
-            schedules.RunNow(definition);
+            schedules.RunNow(definition.Id);
             await tasks.ExecuteAsync();
             Check(tasks.Failed && (await query.ExecuteAsync("p0", "SELECT name FROM items WHERE id=1")).Rows[0][0] == "first", "Stop on failure.");
             definition.ContinueOnFailure = true;
-            schedules.Save(definition); schedules.RunNow(definition);
+            schedules.Save(definition); schedules.RunNow(definition.Id);
             definition.Steps[2].SqlText = "UPDATE items SET name='unexpected' WHERE id=1";
             await tasks.ExecuteAsync();
             Check(tasks.Failed && (await query.ExecuteAsync("p0", "SELECT name FROM items WHERE id=1")).Rows[0][0] == "last", "Continue on failure, frozen run definition, final failure state.");
             Check(tasks.RunItem!.GetLogSnapshot().Any(l => l.Contains("步骤 3")), "Step logs retained before UI dispatch.");
             definition.Steps[2].SqlText = "UPDATE items SET name='cancelled' WHERE id=1";
-            schedules.RunNow(definition);
+            schedules.RunNow(definition.Id);
             tasks.RunItem!.Cts.Cancel(); await tasks.ExecuteAsync();
             Check((await query.ExecuteAsync("p0", "SELECT name FROM items WHERE id=1")).Rows[0][0] == "last", "Cancelled batch must not execute steps.");
 
@@ -96,7 +96,7 @@ internal static class P0FeatureChecks
             var previousRun = tasks.RunItem;
             schedules.CheckAndRunDue(DateTime.Now);
             Check(ReferenceEquals(previousRun, tasks.RunItem), "Legacy schedules must not run automatically by name.");
-            Throws(() => schedules.RunNow(legacy), "Legacy schedules must not run manually without rebinding.");
+            Throws(() => schedules.RunNow(legacy.Id), "Legacy schedules must not run manually without rebinding.");
             schedules.Delete(legacy.Id);
 
             var renamed = connection.Clone();
@@ -105,7 +105,7 @@ internal static class P0FeatureChecks
             var job = new ScheduleDefinition { Name = "binding", SqlText = "UPDATE items SET name='renamed route' WHERE id=1" };
             job.BindSource(connection);
             schedules.Save(job);
-            schedules.RunNow(job);
+            schedules.RunNow(job.Id);
             await tasks.ExecuteAsync();
             Check(!tasks.Failed && (await query.ExecuteStandaloneAsync(connection, "SELECT name FROM items WHERE id=1"))
                 .Rows[0][0] == "renamed route", "Renaming the selected profile must not break its stable binding.");
@@ -117,14 +117,14 @@ internal static class P0FeatureChecks
             Check((await query.ExecuteStandaloneAsync(replacement,
                 "CREATE TABLE items(id integer, name text); INSERT INTO items VALUES (1,'untouched');")).IsSuccess, "Create replacement fixture.");
             catalog[0] = replacement;
-            schedules.RunNow(job);
+            schedules.RunNow(job.Id);
             await tasks.ExecuteAsync();
             Check(tasks.Failed && schedules.GetAll().Single(d => d.Id == job.Id).LastResult!.Contains("不会改用同名连接") &&
                 (await query.ExecuteStandaloneAsync(replacement, "SELECT name FROM items WHERE id=1")).Rows[0][0] == "untouched",
                 "A same-name replacement must never receive the scheduled SQL.");
 
             replacement.Id = connection.Id;
-            schedules.RunNow(job);
+            schedules.RunNow(job.Id);
             await tasks.ExecuteAsync();
             Check(tasks.Failed && schedules.GetAll().Single(d => d.Id == job.Id).LastResult!.Contains("已变更") &&
                 (await query.ExecuteStandaloneAsync(replacement, "SELECT name FROM items WHERE id=1")).Rows[0][0] == "untouched",
@@ -139,10 +139,13 @@ internal static class P0FeatureChecks
             removed.Id = Guid.NewGuid().ToString();
             second.BindSource(removed);
             batch.Steps = [first, second];
-            schedules.RunNow(batch);
+            schedules.Save(batch);
+            schedules.RunNow(batch.Id);
             await tasks.ExecuteAsync();
             Check(tasks.Failed && (await query.ExecuteStandaloneAsync(connection, "SELECT name FROM items WHERE id=1"))
                 .Rows[0][0] == "renamed route", "Every batch route must be checked before the first step writes.");
+
+            await VerifyScheduleStorageAsync(folder, connection, connections, query);
 
         }
         finally
@@ -154,6 +157,108 @@ internal static class P0FeatureChecks
         }
         Console.WriteLine("P0 feature regression checks passed.");
     }
+    private static async Task VerifyScheduleStorageAsync(string folder, ConnectionItem connection,
+        IDbConnectionService connections, IQueryService query)
+    {
+        var storage = Path.Combine(folder, "schedule-storage");
+        var file = Path.Combine(storage, "schedules.json");
+        var held = file + ".held";
+        var tasks = new CaptureTasks();
+        DefaultScheduleService Open() => new(tasks, connections, query, new DefaultBackupService(),
+            new DefaultExportImportService(connections), storageDirectory: storage);
+        var service = Open();
+        var failuresReportedAsChanges = 0;
+        service.SchedulesChanged += () => failuresReportedAsChanges++;
+        var saved = new ScheduleDefinition
+        {
+            Name = "saved", SqlText = "UPDATE items SET name='saved' WHERE id=1",
+            ScheduleKind = "EveryNMinutes", IntervalMinutes = 1, CreatedAt = DateTime.Now.AddHours(-1),
+        };
+        saved.BindSource(connection);
+        service.Save(saved);
+        var original = File.ReadAllBytes(file);
+        var changed = saved.Clone();
+        changed.SqlText = "UPDATE items SET name='unsaved' WHERE id=1";
+        var added = changed.Clone();
+        added.Id = Guid.NewGuid().ToString("N");
+
+        // Force an I/O failure on every platform without relying on chmod or disk exhaustion.
+        File.Move(file, held);
+        Directory.CreateDirectory(file);
+        try
+        {
+            ExpectStorageFailure(() => service.Save(changed));
+            Check(service.GetAll().Single().SqlText == saved.SqlText,
+                "A failed update must retain the last saved SQL in the running scheduler.");
+            ExpectStorageFailure(() => service.Save(added));
+            Check(service.GetAll().Count == 1, "A failed insert must not add runnable work.");
+            ExpectStorageFailure(() => service.Delete(saved.Id));
+            Check(service.GetAll().Single().Id == saved.Id, "A failed delete must not drop the saved definition.");
+            Check(failuresReportedAsChanges == 1, "Failed persistence must not publish a change.");
+            Check(File.ReadAllBytes(held).SequenceEqual(original), "Failed persistence must not mutate the previous file.");
+        }
+        finally
+        {
+            Directory.Delete(file);
+            File.Move(held, file);
+        }
+
+        // External callers and a stale edit form must never modify the live definition.
+        saved.SqlText = changed.SqlText;
+        var stale = service.GetAll().Single();
+        service.GetAll().Single().SqlText = changed.SqlText;
+        Throws(() => service.RunNow(added.Id), "An unsaved schedule must not run on demand.");
+        service.CheckAndRunDue(DateTime.Now);
+        Check(!service.RunNow(saved.Id), "An already submitted schedule must not be started again.");
+        await tasks.ExecuteAsync();
+        Check(!tasks.Failed && (await query.ExecuteStandaloneAsync(connection, "SELECT name FROM items WHERE id=1"))
+            .Rows[0][0] == "saved", "The scheduler must run only the saved SQL after failed edits.");
+        var initialRun = Open().GetAll().Single().LastRunAt;
+        Check(initialRun.HasValue && stale.LastRunAt is null, "Reload must retain execution history without mutating old views.");
+        stale.Name = "edited after run";
+        service.Save(stale);
+        Check(Open().GetAll().Single().LastRunAt == initialRun, "Saving a stale edit must not erase a newer run result.");
+
+        var beforeHistoryFailure = File.ReadAllBytes(file);
+        Check(service.RunNow(saved.Id), "Manual run must use the saved definition.");
+        File.Move(file, held);
+        Directory.CreateDirectory(file);
+        try
+        {
+            await tasks.ExecuteAsync();
+            var run = tasks.RunItem!;
+            Check(!tasks.Failed && run.GetLogSnapshot().Any(log => log.Contains("任务执行结果未写入计划文件")),
+                "History failure must be visible without masking successful SQL.");
+            service.CheckAndRunDue(DateTime.Now);
+            Check(ReferenceEquals(run, tasks.RunItem), "A history write error must not immediately resubmit the completed run.");
+        }
+        finally
+        {
+            Directory.Delete(file);
+            File.Move(held, file);
+        }
+        Check(File.ReadAllBytes(file).SequenceEqual(beforeHistoryFailure), "History failure must leave persisted plans intact.");
+
+        var corrupt = "{ broken";
+        File.WriteAllText(file, corrupt);
+        ExpectStorageFailure(() => service.Save(stale));
+        var blocked = Open();
+        Check(blocked.StorageLoadError is not null && blocked.GetAll().Count == 0,
+            "Invalid JSON must disable scheduling and report a specific load error.");
+        ExpectStorageFailure(() => blocked.Save(stale));
+        ExpectStorageFailure(() => blocked.RunNow(stale.Id));
+        Check(File.ReadAllText(file) == corrupt, "Corrupt or externally changed files must not be overwritten.");
+        Check(!Directory.EnumerateFiles(storage, "*.tmp").Any(), "An unsuccessful write must not leave a staging file.");
+
+    }
+
+    private static void ExpectStorageFailure(Action action)
+    {
+        try { action(); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return; }
+        throw new InvalidOperationException("The injected schedule write error should reach the caller.");
+    }
+
     private static async Task VerifyQueryDatabaseRefreshAsync()
     {
         var connection = new ConnectionItem { Name = "startup", DatabaseType = "Postgres", Database = "app_db" };
