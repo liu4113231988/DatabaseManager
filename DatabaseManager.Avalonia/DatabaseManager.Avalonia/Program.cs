@@ -38,7 +38,8 @@ sealed class Program
     }
 
     public static AppBuilder BuildAvaloniaApp()
-        => AppBuilder.Configure<App>()
-            .UsePlatformDetect()
-            .LogToTrace();
+    {
+        var builder = AppBuilder.Configure<App>().UsePlatformDetect().LogToTrace();
+        return OperatingSystem.IsLinux() ? builder.With(PlatformFontOptions.CreateForLinux()) : builder;
+    }
 }

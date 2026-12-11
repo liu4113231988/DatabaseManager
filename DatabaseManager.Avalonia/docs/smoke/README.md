@@ -1,5 +1,11 @@
 # 冒烟测试截图索引
 
+## Linux 转换窗口字体回退
+
+Linux 启动时选择 Skia 能加载的系统字体。缺少 Consolas、Menlo 等字体时使用已安装的等宽字体；不会改动系统字体配置。显示中日韩字符仍需系统提供对应字形（例如 Noto Sans CJK）。
+
+在不含 Consolas、Menlo 和 Inter 的字体环境运行默认 `--smoke`，检查 `04_convert.png` 和 `04b_convert_log.png`。后者包含中文日志、数字及英文 SQL；转换窗口或日志无法渲染会让冒烟失败。测试连接请使用隔离库。
+
 ## 2026-12-08 结果区行选择（单行 / Ctrl 多选 / 右键）
 
 - 结果网格此前 `SelectionMode` 为默认 Single：Ctrl / Shift 点击无法多选，`复制选中行` 也只能拿到一行。主窗口结果网格与浮动结果窗口均改为 `SelectionMode="Extended"`。

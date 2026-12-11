@@ -116,10 +116,30 @@ public static class SmokeHarness
         await ShowAndCaptureAsync(() => connectWin, Path.Combine(outputDir, "03_connect_wizard.png"), ct);
         connectWin.Close();
 
-        // 6) 工具窗口：反射创建，让每个窗口走自己的依赖注入（构造器拿自己需要的 VM）。
+        // 转换窗口和带中英文的日志都要实际渲染。字体回退故障应使冒烟失败，
+        // 而不是在批量截图里只记一条失败后继续返回成功。
+        var convert = new ConvertWindow();
+        try
+        {
+            convert.Show();
+            await SettleAsync(220, ct);
+            await CaptureAsync(convert, Path.Combine(outputDir, "04_convert.png"), ct, required: true);
+            var tabs = convert.FindControl<TabControl>("MainTabs") ?? throw new InvalidOperationException("缺少转换标签页。");
+            var logTab = convert.FindControl<TabItem>("LogTab") ?? throw new InvalidOperationException("缺少转换日志页。");
+            var editor = convert.FindControl<global::AvaloniaEdit.TextEditor>("LogEditor") ?? throw new InvalidOperationException("缺少转换日志编辑器。");
+            editor.Text = "[info] 源表 public.历史记录：已复制 123 行。\nSELECT id, created_at FROM public.events;";
+            tabs.SelectedItem = logTab;
+            await SettleAsync(220, ct);
+            await CaptureAsync(convert, Path.Combine(outputDir, "04b_convert_log.png"), ct, required: true);
+        }
+        finally
+        {
+            convert.Close();
+        }
+
+        // 6) 其余工具窗口：构造器负责配置所需的 VM。
         var toolShots = new (string FileName, Func<Window> Factory)[]
         {
-            ("04_convert.png", () => new ConvertWindow()),
             ("05_schema_compare.png", () => new SchemaCompareWindow()),
             ("06_data_compare.png", () => new DataCompareWindow()),
             ("07_backup.png", () => new BackupWindow()),
@@ -381,7 +401,7 @@ public static class SmokeHarness
             }
     }
 
-    private static async Task CaptureAsync(Window w, string file, CancellationToken ct)
+    private static async Task CaptureAsync(Window w, string file, CancellationToken ct, bool required = false)
     {
         await SettleAsync(120, ct);
         await Dispatcher.UIThread.InvokeAsync(() =>
@@ -402,7 +422,7 @@ public static class SmokeHarness
                 rt.Save(stream, new PngBitmapEncoderOptions());
                 AppendLog(_logFile, $"[smoke] {Path.GetFileName(file)} ({width}x{height})");
             }
-            catch (Exception ex)
+            catch (Exception ex) when (!required)
             {
                 AppendLog(_logFile, $"[smoke] 截图 {file} 失败：{ex.Message}");
             }
