@@ -73,6 +73,7 @@ namespace DatabaseManager.Core
                         throw new NotSupportedException($@"Unsupported import file type: ""{fileExtension}"". Supported: .csv/.xlsx/.json/.xml");
                     }
 
+                    var sourceColumns = result.GetColumnNames();
                     if (this.Option.SkipRows > 0 && result.Data != null && result.Data.Count > 0)
                     {
                         int skipped = this.SkipSourceRows(result, this.Option.SkipRows);
@@ -82,60 +83,18 @@ namespace DatabaseManager.Core
                     this.Feedback("End read file data.");
                     cancellationToken.ThrowIfCancellationRequested();
 
-                    string[] headerNames = result.HeaderColumns;
-
                     SchemaInfoFilter filter = new SchemaInfoFilter() { Schema = table.Schema, TableNames = [tableName] };
-
-                    var columns = await dbInterpreter.GetTableColumnsAsync(connection, filter);
-
-                    List<TableColumn> sortedColumns = new List<TableColumn>();
-
-                    if (headerNames != null && headerNames.Length > 0)
-                    {
-                        int order = 1;
-
-                        foreach (var headerName in headerNames)
-                        {
-                            TableColumn column = null;
-
-                            if (!info.FirstRowIsColumnName)
-                            {
-                                column = columns.FirstOrDefault(item => item.Name.ToLower() == headerName.ToLower());
-                            }
-                            else
-                            {
-                                var mapping = columnMappings == null ? null : columnMappings.FirstOrDefault(item => item.FileColumnName == headerName);
-
-                                if (mapping != null)
-                                {
-                                    column = columns.FirstOrDefault(item => item.Name.ToLower() == mapping.TableColumName.ToLower());
-                                }
-                                else
-                                {
-                                    column = columns.FirstOrDefault(item => item.Name.ToLower() == headerName.ToLower());
-                                }
-                            }
-
-                            if (column != null)
-                            {
-                                column.Order = order;
-
-                                sortedColumns.Add(column);
-
-                                order++;
-                            }
-                        }
-                    }
-                    else
-                    {
-                        sortedColumns.AddRange(columns);
-                    }
-
-                    Dictionary<int, Dictionary<int, Dictionary<string, object>>> pagedData = this.GetPagedData(result, sortedColumns);
+                    var columns = (await dbInterpreter.GetTableColumnsAsync(connection, filter))
+                        .OrderBy(column => column.Order).ToList();
+                    var bindings = BuildColumnBindings(sourceColumns, info.FirstRowIsColumnName, columns, columnMappings);
+                    var sortedColumns = bindings.Select(binding => binding.Target).ToList();
+                    var mappingsByTarget = bindings.Where(binding => binding.Mapping != null)
+                        .ToDictionary(binding => binding.Target.Name, binding => binding.Mapping, StringComparer.Ordinal);
+                    var pagedData = this.GetPagedData(result, bindings);
 
                     this.Feedback("Begin to validate data...");
 
-                    DataValidateResult validateResult = await this.ValidateData(dbInterpreter, connection, table, sortedColumns, filter, pagedData, columnMappings);
+                    DataValidateResult validateResult = await this.ValidateData(dbInterpreter, connection, table, sortedColumns, filter, pagedData, mappingsByTarget);
 
                     this.Feedback("End validate data.");
                     cancellationToken.ThrowIfCancellationRequested();
@@ -221,7 +180,87 @@ namespace DatabaseManager.Core
             }
         }
 
-        private Dictionary<int, Dictionary<int, Dictionary<string, object>>> GetPagedData(DataReadResult result, List<TableColumn> columns)
+        private sealed record ColumnBinding(int SourceIndex, TableColumn Target, DataImportColumnMapping Mapping = null);
+
+        private static List<ColumnBinding> BuildColumnBindings(string[] headers, bool hasHeader,
+            List<TableColumn> columns, List<DataImportColumnMapping> requested)
+        {
+            var duplicate = headers.Where(h => !string.IsNullOrWhiteSpace(h))
+                .GroupBy(h => h, StringComparer.Ordinal).FirstOrDefault(group => group.Count() > 1);
+            if (duplicate != null)
+                throw new InvalidDataException($"文件中存在重复列名「{duplicate.Key}」，请先修正表头。");
+
+            var targetNames = columns.Select(column => column.Name).ToArray();
+            var result = new List<ColumnBinding>();
+            var usedSources = new HashSet<int>();
+            var usedTargets = new HashSet<string>(StringComparer.Ordinal);
+
+            void Add(int sourceIndex, TableColumn target, DataImportColumnMapping mapping = null)
+            {
+                if (target.IsComputed)
+                {
+                    if (mapping != null)
+                        throw new InvalidDataException($"目标列「{target.Name}」是计算列，不能直接导入。");
+                    return;
+                }
+                if (!usedSources.Add(sourceIndex))
+                    throw new InvalidDataException($"文件列「{headers[sourceIndex]}」不能重复映射。");
+                if (!usedTargets.Add(target.Name))
+                    throw new InvalidDataException($"多个文件列映射到了同一个目标列「{target.Name}」。");
+                result.Add(new ColumnBinding(sourceIndex, target, mapping));
+            }
+
+            if (requested != null)
+            {
+                // Explicit mapping is an allowlist, even if there are no entries.
+                foreach (var mapping in requested)
+                {
+                    int source = FindColumn(headers, mapping.FileColumnName, "文件");
+                    if (source < 0) throw new InvalidDataException($"文件列「{mapping.FileColumnName}」不存在。");
+                    int target = FindColumn(targetNames, mapping.TableColumName, "目标");
+                    if (target < 0) throw new InvalidDataException($"目标列「{mapping.TableColumName}」不存在。");
+                    Add(source, columns[target], mapping);
+                }
+            }
+            else if (hasHeader)
+            {
+                for (int index = 0; index < headers.Length; index++)
+                {
+                    int target = FindColumn(targetNames, headers[index], "目标");
+                    if (target >= 0) Add(index, columns[target]);
+                }
+            }
+            else
+            {
+                if (headers.Length > columns.Count)
+                    throw new InvalidDataException("文件列数多于目标表列数，请使用列映射选择要导入的列。");
+                for (int index = 0; index < headers.Length; index++)
+                    Add(index, columns[index]);
+            }
+
+            if (result.Count == 0)
+                throw new InvalidDataException("没有可导入的列，请核对文件表头或填写有效的列映射。");
+            return result.OrderBy(binding => binding.Target.Order).ToList();
+        }
+
+        private static int FindColumn(string[] names, string name, string role)
+        {
+            if (string.IsNullOrWhiteSpace(name)) return -1;
+            int exact = Array.IndexOf(names, name);
+            if (exact >= 0) return exact;
+
+            int found = -1;
+            for (int i = 0; i < names.Length; i++)
+            {
+                if (!string.Equals(names[i], name, StringComparison.OrdinalIgnoreCase)) continue;
+                if (found >= 0)
+                    throw new InvalidDataException($"{role}列「{name}」存在多个大小写匹配项，请填写准确的列名。");
+                found = i;
+            }
+            return found;
+        }
+
+        private Dictionary<int, Dictionary<int, Dictionary<string, object>>> GetPagedData(DataReadResult result, List<ColumnBinding> bindings)
         {
             Dictionary<int, Dictionary<int, Dictionary<string, object>>> dict = new Dictionary<int, Dictionary<int, Dictionary<string, object>>>();
             Dictionary<int, Dictionary<int, object>> data = result.Data;
@@ -243,14 +282,11 @@ namespace DatabaseManager.Core
 
                     Dictionary<string, object> dictRow = new Dictionary<string, object>();
 
-                    foreach (var cell in rowData)
+                    foreach (var binding in bindings)
                     {
-                        int columnIndex = cell.Key;
-                        object cellValue = cell.Value;
-
-                        string columnName = columns[columnIndex].Name;
-
-                        dictRow.Add(columnName, cellValue);
+                        if (!rowData.TryGetValue(binding.SourceIndex, out object value))
+                            throw new InvalidDataException($"数据行缺少第 {binding.SourceIndex + 1} 个文件列（目标列「{binding.Target.Name}」）。");
+                        dictRow.Add(binding.Target.Name, value);
                     }
 
                     dataList.Add(rowIndex, dictRow);
@@ -275,7 +311,7 @@ namespace DatabaseManager.Core
             return commandInfo;
         }
 
-        private async Task<DataValidateResult> ValidateData(DbInterpreter dbInterpreter, DbConnection connection, Table table, List<TableColumn> columns, SchemaInfoFilter filter, Dictionary<int, Dictionary<int, Dictionary<string, object>>> pagedData, List<DataImportColumnMapping> columnMappings = null)
+        private async Task<DataValidateResult> ValidateData(DbInterpreter dbInterpreter, DbConnection connection, Table table, List<TableColumn> columns, SchemaInfoFilter filter, Dictionary<int, Dictionary<int, Dictionary<string, object>>> pagedData, Dictionary<string, DataImportColumnMapping> mappingsByTarget)
         {
             DataValidateResult validateResult = new DataValidateResult();
 
@@ -344,7 +380,7 @@ namespace DatabaseManager.Core
                                 }
                             }
 
-                            var mapping = columnMappings == null || skipForeignKeyCheck ? null : columnMappings.FirstOrDefault(item => item.TableColumName == columnName);
+                            var mapping = !skipForeignKeyCheck && mappingsByTarget.TryGetValue(columnName, out var resolvedMapping) ? resolvedMapping : null;
 
                             if (mapping != null)
                             {

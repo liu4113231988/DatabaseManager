@@ -86,7 +86,7 @@ public interface IExportImportService
     /// <param name="schema">Schema（可为空）。</param>
     /// <param name="filePath">导入文件路径。</param>
     /// <param name="firstRowIsColumnName">文件首行是否为列名。</param>
-    /// <param name="columnMappings">列映射：SourceColumn = 文件列，TargetColumn = 表列。</param>
+    /// <param name="columnMappings">null 表示自动匹配；非 null 时只写入显式映射的列，空列表视为无效。SourceColumn 为文件列，TargetColumn 为表列。</param>
     /// <param name="encodingName">文本编码名称（CSV 生效；空或 auto 表示自动探测）。</param>
     /// <param name="skipRows">跳过文件开头的 N 行数据（用于续导）。</param>
     /// <param name="continueOnInvalidRows">校验未通过时跳过错误行继续导入。</param>

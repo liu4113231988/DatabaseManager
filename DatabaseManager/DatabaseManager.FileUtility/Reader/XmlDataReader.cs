@@ -33,10 +33,7 @@ namespace DatabaseManager.FileUtility
             {
                 foreach (var child in element.Elements())
                 {
-                    if (!header.Contains(child.Name.LocalName, System.StringComparer.OrdinalIgnoreCase))
-                    {
-                        header.Add(child.Name.LocalName);
-                    }
+                    header.Add(child.Name.LocalName);
                 }
 
                 if (header.Count > 0)

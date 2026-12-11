@@ -16,7 +16,7 @@
         <ctrl:DialogFrame.Body>
             <DockPanel>
                 <!-- 顶部：连接/目标表/文件 -->
-                <StackPanel DockPanel.Dock="Top" Spacing="10" Margin="0,0,0,10">
+                <StackPanel DockPanel.Dock="Top" Spacing="10" Margin="0,0,0,10" IsEnabled="{Binding !IsBusy}">
                     <!-- 连接 -->
                     <Grid ColumnDefinitions="110,*">
                         <TextBlock Grid.Column="0" Text="连接" VerticalAlignment="Center" />
@@ -41,7 +41,7 @@
                     <WrapPanel Orientation="Horizontal" HorizontalAlignment="Stretch">
                         <StackPanel Orientation="Horizontal" Spacing="10" Margin="0,0,16,0">
                             <CheckBox Content="首行为列名" IsChecked="{Binding FirstRowIsColumnName}" />
-                            <CheckBox Content="使用列映射" IsChecked="{Binding UseColumnMapping}" x:Name="UseColumnMappingCheckBox" />
+                            <CheckBox Content="使用列映射" IsChecked="{Binding UseColumnMapping}" ToolTip.Tip="只导入列映射中填写了目标列的文件列；目标留空或删除映射行表示跳过。" />
                             <CheckBox Content="跳过错误行继续导入" IsChecked="{Binding ContinueOnInvalidRows}"
                                            ToolTip.Tip="校验未通过的错误行不入库，其余行继续导入（结果中给出错误行报告）" />
                         </StackPanel>
@@ -85,11 +85,11 @@
                             Margin="0,0,0,8" IsVisible="{Binding UseColumnMapping}">
                         <Grid RowDefinitions="Auto,*" Margin="8">
                             <StackPanel Grid.Row="0" Orientation="Horizontal" Spacing="8" Margin="0,0,0,6">
-                                <TextBlock Text="列映射（文件列 → 表列）" FontWeight="Bold" VerticalAlignment="Center" />
+                                <TextBlock Text="列映射（目标留空表示跳过）" FontWeight="Bold" VerticalAlignment="Center" />
                                 <Button Content="＋ 新增" Command="{Binding AddColumnMappingCommand}" />
                                 <Button Content="－ 删除选中" Click="BtnRemoveMapping_Click" />
                             </StackPanel>
-                            <DataGrid Grid.Row="1" x:Name="MappingGrid"
+                            <DataGrid Grid.Row="1" x:Name="MappingGrid" IsEnabled="{Binding !IsBusy}"
                                       ItemsSource="{Binding ColumnMappings}"
                                       AutoGenerateColumns="False"
                                       GridLinesVisibility="All"

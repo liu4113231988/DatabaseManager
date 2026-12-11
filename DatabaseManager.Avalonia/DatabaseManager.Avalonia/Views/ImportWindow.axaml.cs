@@ -34,7 +34,6 @@ public partial class ImportWindow : Window
 
         ComboConnection.SelectionChanged += ComboConnection_SelectionChanged;
         ComboTable.SelectionChanged += ComboTable_SelectionChanged;
-        UseColumnMappingCheckBox.IsCheckedChanged += UseColumnMapping_CheckedChanged;
         _vm.PreviewColumns.CollectionChanged += (_, _) => RebuildPreviewColumns();
 
         await RefreshAsync();
@@ -48,7 +47,6 @@ public partial class ImportWindow : Window
 
         ComboConnection.SelectionChanged -= ComboConnection_SelectionChanged;
         ComboTable.SelectionChanged -= ComboTable_SelectionChanged;
-        UseColumnMappingCheckBox.IsCheckedChanged -= UseColumnMapping_CheckedChanged;
     }
 
     private async Task RefreshAsync()
@@ -105,19 +103,6 @@ public partial class ImportWindow : Window
     {
         if (_vm is null) return;
         _vm.SelectedTable = ComboTable.SelectedItem as ExportTableItem;
-    }
-
-    private void UseColumnMapping_CheckedChanged(object? sender, RoutedEventArgs e)
-    {
-        if (_vm is null) return;
-        if (_vm.UseColumnMapping)
-        {
-            _vm.RefreshColumnMappings();
-        }
-        else
-        {
-            _vm.ColumnMappings.Clear();
-        }
     }
 
     private async void BtnBrowseFile_Click(object? sender, RoutedEventArgs e)

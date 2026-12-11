@@ -42,10 +42,7 @@ namespace DatabaseManager.FileUtility
 
                 foreach (var prop in row.EnumerateObject())
                 {
-                    if (!header.Contains(prop.Name, StringComparer.OrdinalIgnoreCase))
-                    {
-                        header.Add(prop.Name);
-                    }
+                    header.Add(prop.Name);
                 }
 
                 if (header.Count > 0)

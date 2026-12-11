@@ -221,6 +221,7 @@ static class Program
         QueryExecutionChecks.RunAsync().GetAwaiter().GetResult();
         P0FeatureChecks.RunAsync().GetAwaiter().GetResult();
         TransferOutcomeChecks.RunAsync().GetAwaiter().GetResult();
+        ImportMappingChecks.RunAsync().GetAwaiter().GetResult();
         PostgresP0Checks.RunAsync().GetAwaiter().GetResult();
         if (Environment.GetEnvironmentVariable("DBM_TEST_TEMP_DATABASES") == "1")
         {

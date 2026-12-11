@@ -266,6 +266,36 @@ public static class P2SmokeHarness
 
         if (string.IsNullOrEmpty(item.Password))
         {
+            // Use the same command path as the import window, with a removed middle mapping.
+            var importTaskCenter = new DefaultTaskCenterService();
+            var importVm = new ImportViewModel(connections, files, importTaskCenter)
+            {
+                SelectedConnection = item,
+                UseColumnMapping = true,
+                FirstRowIsColumnName = false,
+            };
+            using var waitForImportTables = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            while (importVm.IsTablesLoading) await Task.Delay(25, waitForImportTables.Token);
+            importVm.SelectedTable = importVm.Tables.Single(t => t.Name == target);
+            await RunSqlAsync("DELETE FROM aot_target;");
+            var mappingFile = Path.Combine(folder, "positional.csv");
+            await File.WriteAllTextAsync(mappingFile, "15,skip this,right value\n");
+            importVm.SetFilePath(mappingFile);
+            await importVm.LoadPreviewAsync();
+            Require(importVm.PreviewColumns.SequenceEqual(new[] { "column1", "column2", "column3" }),
+                "The import window must preview positional names for headerless files.");
+            importVm.ColumnMappings.Clear();
+            importVm.ColumnMappings.Add(new ColumnMappingItem { SourceColumn = "column1", TargetColumn = "id" });
+            importVm.ColumnMappings.Add(new ColumnMappingItem { SourceColumn = "column3", TargetColumn = "value" });
+            var importDone = new TaskCompletionSource<TaskRun>(TaskCreationOptions.RunContinuationsAsynchronously);
+            importTaskCenter.TaskFinished += run => importDone.TrySetResult(run);
+            await importVm.ImportCommand.ExecuteAsync(null);
+            var importedRun = await importDone.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            var rows = (await RunSqlAsync("SELECT id, value, note IS NULL FROM aot_target;")).Rows;
+            Require(importedRun.State == TaskRunState.Completed && rows.Count == 1 && rows[0][0] == "15"
+                && rows[0][1] == "right value" && rows[0][2] == "1",
+                "The import window must execute only the selected positional mappings.");
+
             var taskCenter = new DefaultTaskCenterService();
             var exportVm = new ExportViewModel(connections, files, taskCenter) { SelectedConnection = item, SelectedFormat = "CSV" };
             using var waitForTables = new CancellationTokenSource(TimeSpan.FromSeconds(10));

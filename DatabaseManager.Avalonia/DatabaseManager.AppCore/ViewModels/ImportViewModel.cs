@@ -22,6 +22,7 @@ public partial class ImportViewModel : ToolViewModelBase
 
     /// <summary>快速切换连接时，淘汰过期的异步加载结果（竞态防护）。</summary>
     private int _loadTableVersion;
+    private int _previewVersion;
 
     /// <summary>全部已保存连接。</summary>
     public ObservableCollection<ConnectionItem> Connections { get; } = new();
@@ -80,6 +81,9 @@ public partial class ImportViewModel : ToolViewModelBase
     [ObservableProperty]
     private bool _isTablesLoading;
 
+    [ObservableProperty]
+    private bool _isPreviewLoading;
+
     public ImportViewModel(IDbConnectionService connectionService, IExportImportService exportImportService, ITaskCenterService taskCenter)
     {
         _connectionService = connectionService;
@@ -105,8 +109,19 @@ public partial class ImportViewModel : ToolViewModelBase
 
     partial void OnSelectedTableChanged(ExportTableItem? value)
     {
+        ColumnMappings.Clear();
         _ = LoadTableColumnsAsync(value);
     }
+
+    partial void OnUseColumnMappingChanged(bool value)
+    {
+        if (value) RefreshColumnMappings();
+        else ColumnMappings.Clear();
+    }
+
+    partial void OnFilePathChanged(string value) => _ = LoadPreviewAsync();
+
+    partial void OnSelectedEncodingChanged(string value) => _ = LoadPreviewAsync();
 
     partial void OnFirstRowIsColumnNameChanged(bool value)
     {
@@ -131,6 +146,9 @@ public partial class ImportViewModel : ToolViewModelBase
             {
                 TableColumns.Add(column);
             }
+            if (UseColumnMapping && (ColumnMappings.Count == 0
+                || ColumnMappings.All(mapping => string.IsNullOrWhiteSpace(mapping.TargetColumn))))
+                RefreshColumnMappings();
         }
         catch (Exception ex)
         {
@@ -189,25 +207,34 @@ public partial class ImportViewModel : ToolViewModelBase
     /// <summary>设置导入文件路径（由 UI 文件对话框调用），并加载文件预览与表列用于列映射。</summary>
     public void SetFilePath(string? path)
     {
-        FilePath = path ?? string.Empty;
-        _ = LoadPreviewAsync();
+        string next = path ?? string.Empty;
+        if (FilePath == next) _ = LoadPreviewAsync();
+        else FilePath = next;
     }
 
     /// <summary>读取导入文件的列与样例行（用于列映射预览），并按文件列自动匹配映射。</summary>
     public async Task LoadPreviewAsync()
     {
+        int version = ++_previewVersion;
         PreviewColumns.Clear();
         PreviewRows.Clear();
+        ColumnMappings.Clear();
         HasPreview = false;
 
-        if (string.IsNullOrWhiteSpace(FilePath) || !File.Exists(FilePath))
+        string path = FilePath;
+        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
         {
+            IsPreviewLoading = false;
             return;
         }
 
+        bool hasHeader = FirstRowIsColumnName;
+        string encoding = SelectedEncoding;
+        IsPreviewLoading = true;
         try
         {
-            var preview = await _exportImportService.PreviewFileAsync(FilePath, FirstRowIsColumnName, SelectedEncoding);
+            var preview = await Task.Run(() => _exportImportService.PreviewFileAsync(path, hasHeader, encoding));
+            if (version != _previewVersion) return;
 
             if (!preview.IsSuccess)
             {
@@ -230,7 +257,7 @@ public partial class ImportViewModel : ToolViewModelBase
             // 按文件真实表头自动匹配映射。
             if (UseColumnMapping && HasPreview)
             {
-                RefreshColumnMappings(preview.Columns);
+                RefreshColumnMappings();
             }
 
             StatusMessage = preview.TotalRows > 0
@@ -239,63 +266,40 @@ public partial class ImportViewModel : ToolViewModelBase
         }
         catch (Exception ex)
         {
-            StatusMessage = $"读取文件预览失败：{ex.Message}";
+            if (version == _previewVersion) StatusMessage = $"读取文件预览失败：{ex.Message}";
+        }
+        finally
+        {
+            if (version == _previewVersion) IsPreviewLoading = false;
         }
     }
 
-    /// <summary>
-    /// 加载列映射（按名称自动匹配文件列 → 表列）。
-    /// SourceColumn = 文件列名（默认与表列同名），TargetColumn = 表列名。
-    /// 用户可根据实际文件首行修改 SourceColumn。
-    /// </summary>
+    /// <summary>使用预览中的实际文件列建议映射，未知或歧义的目标留空。</summary>
     public void RefreshColumnMappings()
     {
-        RefreshColumnMappings(null);
-    }
-
-    /// <summary>加载列映射（优先使用文件的真实表头进行自动匹配）。</summary>
-    public void RefreshColumnMappings(IReadOnlyList<string>? fileColumns)
-    {
         ColumnMappings.Clear();
+        if (SelectedTable is null) return;
 
-        if (SelectedTable is null)
-            return;
-
-        if (fileColumns is { Count: > 0 })
+        for (int i = 0; i < PreviewColumns.Count; i++)
         {
-            // 文件列 → 表列（按名称忽略大小写匹配，未匹配到的留空由用户指定）。
-            foreach (var fileColumn in fileColumns)
+            string source = PreviewColumns[i];
+            string? target = null;
+            if (!FirstRowIsColumnName)
+                target = i < TableColumns.Count ? TableColumns[i] : null;
+            else if (!string.IsNullOrWhiteSpace(source))
             {
-                var matched = TableColumns.FirstOrDefault(c =>
-                    string.Equals(c, fileColumn, StringComparison.OrdinalIgnoreCase));
-
-                ColumnMappings.Add(new ColumnMappingItem
+                target = TableColumns.FirstOrDefault(name => string.Equals(name, source, StringComparison.Ordinal));
+                if (target is null)
                 {
-                    SourceColumn = fileColumn,
-                    TargetColumn = matched ?? string.Empty,
-                });
+                    var matches = TableColumns.Where(name => string.Equals(name, source, StringComparison.OrdinalIgnoreCase)).Take(2).ToArray();
+                    if (matches.Length == 1) target = matches[0];
+                }
             }
 
-            if (ColumnMappings.Count == 0)
-            {
-                ColumnMappings.Add(new ColumnMappingItem());
-            }
-            return;
+            ColumnMappings.Add(new ColumnMappingItem { SourceColumn = source, TargetColumn = target ?? string.Empty });
         }
 
-        foreach (var column in TableColumns)
-        {
-            ColumnMappings.Add(new ColumnMappingItem
-            {
-                SourceColumn = column, // 默认假设文件列名与表列一致
-                TargetColumn = column, // 写入到表列
-            });
-        }
-
-        if (ColumnMappings.Count == 0)
-        {
-            ColumnMappings.Add(new ColumnMappingItem());
-        }
+        if (ColumnMappings.Count == 0) ColumnMappings.Add(new ColumnMappingItem());
     }
 
     /// <summary>新增一条列映射。</summary>
@@ -356,6 +360,31 @@ public partial class ImportViewModel : ToolViewModelBase
             return;
         }
 
+        if (UseColumnMapping && IsPreviewLoading)
+        {
+            StatusMessage = "正在读取文件列，请稍候。";
+            return;
+        }
+
+        // Freeze explicit mappings before the worker starts, and never fall back to auto-mapping.
+        IReadOnlyList<ColumnMappingItem>? mappings = null;
+        if (UseColumnMapping)
+        {
+            if (ColumnMappings.Any(m => string.IsNullOrWhiteSpace(m.SourceColumn) && !string.IsNullOrWhiteSpace(m.TargetColumn)))
+            {
+                StatusMessage = "列映射缺少文件列名，请补全或清空该目标列。";
+                return;
+            }
+            mappings = ColumnMappings.Where(m => !string.IsNullOrWhiteSpace(m.TargetColumn))
+                .Select(m => new ColumnMappingItem { SourceColumn = m.SourceColumn, TargetColumn = m.TargetColumn })
+                .ToArray();
+            if (mappings.Count == 0)
+            {
+                StatusMessage = "请至少填写一组有效的列映射，或取消「使用列映射」。";
+                return;
+            }
+        }
+
         IsBusy = true;
         StatusMessage = string.Empty;
         Logs.Clear();
@@ -369,15 +398,6 @@ public partial class ImportViewModel : ToolViewModelBase
         var encoding = SelectedEncoding;
         var skipRows = SkipRows;
         var continueOnInvalidRows = ContinueOnInvalidRows;
-
-        // 组装列映射（仅保留填写完整的行）。
-        IReadOnlyList<ColumnMappingItem>? mappings = null;
-        if (UseColumnMapping)
-        {
-            mappings = ColumnMappings
-                .Where(m => !string.IsNullOrWhiteSpace(m.SourceColumn) && !string.IsNullOrWhiteSpace(m.TargetColumn))
-                .ToList();
-        }
 
         AppendLog($"连接：{connection.Description}");
         AppendLog($"目标表：{table.DisplayName}");

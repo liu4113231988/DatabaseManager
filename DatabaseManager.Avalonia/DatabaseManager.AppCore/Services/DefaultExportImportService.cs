@@ -67,7 +67,7 @@ public class DefaultExportImportService : IExportImportService
         var interpreter = CreateInterpreter(connection);
         var filter = new SchemaInfoFilter { Schema = schema, TableNames = new[] { tableName } };
         var columns = await interpreter.GetTableColumnsAsync(filter);
-        return columns.Select(c => c.Name).ToList();
+        return columns.OrderBy(column => column.Order).Select(column => column.Name).ToList();
     }
 
     public async Task<ExportResult> ExportDataAsync(
@@ -207,7 +207,7 @@ public class DefaultExportImportService : IExportImportService
             // 将 UI 友好的列映射转换为核心库模型。
             // UI 语义：SourceColumn = 文件列名，TargetColumn = 表列名。
             List<DataImportColumnMapping>? mappings = null;
-            if (columnMappings is { Count: > 0 })
+            if (columnMappings is not null)
             {
                 mappings = columnMappings.Select(m => new DataImportColumnMapping
                 {
@@ -303,7 +303,7 @@ public class DefaultExportImportService : IExportImportService
 
             var readResult = reader.Read(onlyReadHeader: onlyHeader);
 
-            result.Columns.AddRange(readResult.HeaderColumns ?? Array.Empty<string>());
+            result.Columns.AddRange(readResult.GetColumnNames());
 
             if (!onlyHeader && readResult.Data is not null)
             {

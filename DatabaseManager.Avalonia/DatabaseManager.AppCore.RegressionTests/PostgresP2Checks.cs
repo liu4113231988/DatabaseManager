@@ -60,6 +60,17 @@ internal static class PostgresP2Checks
             Check(cancelled.IsCancelled && !cancelled.IsSuccess
                 && Convert.ToInt32(await Scalar($"SELECT COUNT(*) FROM {schema}.imported")) == 2,
                 "Cancelling a PostgreSQL import must roll back the current import and preserve prior imports.");
+            await Run($"CREATE TABLE {schema}.import_case(id integer PRIMARY KEY, tag text, \"TAG\" text)");
+            var json = Path.Combine(folder, "case-mapping.json");
+            await File.WriteAllTextAsync(json, """[{"TAG":"uppercase","ignore":"unused","id":1,"tag":"lowercase"}]""");
+            var exact = await new DefaultExportImportService(connections).ImportDataAsync(item, "import_case", schema, json);
+            Check(exact.IsSuccess && (string?)await Scalar($"SELECT tag || '|' || \"TAG\" FROM {schema}.import_case") == "lowercase|uppercase",
+                "Import must preserve distinct exact-case PostgreSQL columns: " + exact.Message);
+            await File.WriteAllTextAsync(json, """[{"TaG":"ambiguous","id":2}]""");
+            var ambiguous = await new DefaultExportImportService(connections).ImportDataAsync(item, "import_case", schema, json);
+            Check(!ambiguous.IsSuccess && ambiguous.Message.Contains("大小写")
+                && Convert.ToInt32(await Scalar($"SELECT COUNT(*) FROM {schema}.import_case")) == 1,
+                "An ambiguous case-folded column must fail without writing a row.");
             Console.WriteLine("P2 PostgreSQL integration passed: generated FK rows, visual grouped view, quality/NULL sampling, masking, dictionary and scheduled PDF/HTML, snapshot resume.");
         }
         finally { if (created) await Run($"DROP SCHEMA {schema} CASCADE"); }

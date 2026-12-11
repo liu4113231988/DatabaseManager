@@ -32,6 +32,9 @@ namespace DatabaseManager.FileUtility
 
                 result.HeaderColumns = firstRowIsColumnName ? reader.Headers.ToArray() : null;
 
+                if (onlyReadHeader && !firstRowIsColumnName && reader.Read())
+                    result.HeaderColumns = DataReadResult.PositionalColumnNames(reader.FieldCount);
+
                 if(!onlyReadHeader)
                 {
                     int index = 0;

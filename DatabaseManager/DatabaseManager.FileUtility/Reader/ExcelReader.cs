@@ -45,7 +45,12 @@ namespace DatabaseManager.FileUtility
                         result.Data.Add(result.Data.Count + (info.FirstRowIsColumnName ? 1 : 0), values);
                     }
                     first = false;
-                    if (onlyReadHeader) return result;
+                    if (onlyReadHeader)
+                    {
+                        if (!info.FirstRowIsColumnName)
+                            result.HeaderColumns = DataReadResult.PositionalColumnNames(values.Keys.DefaultIfEmpty(-1).Max() + 1);
+                        return result;
+                    }
                 }
             }
             return result;
