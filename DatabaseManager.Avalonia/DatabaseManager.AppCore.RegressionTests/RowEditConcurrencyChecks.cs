@@ -16,8 +16,17 @@ internal static class RowEditConcurrencyChecks
         {
             File.WriteAllBytes(item.Database, []);
             query.NotifyConnected(item.Name);
-            await Sql("CREATE TABLE sample(id INTEGER PRIMARY KEY, text_value TEXT, note TEXT);"
-                + "INSERT INTO sample VALUES(1,NULL,'original'),(2,'','empty'),(3,'saved','delete me'),(4,NULL,'batch');");
+            await Sql("""
+                CREATE TABLE sample(
+                    id INTEGER PRIMARY KEY,
+                    text_value TEXT DEFAULT 'text-default',
+                    note TEXT,
+                    status TEXT NOT NULL DEFAULT 'new',
+                    optional_text TEXT DEFAULT 'default-note'
+                );
+                INSERT INTO sample(id, text_value, note) VALUES
+                    (1,NULL,'original'),(2,'','empty'),(3,'saved','delete me'),(4,NULL,'batch');
+                """);
             var vm = new QueryTabViewModel(query, service) { ConnectionName = item.Name, DatabaseName = item.Database,
                 SqlText = "SELECT * FROM sample ORDER BY id", AutoRefreshAfterSave = false };
             await vm.ExecuteAsync();
@@ -60,7 +69,35 @@ internal static class RowEditConcurrencyChecks
             await vm.SaveEditsAsync();
             Check(!vm.HasPendingChanges && (await Sql("SELECT note FROM sample WHERE id=2")).Rows.Single()[0] == "projected edit",
                 "Partial projections must not treat unloaded columns as NULL.");
-            Console.WriteLine("Row editing concurrency passed: NULL vs empty, delete-only and all-or-nothing saves.");
+
+            vm.SqlText = "SELECT * FROM sample ORDER BY id";
+            await vm.ExecuteAsync();
+            vm.AddRowForEdit(out var defaultRow);
+            Check(defaultRow is not null, "A new row should be available for editing.");
+            vm.ApplyCellValue(defaultRow!, 0, "10");
+            vm.ApplyCellValue(defaultRow!, 2, "uses defaults");
+            vm.AddRowForEdit(out var explicitNullRow);
+            vm.ApplyCellValue(explicitNullRow!, 0, "11");
+            vm.ApplyCellValue(explicitNullRow!, 2, "explicit null");
+            vm.ApplyCellValue(explicitNullRow!, 4, "temporary");
+            vm.ApplyCellValue(explicitNullRow!, 4, string.Empty);
+            vm.AddRowForEdit(out var defaultOnlyRow);
+            Check(defaultOnlyRow is not null, "A default-only row should be available for editing.");
+            var untouchedFormValues = Enumerable.Range(0, vm.Columns.Count).Select(_ => "ignored").ToArray();
+            vm.ApplyFormValues(defaultOnlyRow!, untouchedFormValues, Array.Empty<int>());
+            await vm.SaveEditsAsync();
+            Check(!vm.HasPendingChanges, $"Insert save failed: {vm.StatusMessage}");
+            var defaultValues = (await Sql("SELECT status, optional_text FROM sample WHERE id=10")).Rows.Single();
+            Check(defaultValues[0] as string == "new" && defaultValues[1] as string == "default-note",
+                $"Unedited inserted columns must use database defaults, actual {defaultValues[0] ?? "<NULL>"} / {defaultValues[1] ?? "<NULL>"}.");
+            var explicitNull = (await Sql("SELECT optional_text, typeof(optional_text), text_value, note FROM sample WHERE id=11")).Rows.Single();
+            Check(Convert.ToString(explicitNull[1]) == "null" && explicitNull[2] as string == "text-default",
+                $"Only an actually edited-then-cleared column must be an explicit NULL; an untouched blank cell must keep its default. actual value={explicitNull[0] ?? "<NULL>"}, type={explicitNull[1]}, text={explicitNull[2]}, note={explicitNull[3]}.");
+            var defaultOnly = (await Sql("SELECT status, optional_text FROM sample WHERE id=12")).Rows.Single();
+            Check(defaultOnly[0] as string == "new" && defaultOnly[1] as string == "default-note",
+                $"A wholly untouched inserted row must use identity and database defaults, actual {defaultOnly[0] ?? "<NULL>"} / {defaultOnly[1] ?? "<NULL>"}.");
+
+            Console.WriteLine("Row editing concurrency passed: NULL vs empty, defaults, default-only insert, delete-only and all-or-nothing saves.");
 
             async Task<QueryResult> Sql(string sql)
             {

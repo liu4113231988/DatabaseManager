@@ -148,6 +148,7 @@ public class DefaultSyncScriptService : ISyncScriptService
         IProgress<string>? onFeedback,
         CancellationToken cancellationToken)
     {
+        EnsureComparableResults(results);
         var items = new List<ScriptItem>();
 
         var sourceInterpreter = CreateInterpreter(source);
@@ -161,6 +162,7 @@ public class DefaultSyncScriptService : ISyncScriptService
 
             onFeedback?.Report($"正在生成表 {result.TableName} 的同步脚本...");
             var text = await dataCompare.GenerateScripts(new List<DataCompareResultDetail> { result.Detail }, cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
 
             if (!string.IsNullOrWhiteSpace(text))
             {
@@ -173,6 +175,14 @@ public class DefaultSyncScriptService : ISyncScriptService
         }
 
         return items;
+    }
+
+    private static void EnsureComparableResults(IReadOnlyList<DataCompareResultItem> results)
+    {
+        var failedTables = results.Where(result => !result.IsComparable)
+            .Select(result => $"{result.TableName}（{result.ComparisonError}）").ToArray();
+        if (failedTables.Length > 0)
+            throw new InvalidOperationException($"以下表未完成数据比较，已停止生成同步脚本：{string.Join("；", failedTables)}");
     }
 
     public Task<IReadOnlyList<ScriptItem>> GenerateDataRollbackScriptsAsync(
@@ -190,6 +200,7 @@ public class DefaultSyncScriptService : ISyncScriptService
         IProgress<string>? onFeedback,
         CancellationToken cancellationToken)
     {
+        EnsureComparableResults(results);
         var items = new List<ScriptItem>();
 
         var targetInterpreter = CreateInterpreter(target);
@@ -205,21 +216,31 @@ public class DefaultSyncScriptService : ISyncScriptService
 
             var sb = new StringBuilder();
 
-            // 回滚 INSERT：同步会删除"仅目标库有"的行，回滚时先从目标库读出这些行再插回。
-            if (detail.OnlyInTargetCount > 0)
+            // 优先使用生成同步脚本时保存的前像；同步执行后再读目标库已经无法恢复被删/被改的值。
+            if (detail.OnlyInTargetBeforeSync is { Rows.Count: > 0 })
+            {
+                AppendInsertFromBeforeImage(sb, targetInterpreter, targetScriptGenerator,
+                    detail.TargetTable, detail.TargetTableColumns, detail.OnlyInTargetBeforeSync);
+            }
+            else if (detail.OnlyInTargetCount > 0)
             {
                 await AppendInsertRestoreScriptsAsync(sb, targetInterpreter, targetScriptGenerator,
                     detail.TargetTable, detail.TargetTableColumns, detail.OnlyInTargetKeyRows,
-                    detail.KeyColumns, cancellationToken,
+                    detail.KeyColumns, detail.TargetTableColumns, cancellationToken,
                     msg => onFeedback?.Report($"[{tableName}] {msg}"));
             }
 
-            // 回滚 UPDATE：同步把目标行改成源值，回滚时以目标库当前值恢复。
-            if (detail.DifferentCount > 0)
+            if (detail.DifferentTargetBeforeSync is { Rows.Count: > 0 })
+            {
+                AppendUpdateFromBeforeImage(sb, targetInterpreter, targetScriptGenerator,
+                    detail.TargetTable, detail.TargetTableColumns, detail.SameTableColumns,
+                    detail.KeyColumns, detail.DifferentTargetBeforeSync);
+            }
+            else if (detail.DifferentCount > 0)
             {
                 await AppendUpdateRestoreScriptsAsync(sb, targetInterpreter, targetScriptGenerator,
                     detail.TargetTable, detail.TargetTableColumns, detail.SameTableColumns,
-                    detail.KeyColumns, detail.DifferentKeyRows, cancellationToken,
+                    detail.KeyColumns, detail.DifferentKeyRows, detail.TargetTableColumns, cancellationToken,
                     msg => onFeedback?.Report($"[{tableName}] {msg}"));
             }
 
@@ -227,7 +248,7 @@ public class DefaultSyncScriptService : ISyncScriptService
             if (detail.OnlyInSourceCount > 0)
             {
                 AppendDeleteScripts(sb, targetInterpreter, detail.TargetTable,
-                    detail.OnlyInSourceKeyRows, detail.KeyColumns);
+                    detail.OnlyInSourceKeyRows, detail.KeyColumns, detail.TargetTableColumns);
             }
 
             var text = sb.ToString().Trim();
@@ -334,6 +355,7 @@ public class DefaultSyncScriptService : ISyncScriptService
         List<TableColumn> columns,
         List<DataRow> keyRows,
         List<TableColumn> keyColumns,
+        List<TableColumn> valueColumns,
         CancellationToken cancellationToken,
         Action<string>? onFeedback)
     {
@@ -350,7 +372,7 @@ public class DefaultSyncScriptService : ISyncScriptService
 
             onFeedback?.Invoke($"正在读取待恢复行（{Math.Min(i * DataPageSize, total)}/{total}）...");
             var pagedKeyRows = DataCompare.GetPagedKeyRows(keyRows, DataPageSize, i);
-            var whereCondition = DataCompare.GetKeyColumnWhereCondition(interpreter, pagedKeyRows, keyColumns);
+            var whereCondition = DataCompare.GetKeyColumnWhereCondition(interpreter, pagedKeyRows, keyColumns, valueColumns);
 
             var dataTable = await interpreter.GetPagedDataTableAsync(
                 connection, table, columns, null, DataPageSize, 1, cancellationToken, whereCondition);
@@ -362,6 +384,72 @@ public class DefaultSyncScriptService : ISyncScriptService
         }
     }
 
+    private static void AppendInsertFromBeforeImage(
+        StringBuilder sb,
+        DbInterpreter interpreter,
+        DbScriptGenerator scriptGenerator,
+        Table table,
+        List<TableColumn> columns,
+        DataTable beforeImage)
+    {
+        var rows = interpreter.ConvertDataTableToDictionaryList(beforeImage, columns);
+        scriptGenerator.AppendDataScripts(sb, table, columns,
+            new Dictionary<long, List<Dictionary<string, object>>> { { 1, rows } });
+        sb.AppendLine();
+    }
+
+    private static void AppendUpdateFromBeforeImage(
+        StringBuilder sb,
+        DbInterpreter interpreter,
+        DbScriptGenerator scriptGenerator,
+        Table table,
+        List<TableColumn> tableColumns,
+        List<TableColumn> sameColumns,
+        List<TableColumn> keyColumns,
+        DataTable beforeImage)
+    {
+        foreach (DataRow row in beforeImage.Rows)
+        {
+            var updateItems = new List<string>();
+            foreach (var column in sameColumns.Where(c => !keyColumns.Any(k => string.Equals(k.Name, c.Name, StringComparison.OrdinalIgnoreCase))))
+            {
+                if (!beforeImage.Columns.Contains(column.Name))
+                    continue;
+
+                object value = row[column.Name];
+                object parsed = value == null || value == DBNull.Value
+                    ? DBNull.Value
+                    : scriptGenerator.ParseValue(tableColumns.FirstOrDefault(c => c.Name == column.Name) ?? column, value, true);
+                string sqlValue = parsed == null || parsed == DBNull.Value
+                    ? "NULL"
+                    : parsed is byte[] bytes
+                        ? FormatBinaryLiteral(interpreter, bytes)
+                        : Convert.ToString(parsed, System.Globalization.CultureInfo.InvariantCulture);
+                updateItems.Add($"{interpreter.GetQuotedString(column.Name)}={sqlValue}");
+            }
+
+            if (updateItems.Count == 0)
+                continue;
+
+            var keyCondition = DataCompare.GetKeyColumnWhereCondition(interpreter, new List<DataRow> { row }, keyColumns, tableColumns);
+            sb.AppendLine($"UPDATE {interpreter.GetQuotedDbObjectNameWithSchema(table)} SET {string.Join(",", updateItems)} {keyCondition};");
+        }
+    }
+
+    private static string FormatBinaryLiteral(DbInterpreter interpreter, byte[] bytes)
+    {
+        string hex = string.Concat(bytes.Select(b => b.ToString("X2")));
+        return interpreter.DatabaseType switch
+        {
+            DatabaseType.SqlServer => $"0x{hex}",
+            DatabaseType.MySql => $"X'{hex}'",
+            DatabaseType.Postgres or DatabaseType.KingbaseES => $"decode('{hex}', 'hex')",
+            DatabaseType.Oracle or DatabaseType.DM => $"HEXTORAW('{hex}')",
+            DatabaseType.DuckDB => $"FROM_HEX('{hex}')",
+            _ => $"X'{hex}'",
+        };
+    }
+
     private static async Task AppendUpdateRestoreScriptsAsync(
         StringBuilder sb,
         DbInterpreter interpreter,
@@ -371,6 +459,7 @@ public class DefaultSyncScriptService : ISyncScriptService
         List<TableColumn> sameColumns,
         List<TableColumn> keyColumns,
         List<DataRow> keyRows,
+        List<TableColumn> valueColumns,
         CancellationToken cancellationToken,
         Action<string>? onFeedback)
     {
@@ -384,7 +473,7 @@ public class DefaultSyncScriptService : ISyncScriptService
             cancellationToken.ThrowIfCancellationRequested();
 
             var pagedKeyRows = DataCompare.GetPagedKeyRows(keyRows, DataPageSize, pageNumber);
-            var whereCondition = DataCompare.GetKeyColumnWhereCondition(interpreter, pagedKeyRows, keyColumns);
+            var whereCondition = DataCompare.GetKeyColumnWhereCondition(interpreter, pagedKeyRows, keyColumns, valueColumns);
             var orderColumns = interpreter.GetQuotedColumnNames(keyColumns);
 
             var targetDataTable = await interpreter.GetPagedDataTableAsync(
@@ -416,9 +505,9 @@ public class DefaultSyncScriptService : ISyncScriptService
                 if (updateItems.Count > 0)
                 {
                     var keyCondition = DataCompare.GetKeyColumnWhereCondition(
-                        interpreter, new List<DataRow> { pagedKeyRows[i] }, keyColumns);
+                        interpreter, new List<DataRow> { pagedKeyRows[i] }, keyColumns, valueColumns);
 
-                    sb.AppendLine($"UPDATE {interpreter.GetQuotedString(table.Name)} SET {string.Join(",", updateItems)} {keyCondition};");
+                    sb.AppendLine($"UPDATE {interpreter.GetQuotedDbObjectNameWithSchema(table)} SET {string.Join(",", updateItems)} {keyCondition};");
                 }
             }
         }
@@ -429,7 +518,8 @@ public class DefaultSyncScriptService : ISyncScriptService
         DbInterpreter interpreter,
         Table table,
         List<DataRow> keyRows,
-        List<TableColumn> keyColumns)
+        List<TableColumn> keyColumns,
+        List<TableColumn> valueColumns)
     {
         int total = keyRows.Count;
         long pageCount = PaginationHelper.GetPageCount(total, DataPageSize);
@@ -437,8 +527,8 @@ public class DefaultSyncScriptService : ISyncScriptService
         for (int i = 1; i <= pageCount; i++)
         {
             var pagedKeyRows = DataCompare.GetPagedKeyRows(keyRows, DataPageSize, i);
-            var condition = DataCompare.GetKeyColumnWhereCondition(interpreter, pagedKeyRows, keyColumns);
-            sb.AppendLine($"DELETE FROM {interpreter.GetQuotedString(table.Name)} {condition};");
+            var condition = DataCompare.GetKeyColumnWhereCondition(interpreter, pagedKeyRows, keyColumns, valueColumns);
+            sb.AppendLine($"DELETE FROM {interpreter.GetQuotedDbObjectNameWithSchema(table)} {condition};");
         }
     }
 
@@ -530,6 +620,8 @@ public class DefaultSyncScriptService : ISyncScriptService
             SortObjectsByReference = true,
             GetTableAllObjects = true,
             ThrowExceptionWhenErrorOccurs = true,
+            QuoteAndQualifyExportIdentifiers = true,
+            TreatBytesAsHexStringForFile = true,
         };
 
         return DbInterpreterHelper.GetDbInterpreter(dbType, connectionInfo, option);

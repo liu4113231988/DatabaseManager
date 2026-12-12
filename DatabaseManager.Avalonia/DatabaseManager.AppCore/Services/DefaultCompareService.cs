@@ -29,36 +29,24 @@ public class DefaultCompareService : ICompareService
         IProgress<string>? onFeedback,
         CancellationToken cancellationToken)
     {
-        var emptyContext = new SchemaCompareContext { Source = source, Target = target, ErrorMessage = "结构对比失败，请检查连接、权限和日志。" };
+
 
         onFeedback?.Report("正在校验源/目标连接...");
 
         if (string.IsNullOrEmpty(source.Database) || string.IsNullOrEmpty(target.Database))
-        {
-            onFeedback?.Report("错误：源/目标数据库不能为空。");
-            return emptyContext;
-        }
+            throw new InvalidOperationException("结构对比失败：源/目标数据库不能为空。");
 
         var sourceDbType = ParseDatabaseType(source.DatabaseType);
         var targetDbType = ParseDatabaseType(target.DatabaseType);
 
         if (sourceDbType == DatabaseType.Unknown || targetDbType == DatabaseType.Unknown)
-        {
-            onFeedback?.Report("错误：源/目标数据库类型无效。");
-            return emptyContext;
-        }
+            throw new InvalidOperationException("结构对比失败：源/目标数据库类型无效。");
 
         if (sourceDbType != targetDbType)
-        {
-            onFeedback?.Report($"错误：结构对比要求源与目标数据库类型相同（当前：源={source.DatabaseType}，目标={target.DatabaseType}）。");
-            return emptyContext;
-        }
+            throw new InvalidOperationException($"结构对比要求源与目标数据库类型相同（当前：源={source.DatabaseType}，目标={target.DatabaseType}）。");
 
         if (IsSameDatabase(source, target))
-        {
-            onFeedback?.Report("错误：源数据库与目标数据库不能相同。");
-            return emptyContext;
-        }
+            throw new InvalidOperationException("结构对比失败：源数据库与目标数据库不能相同。");
 
         try
         {
@@ -106,7 +94,7 @@ public class DefaultCompareService : ICompareService
         catch (Exception ex)
         {
             onFeedback?.Report($"对比过程出现异常：{ex.Message}");
-            return emptyContext;
+            throw new InvalidOperationException($"结构对比失败：{ex.Message}", ex);
         }
     }
 
@@ -303,16 +291,16 @@ public class DefaultCompareService : ICompareService
     public Task<IReadOnlyList<DataCompareResultItem>> CompareDataAsync(
         ConnectionItem source,
         ConnectionItem target,
-        IReadOnlyList<string> tableNames,
+        IReadOnlyList<TableSelection> tables,
         DataCompareDisplayMode displayMode = DataCompareDisplayMode.None,
         IProgress<string>? onFeedback = null,
         CancellationToken cancellationToken = default)
-        => Task.Run(() => CompareDataCoreAsync(source, target, tableNames, displayMode, onFeedback, cancellationToken), cancellationToken);
+        => Task.Run(() => CompareDataCoreAsync(source, target, tables, displayMode, onFeedback, cancellationToken), cancellationToken);
 
     private async Task<IReadOnlyList<DataCompareResultItem>> CompareDataCoreAsync(
         ConnectionItem source,
         ConnectionItem target,
-        IReadOnlyList<string> tableNames,
+        IReadOnlyList<TableSelection> tables,
         DataCompareDisplayMode displayMode,
         IProgress<string>? onFeedback,
         CancellationToken cancellationToken)
@@ -320,37 +308,26 @@ public class DefaultCompareService : ICompareService
         onFeedback?.Report("正在校验源/目标连接...");
 
         if (string.IsNullOrEmpty(source.Database) || string.IsNullOrEmpty(target.Database))
-        {
-            onFeedback?.Report("错误：源/目标数据库不能为空。");
-            return Array.Empty<DataCompareResultItem>();
-        }
+            throw new InvalidOperationException("数据对比失败：源/目标数据库不能为空。");
 
         var sourceDbType = ParseDatabaseType(source.DatabaseType);
         var targetDbType = ParseDatabaseType(target.DatabaseType);
 
         if (sourceDbType == DatabaseType.Unknown || targetDbType == DatabaseType.Unknown)
-        {
-            onFeedback?.Report("错误：源/目标数据库类型无效。");
-            return Array.Empty<DataCompareResultItem>();
-        }
+            throw new InvalidOperationException("数据对比失败：源/目标数据库类型无效。");
 
         if (sourceDbType != targetDbType)
-        {
-            onFeedback?.Report($"错误：数据对比要求源与目标数据库类型相同（当前：源={source.DatabaseType}，目标={target.DatabaseType}）。");
-            return Array.Empty<DataCompareResultItem>();
-        }
+            throw new InvalidOperationException($"数据对比要求源与目标数据库类型相同（当前：源={source.DatabaseType}，目标={target.DatabaseType}）。");
 
         if (IsSameDatabase(source, target))
-        {
-            onFeedback?.Report("错误：源数据库与目标数据库不能相同。");
-            return Array.Empty<DataCompareResultItem>();
-        }
+            throw new InvalidOperationException("数据对比失败：源数据库与目标数据库不能相同。");
 
-        if (tableNames is null || tableNames.Count == 0)
-        {
-            onFeedback?.Report("错误：请至少选择一张表进行对比。");
-            return Array.Empty<DataCompareResultItem>();
-        }
+        if (tables is null || tables.Count == 0)
+            throw new InvalidOperationException("数据对比失败：请至少选择一张表进行对比。");
+
+        tables = tables.GroupBy(item => $"{item.Schema}\u001F{item.Name}", StringComparer.OrdinalIgnoreCase)
+            .Select(group => group.First()).ToArray();
+        var tableNames = tables.Select(item => item.Name).ToArray();
 
         try
         {
@@ -366,41 +343,61 @@ public class DefaultCompareService : ICompareService
             };
             var sourceSchemaInfo = await sourceInterpreter.GetSchemaInfoAsync(sourceFilter);
 
-            // 过滤无主键的表（无主键会触发全表笛卡儿扫描，风险很高），提前通知用户。
-            var tablesWithPk = new List<Table>();
-            foreach (var table in sourceSchemaInfo.Tables)
+            // 按用户选择的 Schema+表名解析；失败选择也返回结果，避免被误认为“无差异”。
+            var sourceTables = new List<Table>();
+            var sourceTableOrders = new List<int>();
+            var failedResults = new List<DataCompareResultItem>();
+            for (int selectionIndex = 0; selectionIndex < tables.Count; selectionIndex++)
             {
-                var hasPk = sourceSchemaInfo.TablePrimaryKeys.Any(pk =>
-                    string.Equals(pk.TableName, table.Name, StringComparison.OrdinalIgnoreCase)
-                    && (string.IsNullOrEmpty(table.Schema) || string.Equals(pk.Schema, table.Schema, StringComparison.OrdinalIgnoreCase)));
-                if (hasPk)
+                var selection = tables[selectionIndex];
+                var candidates = sourceSchemaInfo.Tables.Where(table =>
+                    string.Equals(table.Name, selection.Name, StringComparison.OrdinalIgnoreCase)).ToList();
+                Table table;
+                if (!string.IsNullOrEmpty(selection.Schema))
                 {
-                    tablesWithPk.Add(table);
+                    table = candidates.FirstOrDefault(item => string.Equals(item.Schema, selection.Schema, StringComparison.OrdinalIgnoreCase));
                 }
                 else
                 {
-                    var display = string.IsNullOrEmpty(table.Schema) ? table.Name : $"{table.Schema}.{table.Name}";
-                    onFeedback?.Report($"警告：表 {display} 无主键，已跳过（无主键对比会触发全表扫描，性能风险高）。");
+                    table = candidates.Count == 1 ? candidates[0] : null;
                 }
+
+                if (table == null)
+                {
+                    string error = candidates.Count > 1 && string.IsNullOrEmpty(selection.Schema)
+                        ? $"表 {selection.Name} 存在多个 Schema（{string.Join("、", candidates.Select(item => item.Schema))}），请明确选择 Schema。"
+                        : $"未找到所选表 {FormatSelection(selection)}。";
+                    onFeedback?.Report($"错误：{error}");
+                    failedResults.Add(new DataCompareResultItem(new DataCompareResultDetail
+                    {
+                        Order = selectionIndex + 1,
+                        RequestedTableName = FormatSelection(selection),
+                        ComparisonError = error,
+                    }));
+                    continue;
+                }
+
+                sourceTables.Add(table);
+                sourceTableOrders.Add(selectionIndex + 1);
             }
 
-            if (tablesWithPk.Count == 0)
+            if (sourceTables.Count == 0)
             {
-                onFeedback?.Report("错误：所选表均无主键，无法执行安全的数据对比。");
-                return Array.Empty<DataCompareResultItem>();
+                onFeedback?.Report("所选表均无法比较。");
+                return failedResults;
             }
 
-            schemaInfo.Tables.AddRange(tablesWithPk);
+            schemaInfo.Tables.AddRange(sourceTables);
             schemaInfo.TableColumns.AddRange(sourceSchemaInfo.TableColumns.Where(c =>
-                tablesWithPk.Any(t =>
+                sourceTables.Any(t =>
                     string.Equals(t.Name, c.TableName, StringComparison.OrdinalIgnoreCase)
                     && (string.IsNullOrEmpty(t.Schema) || string.Equals(t.Schema, c.Schema, StringComparison.OrdinalIgnoreCase)))));
             schemaInfo.TablePrimaryKeys.AddRange(sourceSchemaInfo.TablePrimaryKeys.Where(pk =>
-                tablesWithPk.Any(t =>
+                sourceTables.Any(t =>
                     string.Equals(t.Name, pk.TableName, StringComparison.OrdinalIgnoreCase)
                     && (string.IsNullOrEmpty(t.Schema) || string.Equals(t.Schema, pk.Schema, StringComparison.OrdinalIgnoreCase)))));
 
-            onFeedback?.Report($"开始对比 {tablesWithPk.Count} 张有主键表的数据差异...");
+            onFeedback?.Report($"开始对比 {sourceTables.Count} 张源表的数据差异...");
 
             var dataCompare = new DataCompare(sourceInterpreter, targetInterpreter, schemaInfo, new DataCompareOption
             {
@@ -412,12 +409,17 @@ public class DefaultCompareService : ICompareService
             dataCompare.Subscribe(new FeedbackObserver(onFeedback));
 
             var result = await dataCompare.Compare(cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+
+            for (int i = 0; i < result.Details.Count && i < sourceTableOrders.Count; i++)
+                result.Details[i].Order = sourceTableOrders[i];
 
             onFeedback?.Report("对比完成。");
 
             return result.Details
-                .OrderBy(d => d.Order)
                 .Select(d => new DataCompareResultItem(d))
+                .Concat(failedResults)
+                .OrderBy(d => d.Order)
                 .ToList();
         }
         catch (OperationCanceledException)
@@ -426,8 +428,8 @@ public class DefaultCompareService : ICompareService
         }
         catch (Exception ex)
         {
-            onFeedback?.Report($"数据对比出现异常：{ex.Message}");
-            return Array.Empty<DataCompareResultItem>();
+            onFeedback?.Report($"数据对比失败：{ex.Message}");
+            throw new InvalidOperationException($"数据对比失败：{ex.Message}", ex);
         }
     }
 
@@ -448,7 +450,7 @@ public class DefaultCompareService : ICompareService
         // Different：展示源/目标两侧不同列值的对比表格。
         if (string.Equals(category, "Different", StringComparison.OrdinalIgnoreCase))
         {
-            return await DataCompare.GetDifferentData(sourceInterpreter, targetInterpreter, detail, pageSize, pageNumber);
+            return await DataCompare.GetDifferentData(sourceInterpreter, targetInterpreter, detail, pageSize, pageNumber, cancellationToken);
         }
 
         // 其余分类：从源/目标库分页读取关键行对应的完整数据。
@@ -460,9 +462,6 @@ public class DefaultCompareService : ICompareService
             _ => detail.IdenticalKeyRows,
         };
 
-        var pagedKeyRows = DataCompare.GetPagedKeyRows(rows, pageSize, pageNumber);
-        var whereCondition = DataCompare.GetKeyColumnWhereCondition(sourceInterpreter, pagedKeyRows, detail.KeyColumns);
-
         bool useSource = category switch
         {
             "OnlyInSource" or "Identical" => true,
@@ -472,6 +471,8 @@ public class DefaultCompareService : ICompareService
         var interpreter = useSource ? sourceInterpreter : targetInterpreter;
         var table = useSource ? detail.SourceTable : detail.TargetTable;
         var columns = useSource ? detail.SourceTableColumns : detail.TargetTableColumns;
+        var pagedKeyRows = DataCompare.GetPagedKeyRows(rows, pageSize, pageNumber);
+        var whereCondition = DataCompare.GetKeyColumnWhereCondition(interpreter, pagedKeyRows, detail.KeyColumns);
 
         await using var connection = interpreter.CreateConnection();
         var dataTable = await interpreter.GetPagedDataTableAsync(
@@ -480,7 +481,7 @@ public class DefaultCompareService : ICompareService
             columns,
             null,
             pageSize,
-            pageNumber,
+            1,
             cancellationToken,
             whereCondition);
 
@@ -525,6 +526,9 @@ public class DefaultCompareService : ICompareService
     private static string FormatTableName(Table t)
         => string.IsNullOrEmpty(t.Schema) ? t.Name : $"{t.Schema}.{t.Name}";
 
+    private static string FormatSelection(TableSelection t)
+        => string.IsNullOrEmpty(t.Schema) ? t.Name : $"{t.Schema}.{t.Name}";
+
     private static DbInterpreter CreateDataInterpreter(ConnectionItem connection, DatabaseType dbType)
     {
         var connectionInfo = ConnectionHelper.ToConnectionInfo(connection);
@@ -536,6 +540,8 @@ public class DefaultCompareService : ICompareService
             SortObjectsByReference = true,
             GetTableAllObjects = true,
             ThrowExceptionWhenErrorOccurs = true,
+            QuoteAndQualifyExportIdentifiers = true,
+            TreatBytesAsHexStringForFile = true,
         };
 
         return DbInterpreterHelper.GetDbInterpreter(dbType, connectionInfo, option);

@@ -1,4 +1,6 @@
 using DatabaseConverter.Core;
+using DatabaseConverter.Model;
+using DatabaseInterpreter.Core;
 using DatabaseInterpreter.Model;
 using DatabaseManager.AppCore.Models;
 using DatabaseManager.AppCore.Services;
@@ -94,6 +96,54 @@ internal static class ConvertObjectSelectionChecks
                 "全部清空应同时清理搜索之外的勾选和旧预览。");
 
             var chosen = Specific("keep_tbl", "keep_v");
+            var forcedPreviewSource = new SqliteInterpreter(new ConnectionInfo { Database = source.Database }, new DbInterpreterOption());
+            var forcedPreviewTarget = new SqliteInterpreter(new ConnectionInfo { Database = target.Database }, new DbInterpreterOption());
+            var forcedSchema = await forcedPreviewSource.GetSchemaInfoAsync(new SchemaInfoFilter
+            {
+                DatabaseObjectType = DatabaseObjectType.Table | DatabaseObjectType.Column | DatabaseObjectType.PrimaryKey,
+                TableNames = new[] { "keep_tbl" },
+            });
+            using (var forcedPreview = new DbConverter(
+                new DbConveterInfo { DbInterpreter = forcedPreviewSource },
+                new DbConveterInfo { DbInterpreter = forcedPreviewTarget }))
+            {
+                forcedPreview.Option.GenerateScriptMode = GenerateScriptMode.Schema | GenerateScriptMode.Data;
+                forcedPreview.Option.NeedPreview = true;
+                forcedPreview.Option.ExecuteScriptOnTargetServer = true;
+                forcedPreview.Option.CreateSchemaIfNotExists = true;
+                var forcedResult = await forcedPreview.Convert(CancellationToken.None, forcedSchema);
+                Check(forcedResult.InfoType != DbConvertResultInfoType.Error,
+                    $"Forced preview should translate without target execution: {forcedResult.Message}");
+                Check(Equals(0L, await Sqlite(target, "SELECT COUNT(*) FROM sqlite_master WHERE name='keep_tbl'")),
+                    "NeedPreview must override ExecuteScriptOnTargetServer even for direct DbConverter callers.");
+            }
+
+            var confirmTarget = new ConnectionItem
+            {
+                DatabaseType = "Sqlite", Database = Path.Combine(folder.FullName, "confirm_target.db")
+            };
+            await Sqlite(confirmTarget, "PRAGMA user_version=1;");
+            var confirmationTasks = new DefaultTaskCenterService();
+            var confirmationVm = new ConvertViewModel(new ProfileDbConnectionService(null!), Service, confirmationTasks)
+            {
+                SourceConnection = source, TargetConnection = confirmTarget,
+                NeedPreview = true, SelectedMode = vm.Modes.Single(mode => mode.Value == ConvertMode.Schema),
+            };
+            await confirmationVm.LoadSourceObjectsCommand.ExecuteAsync(null);
+            confirmationVm.ClearAllObjectsCommand.Execute(null);
+            confirmationVm.VisibleSourceObjects.Single(o => o.Key?.Name == "keep_tbl").IsSelected = true;
+            await confirmationVm.ExecuteCommand.ExecuteAsync(null);
+            Check(confirmationVm.HasPreview && confirmationTasks.Runs.Count == 0
+                && Equals(0L, await Sqlite(confirmTarget, "SELECT COUNT(*) FROM sqlite_master WHERE name='keep_tbl'")),
+                "首次执行只能生成并停留在预览，不得登记转换或写目标。");
+            var confirmed = new TaskCompletionSource<TaskRun>(TaskCreationOptions.RunContinuationsAsynchronously);
+            confirmationTasks.TaskFinished += run => confirmed.TrySetResult(run);
+            await confirmationVm.ExecuteCommand.ExecuteAsync(null);
+            var confirmationRun = await confirmed.Task.WaitAsync(TimeSpan.FromSeconds(20));
+            Check(confirmationRun.State == TaskRunState.Completed
+                && Equals(1L, await Sqlite(confirmTarget, "SELECT COUNT(*) FROM sqlite_master WHERE name='keep_tbl'")),
+                "预览后的第二次明确执行才应真正转换。");
+
             var preview = await Service.PreviewAsync(source, target, chosen);
             var schema = preview.TranslatedSchemaInfo;
             Check(preview.IsSuccess && schema is { Tables: [{ Name: "keep_tbl" }], Views: [{ Name: "keep_v" }], TableTriggers: [] }
@@ -504,7 +554,7 @@ internal static class ConvertObjectSelectionChecks
 
     private static async Task<object?> Sqlite(ConnectionItem target, string sql)
     {
-        await using var db = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = target.Database }.ToString());
+        await using var db = new SqliteConnection(new Microsoft.Data.Sqlite.SqliteConnectionStringBuilder { DataSource = target.Database }.ToString());
         await db.OpenAsync();
         await using var statement = db.CreateCommand();
         statement.CommandText = sql;

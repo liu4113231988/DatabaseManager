@@ -1,4 +1,5 @@
 using System.Data;
+using CommunityToolkit.Mvvm.ComponentModel;
 using DatabaseInterpreter.Model;
 using DatabaseManager.AppCore.Models;
 using DatabaseManager.Core.Model;
@@ -48,7 +49,7 @@ public interface ICompareService
     Task<IReadOnlyList<DataCompareResultItem>> CompareDataAsync(
         ConnectionItem source,
         ConnectionItem target,
-        IReadOnlyList<string> tableNames,
+        IReadOnlyList<TableSelection> tables,
         DataCompareDisplayMode displayMode = DataCompareDisplayMode.None,
         IProgress<string>? onFeedback = null,
         CancellationToken cancellationToken = default);
@@ -93,7 +94,22 @@ public interface ICompareService
 /// <summary>
 /// 数据对比的表选择项（UI 友好）。
 /// </summary>
-public sealed record TableItem(string Name, string? Schema, string DisplayName)
+public sealed record TableSelection(string Name, string? Schema);
+
+public partial class TableItem : ObservableObject
 {
-    public bool IsSelected { get; set; } = true;
+    public string Name { get; }
+    public string? Schema { get; }
+    public string DisplayName { get; }
+    public TableSelection Selection => new(Name, Schema);
+
+    [ObservableProperty]
+    private bool _isSelected = true;
+
+    public TableItem(string name, string? schema, string displayName)
+    {
+        Name = name;
+        Schema = schema;
+        DisplayName = displayName;
+    }
 }

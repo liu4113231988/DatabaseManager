@@ -54,11 +54,16 @@ public sealed class ScheduledOperations(IDbConnectionService connections, IExpor
         else if (step.TaskType == ScheduleTaskTypes.DataSync)
         {
             var requestedTables = step.ExportTable!.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-            var results = await compare.CompareDataAsync(source, target, requestedTables, onFeedback: progress, cancellationToken: ct);
+            var selections = requestedTables.Select(name => new TableSelection(name, null)).ToArray();
+            var results = await compare.CompareDataAsync(source, target, selections, onFeedback: progress, cancellationToken: ct);
             ct.ThrowIfCancellationRequested();
             if (results.Count == 0) throw new InvalidOperationException("数据对比未返回指定表的结果，请检查表名、权限和日志。");
             if (requestedTables.Any(name => results.Count(r => r.TableName.Equals(name, StringComparison.OrdinalIgnoreCase)) != 1))
                 throw new InvalidOperationException("有指定表被跳过或存在同名表歧义，已停止同步；请检查表名和主键。");
+            var failedTables = results.Where(r => !r.IsComparable)
+                .Select(r => $"{r.TableName}: {r.ComparisonError}").ToArray();
+            if (failedTables.Length > 0)
+                throw new InvalidOperationException($"数据对比不完整，已停止同步：{string.Join("；", failedTables)}");
             scripts = await sync.GenerateDataSyncScriptsAsync(source, target, results, progress, ct);
         }
         else throw new InvalidOperationException("未知任务类型。");

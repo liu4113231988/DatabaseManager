@@ -183,7 +183,7 @@ public class QueryResultRow : System.ComponentModel.INotifyPropertyChanged
     {
         if (index < 0 || index >= _values.Length) return;
 
-        // Keeping an already-empty display cell unchanged must not turn stored empty text into NULL.
+        // 保持已有的空字符串语义，未变化的空单元格不产生脏标记。
         if (value is string { Length: 0 } && _values[index] is string { Length: 0 }) return;
         // 清空已填写的单元格仍归一化为 NULL。
         object? normalized = value is string s && s.Length == 0 ? null : value;
@@ -192,7 +192,12 @@ public class QueryResultRow : System.ComponentModel.INotifyPropertyChanged
 
         _values[index] = normalized;
 
-        if (!Equals(_originalValues[index], normalized))
+        if (State == DataRowState.Added)
+        {
+            // 新增行编辑过后又清空回 NULL，仍须显式写入，不能回退为数据库默认值。
+            _dirtyIndexes.Add(index);
+        }
+        else if (!Equals(_originalValues[index], normalized))
         {
             _dirtyIndexes.Add(index);
         }

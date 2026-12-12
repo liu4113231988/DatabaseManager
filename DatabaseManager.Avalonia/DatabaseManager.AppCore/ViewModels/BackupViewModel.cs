@@ -169,6 +169,9 @@ public partial class BackupViewModel : ToolViewModelBase
                     : $"备份失败：{result.Message}";
                 AppendLog(StatusMessage);
                 run.ResultSummary = StatusMessage;
+                if (!result.IsOK)
+                    throw new InvalidOperationException(result.Message);
+                run.HasCommittedResult = true;
             }
             catch (OperationCanceledException)
             {

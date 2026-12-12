@@ -20,6 +20,9 @@ internal static class TableDesignerChecks
         await VerifyExtendedValidationAndPartitionScriptAsync();
         await VerifyPartitionCapabilityAsync();
         VerifyNativeDefaultScripts();
+        VerifyPostgresCombinedColumnChanges();
+        VerifyCommentChanges();
+        VerifyCharsetAndComputedChanges();
         await VerifySqliteCreateAndUnsupportedAlterAsync();
         if (Environment.GetEnvironmentVariable("DBM_OBJECT_SCOPE_POSTGRES") is { Length: > 0 } pg)
             await VerifyPostgresDesignSaveAsync(pg);
@@ -370,6 +373,159 @@ internal static class TableDesignerChecks
             "SQL Server type change must drop and re-create an unchanged default constraint.");
     }
 
+    private static void VerifyPostgresCombinedColumnChanges()
+    {
+        var interpreter = DbInterpreterHelper.GetDbInterpreter(DatabaseType.Postgres,
+            new ConnectionInfo(), new DbInterpreterOption());
+        var generator = DbScriptGeneratorHelper.GetDbScriptGenerator(interpreter);
+        var table = new Table { Schema = "scope", Name = "orders" };
+        var oldColumn = new TableColumn
+        {
+            TableName = "orders", Schema = "scope", Name = "amount", DataType = "integer",
+            IsNullable = true, DefaultValue = "1",
+        };
+        var newColumn = new TableColumn
+        {
+            TableName = "orders", Schema = "scope", Name = "amount", DataType = "bigint",
+            IsNullable = false, DefaultValue = "2",
+        };
+        string sql = generator.AlterTableColumn(table, newColumn, oldColumn).Content;
+        Check(sql.Contains("DROP DEFAULT", StringComparison.Ordinal)
+            && sql.Contains("TYPE bigint", StringComparison.Ordinal)
+            && sql.Contains("SET NOT NULL", StringComparison.Ordinal)
+            && sql.Contains("SET DEFAULT 2", StringComparison.Ordinal)
+            && sql.Split("ALTER TABLE \"scope\".\"orders\"", StringSplitOptions.None).Length == 5,
+            $"PostgreSQL combined changes must emit every ordered action with schema qualification:\n{sql}");
+        Check(!sql.Contains("ALTER TABLE \"orders\"", StringComparison.Ordinal),
+            $"PostgreSQL ALTER must not fall back to an unqualified table name:\n{sql}");
+
+        oldColumn.DefaultValue = "2";
+        string sameDefaultTypeChange = generator.AlterTableColumn(table, newColumn, oldColumn).Content;
+        Check(sameDefaultTypeChange.Contains("DROP DEFAULT", StringComparison.Ordinal)
+            && sameDefaultTypeChange.Contains("SET DEFAULT 2", StringComparison.Ordinal),
+            $"A default dropped for type conversion must be restored when its definition is unchanged:\n{sameDefaultTypeChange}");
+
+        oldColumn.DataType = "bigint";
+        oldColumn.IsNullable = false;
+        oldColumn.DefaultValue = "1";
+        string defaultOnly = generator.AlterTableColumn(table, newColumn, oldColumn).Content;
+        Check(defaultOnly.Contains("SET DEFAULT 2", StringComparison.Ordinal)
+            && !defaultOnly.Contains("TYPE", StringComparison.Ordinal)
+            && !defaultOnly.Contains("NOT NULL", StringComparison.Ordinal),
+            $"A non-empty default replacement must generate SET DEFAULT without unrelated actions:\n{defaultOnly}");
+
+        var appScripts = new List<string>();
+        var oldDesign = new TableDesignColumn
+        {
+            Name = "amount", DataType = "integer", IsNullable = true, DefaultValue = "1",
+        };
+        var newDesign = new TableDesignColumn
+        {
+            Name = "amount", DataType = "bigint", IsNullable = false, DefaultValue = "2",
+        };
+        DefaultTableDesignService.BuildColumnChanges(interpreter, appScripts, table, oldDesign, newDesign);
+        Check(appScripts.Count == 4 && appScripts.Any(s => s.EndsWith("SET DEFAULT 2", StringComparison.Ordinal)),
+            $"AppCore change detection must include default replacement and preserve all actions: {string.Join(" | ", appScripts)}");
+    }
+
+    private static void VerifyCommentChanges()
+    {
+        var table = new Table { Schema = "scope", Name = "items" };
+        foreach (var type in new[] { DatabaseType.Postgres, DatabaseType.Oracle, DatabaseType.KingbaseES })
+        {
+            var interpreter = DbInterpreterHelper.GetDbInterpreter(type, new ConnectionInfo(), new DbInterpreterOption());
+            var oldColumn = new TableDesignColumn { Name = "label", DataType = "varchar(30)", Comment = "old" };
+            var newColumn = new TableDesignColumn { Name = "label", DataType = "varchar(30)", Comment = "new 'comment'" };
+            var scripts = new List<string>();
+            DefaultTableDesignService.BuildColumnChanges(interpreter, scripts, table, oldColumn, newColumn);
+            Check(scripts.Count == 1 && scripts[0].StartsWith("COMMENT ON COLUMN", StringComparison.Ordinal)
+                && scripts[0].Contains("new ''comment''", StringComparison.Ordinal) && scripts[0].Contains("scope", StringComparison.Ordinal),
+                $"{type} comment updates must be emitted and escaped: {string.Join(" | ", scripts)}");
+            newColumn.Comment = "";
+            scripts.Clear();
+            DefaultTableDesignService.BuildColumnChanges(interpreter, scripts, table, oldColumn, newColumn);
+            Check(scripts.Count == 1 && scripts[0].EndsWith("IS NULL", StringComparison.Ordinal),
+                $"{type} comment clearing must emit COMMENT ... IS NULL.");
+        }
+
+        var sqlServer = DbInterpreterHelper.GetDbInterpreter(DatabaseType.SqlServer, new ConnectionInfo(), new DbInterpreterOption());
+        var oldSqlServer = new TableDesignColumn { Name = "label", DataType = "nvarchar(30)", Comment = "old" };
+        var newSqlServer = new TableDesignColumn { Name = "label", DataType = "nvarchar(30)", Comment = "new" };
+        var sqlScripts = new List<string>();
+        DefaultTableDesignService.BuildColumnChanges(sqlServer, sqlScripts, table, oldSqlServer, newSqlServer);
+        Check(sqlScripts.Count == 1 && sqlScripts[0].Contains("sp_updateextendedproperty")
+            && sqlScripts[0].Contains("sp_addextendedproperty"), "SQL Server comment update must add or update MS_Description.");
+        newSqlServer.Comment = "";
+        sqlScripts.Clear();
+        DefaultTableDesignService.BuildColumnChanges(sqlServer, sqlScripts, table, oldSqlServer, newSqlServer);
+        Check(sqlScripts.Count == 1 && sqlScripts[0].Contains("sp_dropextendedproperty"),
+            "SQL Server comment clearing must drop the extended property.");
+
+        var mysql = DbInterpreterHelper.GetDbInterpreter(DatabaseType.MySql, new ConnectionInfo(), new DbInterpreterOption());
+        var oldMySql = new TableDesignColumn
+        {
+            Name = "label", DataType = "varchar(30)", NativeColumnType = "varchar(30)",
+            ColumnExtra = "", IsNullable = true, Comment = "old",
+        };
+        var newMySql = new TableDesignColumn
+        {
+            Name = "label", DataType = "varchar(30)", NativeColumnType = "varchar(30)",
+            ColumnExtra = "", IsNullable = true, Comment = "",
+        };
+        var mysqlScripts = new List<string>();
+        DefaultTableDesignService.BuildColumnChanges(mysql, mysqlScripts, table, oldMySql, newMySql);
+        Check(mysqlScripts.Count == 1 && mysqlScripts[0].Contains("MODIFY COLUMN")
+            && mysqlScripts[0].Contains("COMMENT ''", StringComparison.Ordinal),
+            $"MySQL comment clearing must use a complete column definition: {string.Join(" | ", mysqlScripts)}");
+    }
+
+    private static void VerifyCharsetAndComputedChanges()
+    {
+        var table = new Table { Schema = "scope", Name = "test" };
+        var mysql = DbInterpreterHelper.GetDbInterpreter(DatabaseType.MySql, new ConnectionInfo(), new DbInterpreterOption());
+        var oldColumn = new TableDesignColumn
+        {
+            Name = "label", DataType = "varchar", MaxLength = 30, NativeColumnType = "varchar(30)",
+            CharacterSet = "utf8mb4", Collation = "utf8mb4_general_ci",
+        };
+        var newColumn = new TableDesignColumn
+        {
+            Name = "label", DataType = "varchar", MaxLength = 30, NativeColumnType = "varchar(30)",
+            CharacterSet = "utf8mb4", Collation = "utf8mb4_0900_ai_ci",
+        };
+        var statements = new List<string>();
+        DefaultTableDesignService.BuildColumnChanges(mysql, statements, table, oldColumn, newColumn);
+        Check(statements.Count == 1 && statements[0].Contains("MODIFY COLUMN `label` varchar(30)")
+            && statements[0].Contains("COLLATE `utf8mb4_0900_ai_ci`")
+            && !statements[0].Contains("utf8mb4_general_ci"),
+            "A collation-only edit must generate MODIFY COLUMN with the new collation: " + string.Join(";", statements));
+
+        var postgres = DbInterpreterHelper.GetDbInterpreter(DatabaseType.Postgres, new ConnectionInfo(), new DbInterpreterOption());
+        bool rejectedCharset = false;
+        try
+        {
+            DefaultTableDesignService.BuildColumnChanges(postgres, new List<string>(), table, oldColumn, newColumn);
+        }
+        catch (NotSupportedException)
+        {
+            rejectedCharset = true;
+        }
+        Check(rejectedCharset, "Unsupported charset changes must be rejected instead of silently reporting no changes.");
+
+        var computedOld = new TableDesignColumn { Name = "total", DataType = "numeric", ComputeExp = "price * qty" };
+        var computedNew = new TableDesignColumn { Name = "total", DataType = "numeric", ComputeExp = "price * quantity" };
+        bool rejectedComputed = false;
+        try
+        {
+            DefaultTableDesignService.BuildColumnChanges(postgres, new List<string>(), table, computedOld, computedNew);
+        }
+        catch (NotSupportedException)
+        {
+            rejectedComputed = true;
+        }
+        Check(rejectedComputed, "Editing an existing computed expression must not be silently ignored.");
+    }
+
     private static async Task VerifySqliteCreateAndUnsupportedAlterAsync()
     {
         var folder = Directory.CreateTempSubdirectory();
@@ -438,6 +594,55 @@ internal static class TableDesignerChecks
             await designer.SaveCommand.ExecuteAsync(designer.PreparedPreview);
             await using var savedDraft = new SqliteCommand("SELECT draft FROM items WHERE id=1", db);
             Check((string?)await savedDraft.ExecuteScalarAsync() == "second", "A new VM preview can be applied and must contain the updated default.");
+
+            var createVm = new TableDesignerViewModel(service);
+            Check(await createVm.LoadAsync("sqlite-design", file, "created_items", null, isNew: true),
+                "New-table designer should open an empty draft.");
+            createVm.Columns.Add(new TableDesignColumn { Name = "id", DataType = "INTEGER" });
+            createVm.Columns.Add(new TableDesignColumn { Name = "label", DataType = "TEXT" });
+            await createVm.GeneratePreviewCommand.ExecuteAsync(null);
+            await createVm.SaveCommand.ExecuteAsync(createVm.PreparedPreview);
+            Check(!createVm.IsNew && createVm.Columns.Count == 2 && createVm.TableName == "created_items",
+                $"Successful CREATE must reload the existing table instead of retaining new-table state: {createVm.StatusMessage}");
+
+            createVm.Columns.Add(new TableDesignColumn { Name = "note", DataType = "TEXT" });
+            await createVm.GeneratePreviewCommand.ExecuteAsync(null);
+            Check(createVm.PreviewScript.Contains("ADD", StringComparison.OrdinalIgnoreCase)
+                && !createVm.PreviewScript.TrimStart().StartsWith("CREATE TABLE", StringComparison.OrdinalIgnoreCase),
+                $"A second save after CREATE must generate ALTER rather than duplicate CREATE. status={createVm.StatusMessage}; preview={createVm.PreviewScript}; prepared={createVm.PreparedPreview?.ErrorMessage}");
+            await createVm.SaveCommand.ExecuteAsync(createVm.PreparedPreview);
+            Check(!createVm.HasChanges && createVm.Columns.Count == 3, "The ALTER after CREATE should reload all three columns.");
+
+            var noteColumn = createVm.Columns.Single(c => c.Name == "note");
+            createVm.RemoveColumnCommand.Execute(noteColumn);
+            await createVm.GeneratePreviewCommand.ExecuteAsync(null);
+            Check(createVm.PreviewScript.Contains("ALTER TABLE \"created_items\" DROP COLUMN \"note\"", StringComparison.OrdinalIgnoreCase),
+                $"DROP COLUMN must preserve table identity and quote the target: {createVm.PreviewScript}");
+            await createVm.SaveCommand.ExecuteAsync(createVm.PreparedPreview);
+            await using var columns = new SqliteCommand("SELECT COUNT(*) FROM pragma_table_info('created_items') WHERE name='note'", db);
+            Check((long?)await columns.ExecuteScalarAsync() == 0 && createVm.Columns.Count == 2,
+                $"DROP COLUMN should execute and reload the remaining table definition: {createVm.StatusMessage}");
+
+            await using var renameData = new SqliteCommand("INSERT INTO created_items(id, label) VALUES (7, 'keep')", db);
+            await renameData.ExecuteNonQueryAsync();
+            createVm.TableName = "renamed_items";
+            createVm.Columns.Add(new TableDesignColumn { Name = "after_rename", DataType = "TEXT" });
+            await createVm.GeneratePreviewCommand.ExecuteAsync(null);
+            Check(createVm.PreparedPreview is { HasScripts: true }
+                && createVm.PreviewScript.Contains("RENAME TO", StringComparison.OrdinalIgnoreCase)
+                && createVm.PreviewScript.Contains("ALTER TABLE renamed_items ADD", StringComparison.OrdinalIgnoreCase),
+                $"Rename must retain the old baseline and target subsequent DDL at the new name: {createVm.StatusMessage}\n{createVm.PreviewScript}");
+            await createVm.SaveCommand.ExecuteAsync(createVm.PreparedPreview);
+            Check(createVm.TableName == "renamed_items" && createVm.Columns.Count == 3 && !createVm.HasChanges,
+                $"Rename save should reload under the new table name: {createVm.StatusMessage}");
+            await using var renamed = new SqliteCommand("SELECT label || ':' || COALESCE(after_rename, '') FROM renamed_items WHERE id=7", db);
+            Check((string?)await renamed.ExecuteScalarAsync() == "keep:",
+                "Table rename and simultaneous column addition must preserve existing rows.");
+
+            createVm.TableName = "items";
+            await createVm.GeneratePreviewCommand.ExecuteAsync(null);
+            Check(createVm.PreparedPreview is null && createVm.StatusMessage.Contains("已存在", StringComparison.Ordinal),
+                "Renaming onto an existing table must be rejected before any script can be saved.");
 
         }
         finally

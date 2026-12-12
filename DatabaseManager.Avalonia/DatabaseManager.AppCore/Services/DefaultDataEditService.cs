@@ -411,14 +411,28 @@ public class DefaultDataEditService : IDataEditService
         List<TableColumn> columns,
         DataEditRow row)
     {
+        string tableName = interpreter.GetQuotedDbObjectNameWithSchema(table.Schema, table.Name);
+        var dirtyColumns = row.DirtyColumns;
         var includedColumns = columns
-            .Where(c => !c.IsIdentity && !c.IsComputed)
+            .Where(c => !c.IsIdentity && !c.IsComputed
+                && (dirtyColumns.Contains(c.Name) || row.GetValue(c.Name) is not null))
             .ToList();
 
         if (includedColumns.Count == 0)
-            return string.Empty;
+        {
+            if (interpreter.DatabaseType is DatabaseType.Sqlite or DatabaseType.Postgres
+                or DatabaseType.KingbaseES or DatabaseType.SqlServer or DatabaseType.DuckDB)
+            {
+                return $"INSERT INTO {tableName} DEFAULT VALUES;";
+            }
 
-        string tableName = interpreter.GetQuotedDbObjectNameWithSchema(table.Schema, table.Name);
+            // Oracle/DM 不支持 DEFAULT VALUES；优先用非自增列承载 DEFAULT。
+            var defaultColumn = columns.FirstOrDefault(c => !c.IsComputed && !c.IsIdentity)
+                ?? columns.FirstOrDefault(c => !c.IsComputed);
+            if (defaultColumn == null)
+                throw new InvalidOperationException("该表没有可插入的列。");
+            return $"INSERT INTO {tableName} ({interpreter.GetQuotedString(defaultColumn.Name)}) VALUES (DEFAULT);";
+        }
 
         var colNames = string.Join(", ", includedColumns.Select(c => interpreter.GetQuotedString(c.Name)));
 

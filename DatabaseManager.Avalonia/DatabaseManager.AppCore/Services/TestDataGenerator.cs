@@ -64,6 +64,10 @@ public static class TestDataGenerator
                         _ => throw new ArgumentException("未知生成类型。"),
                     };
                 }
+                // 造数规则显式生成所有非只读列，包括按 NullRatio 生成的 NULL。
+                foreach (var column in table.Columns.Where(c => !c.IsReadOnly))
+                    row.DirtyColumns.Add(column.Name);
+
                 // A composite foreign key must come from one parent row, never independent column picks.
                 foreach (var key in keys)
                 {

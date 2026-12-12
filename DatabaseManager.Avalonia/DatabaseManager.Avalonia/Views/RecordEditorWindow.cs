@@ -13,11 +13,13 @@ public sealed class RecordEditorWindow : Window
         Title = "单记录编辑"; Width = 720; Height = 650; WindowStartupLocation = WindowStartupLocation.CenterOwner;
         var panel = new StackPanel { Spacing = 8, Margin = new global::Avalonia.Thickness(16) };
         var boxes = new List<TextBox>();
+        var editedIndexes = new HashSet<int>();
         for (int i = 0; i < tab.Columns.Count; i++)
         {
             int index = i;
             panel.Children.Add(new TextBlock { Text = tab.Columns[i] });
             var box = new TextBox { Text = row[i], AcceptsReturn = true, MinHeight = 45, MaxHeight = 160, IsReadOnly = !tab.IsColumnEditable(i), Classes = { "multiline" } };
+            box.TextChanged += (_, _) => editedIndexes.Add(index);
             boxes.Add(box); panel.Children.Add(box);
             var column = tab.EditableTable?.Columns.FirstOrDefault(c => c.Name.Equals(tab.SourceColumnName(tab.Columns[index]), StringComparison.OrdinalIgnoreCase));
             if (column is not null && DatabaseInterpreter.Utility.DataTypeHelper.IsBinaryType(column.DataType))
@@ -90,7 +92,7 @@ public sealed class RecordEditorWindow : Window
                         _ = Convert.FromHexString(text.StartsWith("0x", StringComparison.OrdinalIgnoreCase) ? text[2..] : text);
                     }
                 }
-                tab.ApplyFormValues(row, boxes.Select(b => b.Text).ToArray()); Close();
+                tab.ApplyFormValues(row, boxes.Select(b => b.Text).ToArray(), editedIndexes); Close();
             }
             catch (Exception ex) { Title = "输入无效：" + ex.Message; }
         };

@@ -73,14 +73,18 @@
                                                 <StackPanel Spacing="2">
                                                     <StackPanel Orientation="Horizontal" Spacing="4">
                                                         <CheckBox IsChecked="{Binding IsSelected, Mode=TwoWay}"
+                                                                  IsEnabled="{Binding IsComparable}"
                                                                   MinWidth="0" Margin="0,0,2,0"
-                                                                  ToolTip.Tip="勾选后参与同步/回滚脚本生成" />
+                                                                  ToolTip.Tip="勾选后参与同步/回滚脚本生成；未完成比较的表不可选择" />
                                                         <TextBlock Text="{Binding TableName}" FontWeight="SemiBold" />
                                                     </StackPanel>
                                                     <StackPanel Orientation="Horizontal" Spacing="8" Opacity="0.8" Margin="22,0,0,0">
                                                         <TextBlock Text="{Binding SourceRecordCount, StringFormat='源:{0}'}" FontSize="11" />
                                                         <TextBlock Text="{Binding TargetRecordCount, StringFormat='目标:{0}'}" FontSize="11" />
                                                     </StackPanel>
+                                                    <TextBlock Text="{Binding ComparisonError}" IsVisible="{Binding HasComparisonError}"
+                                                               Foreground="{DynamicResource AppDangerBrush}" FontSize="11"
+                                                               TextWrapping="Wrap" Margin="22,2,0,0" />
                                                     <StackPanel Orientation="Horizontal" Spacing="8" Margin="22,0,0,0">
                                                         <TextBlock Text="{Binding DifferentCount, StringFormat='差异:{0}'}" Foreground="{DynamicResource AppDangerBrush}" FontSize="11" />
                                                         <TextBlock Text="{Binding OnlyInSourceCount, StringFormat='仅源:{0}'}" Foreground="{DynamicResource AppWarningSoftBrush}" FontSize="11" />

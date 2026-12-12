@@ -9,6 +9,7 @@ using System;
 using System.Collections.Generic;
 using System.Data;
 using System.Data.Common;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text;
@@ -47,50 +48,52 @@ namespace DatabaseManager.Core
         {
             DataCompareResult result = new DataCompareResult();
 
-            var sourceSchemaInfoWithAllTables = await this.sourceDbInterpreter.GetSchemaInfoAsync(new SchemaInfoFilter { DatabaseObjectType = DatabaseObjectType.Table | DatabaseObjectType.ForeignKey });
+            var selectedTables = this.schemaInfo.Tables.ToArray();
+            var tableNames = selectedTables.Select(item => item.Name).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
 
-            var allTables = sourceSchemaInfoWithAllTables.Tables;
-
-            var sortedTables = await TableReferenceHelper.ResortTables(allTables, sourceSchemaInfoWithAllTables.TableForeignKeys, this.sourceDbInterpreter);
-
-            var tableNames = this.schemaInfo.Tables.Select(item => item.Name).ToArray();
-
-            SchemaInfoFilter sourceFilter = new SchemaInfoFilter() { DatabaseObjectType = DatabaseObjectType.Column | DatabaseObjectType.PrimaryKey, TableNames = tableNames };
+            SchemaInfoFilter sourceFilter = new SchemaInfoFilter() { DatabaseObjectType = DatabaseObjectType.Table | DatabaseObjectType.Column | DatabaseObjectType.PrimaryKey, TableNames = tableNames };
             SchemaInfoFilter targetFilter = new SchemaInfoFilter() { DatabaseObjectType = DatabaseObjectType.Table | DatabaseObjectType.Column | DatabaseObjectType.PrimaryKey, TableNames = tableNames };
 
             var sourceSchemaInfo = await this.sourceDbInterpreter.GetSchemaInfoAsync(sourceFilter);
             var targetSchemaInfo = await this.targetDbInterpreter.GetSchemaInfoAsync(targetFilter);
-
-            var tables = sortedTables.Where(item => tableNames.Contains(item.Name)).ToArray();
 
             using (var sourceConnection = this.sourceDbInterpreter.CreateConnection())
             {
                 using (var targetConnnection = this.targetDbInterpreter.CreateConnection())
                 {
                     int count = 0;
-                    int totalTablesCount = tableNames.Count();
+                    int tableCount = selectedTables.Length;
 
-                    int tableCount = tableNames.Length;
-
-                    foreach (var tableName in tableNames)
+                    foreach (var selectedTable in selectedTables)
                     {
+                        string tableName = selectedTable.Name;
                         count++;
 
-                        if (cancellationToken.IsCancellationRequested)
-                        {
-                            break;
-                        }
+                        cancellationToken.ThrowIfCancellationRequested();
 
                         this.Feedback($@"Begin to process table ""{tableName}""({count}/{tableCount}).");
 
-                        Table targetTable = targetSchemaInfo.Tables.FirstOrDefault(item => item.Name == tableName);
+                        Table sourceTable = FindTable(sourceSchemaInfo.Tables, selectedTable, requireSelectedSchema: true);
+                        Table targetTable = FindTable(targetSchemaInfo.Tables, selectedTable, requireSelectedSchema: false);
 
-                        if (targetTable != null)
+                        if (sourceTable == null || targetTable == null)
                         {
-                            Table sourceTable = allTables.FirstOrDefault(item => item.Name == tableName);
+                            const string error = "源表或目标表不存在，或同名表存在 Schema 歧义，无法比较。";
+                            this.Feedback($"Table \"{tableName}\" is missing or ambiguous in source or target, skipped.");
+                            result.Details.Add(new DataCompareResultDetail
+                            {
+                                Order = count,
+                                RequestedTableName = tableName,
+                                SourceTable = sourceTable,
+                                TargetTable = targetTable,
+                                ComparisonError = error,
+                            });
+                            continue;
+                        }
 
+                        {
                             long sourceRecordCount = await this.sourceDbInterpreter.GetTableRecordCountAsync(sourceConnection, sourceTable);
-                            long targetRecordCount = await this.sourceDbInterpreter.GetTableRecordCountAsync(targetConnnection, targetTable);
+                            long targetRecordCount = await this.targetDbInterpreter.GetTableRecordCountAsync(targetConnnection, targetTable);
 
                             this.Feedback($@"Table ""{tableName} has {sourceRecordCount} records.");
 
@@ -98,17 +101,27 @@ namespace DatabaseManager.Core
 
                             result.Details.Add(resultDetail);
 
-                            var sourcePrimaryKey = sourceSchemaInfo.TablePrimaryKeys.FirstOrDefault(item => item.TableName == tableName && item.Schema == sourceTable.Schema);
+                            var sourcePrimaryKey = sourceSchemaInfo.TablePrimaryKeys.FirstOrDefault(item => SameRelation(item.TableName, item.Schema, sourceTable));
 
-                            var targetPrimaryKey = targetSchemaInfo.TablePrimaryKeys.FirstOrDefault(item => item.TableName == tableName);
+                            var targetPrimaryKey = targetSchemaInfo.TablePrimaryKeys.FirstOrDefault(item => SameRelation(item.TableName, item.Schema, targetTable));
 
-                            if (sourcePrimaryKey != null && targetPrimaryKey != null && this.IsPrimaryKeyColumnsAreEqual(sourcePrimaryKey.Columns, targetPrimaryKey.Columns))
+                            if (sourcePrimaryKey == null || targetPrimaryKey == null)
+                            {
+                                resultDetail.ComparisonError = sourcePrimaryKey == null && targetPrimaryKey == null
+                                    ? "源表和目标表都没有主键，无法安全比较。"
+                                    : sourcePrimaryKey == null ? "源表没有主键，无法安全比较。" : "目标表没有主键，无法安全比较。";
+                            }
+                            else if (!this.IsPrimaryKeyColumnsAreEqual(sourcePrimaryKey.Columns, targetPrimaryKey.Columns))
+                            {
+                                resultDetail.ComparisonError = "源表与目标表的主键列或顺序不一致，无法按同一键比较。";
+                            }
+                            else
                             {
                                 var primaryKeyColumns = sourcePrimaryKey.Columns;
                                 int primaryKeyColumnsCount = primaryKeyColumns.Count;
 
-                                var sourceTableColumns = sourceSchemaInfo.TableColumns.Where(item => item.TableName == tableName && item.Schema == sourceTable.Schema).ToList();
-                                var targetTableColumns = targetSchemaInfo.TableColumns.Where(item => item.TableName == tableName && item.Schema == targetTable.Schema).ToList(); ;
+                                var sourceTableColumns = sourceSchemaInfo.TableColumns.Where(item => SameRelation(item.TableName, item.Schema, sourceTable)).ToList();
+                                var targetTableColumns = targetSchemaInfo.TableColumns.Where(item => SameRelation(item.TableName, item.Schema, targetTable)).ToList();
 
                                 resultDetail.SourceTableColumns = sourceTableColumns;
                                 resultDetail.TargetTableColumns = targetTableColumns;
@@ -125,10 +138,11 @@ namespace DatabaseManager.Core
                                 string orderColumns = strColumnNames;
 
                                 string sourcePrimaryKeySql = $"select {strColumnNames} from {this.sourceDbInterpreter.GetQuotedDbObjectNameWithSchema(sourceTable)} order by {orderColumns}";
-                                string targetPrimaryKeySql = $"select {strColumnNames} from {this.sourceDbInterpreter.GetQuotedDbObjectNameWithSchema(targetTable)} order by {orderColumns}";
+                                string targetKeyColumnNames = string.Join(",", this.targetDbInterpreter.GetQuotedColumnNames(keyColumns));
+                                string targetPrimaryKeySql = $"select {targetKeyColumnNames} from {this.targetDbInterpreter.GetQuotedDbObjectNameWithSchema(targetTable)} order by {targetKeyColumnNames}";
 
                                 DataTable sourcePrimaryKeyDataTable = await this.sourceDbInterpreter.GetDataTableAsync(sourceConnection, sourcePrimaryKeySql, cancellationToken);
-                                DataTable targetPrimaryKeyDataTable = await this.sourceDbInterpreter.GetDataTableAsync(targetConnnection, targetPrimaryKeySql, cancellationToken);
+                                DataTable targetPrimaryKeyDataTable = await this.targetDbInterpreter.GetDataTableAsync(targetConnnection, targetPrimaryKeySql, cancellationToken);
 
                                 var groupedPrimaryKeyRows = this.GetGroupedDataRows(sourcePrimaryKeyDataTable.Rows.Cast<DataRow>().ToList(), targetPrimaryKeyDataTable.Rows.Cast<DataRow>().ToList());
 
@@ -156,10 +170,7 @@ namespace DatabaseManager.Core
 
                                     for (int i = 1; i <= pageCount; i++)
                                     {
-                                        if (cancellationToken.IsCancellationRequested)
-                                        {
-                                            break;
-                                        }
+                                        cancellationToken.ThrowIfCancellationRequested();
 
                                         var startEndRowNumber = PaginationHelper.GetStartEndRowNumber(i, pageSize);
 
@@ -173,15 +184,16 @@ namespace DatabaseManager.Core
 
                                         recordsCount += endRowNumber - starRowNumber + 1;
 
-                                        this.Feedback($@"({count}/{totalTablesCount})Reading table ""{tableName}"" {recordsCount}/{total} records.");
+                                        this.Feedback($@"({count}/{tableCount})Reading table ""{tableName}"" {recordsCount}/{total} records.");
 
                                         List<DataRow> keyRows = sameKeyDataRows.Skip((int)(starRowNumber - 1)).Take((int)(endRowNumber - starRowNumber + 1)).ToList();
 
-                                        string whereCondition = GetKeyColumnWhereCondition(this.sourceDbInterpreter, keyRows, keyColumns);
+                                        string sourceWhereCondition = GetKeyColumnWhereCondition(this.sourceDbInterpreter, keyRows, keyColumns);
+                                        string targetWhereCondition = GetKeyColumnWhereCondition(this.targetDbInterpreter, keyRows, keyColumns, targetTableColumns);
 
-                                        DataTable sourceDataTable = await this.sourceDbInterpreter.GetPagedDataTableAsync(sourceConnection, sourceTable, sameTableColumns, null, pageSize, 1, cancellationToken, whereCondition);
+                                        DataTable sourceDataTable = await this.sourceDbInterpreter.GetPagedDataTableAsync(sourceConnection, sourceTable, sameTableColumns, null, pageSize, 1, cancellationToken, sourceWhereCondition);
 
-                                        DataTable targetDataTable = await this.sourceDbInterpreter.GetPagedDataTableAsync(targetConnnection, targetTable, sameTableColumns, null, pageSize, 1, cancellationToken, whereCondition);
+                                        DataTable targetDataTable = await this.targetDbInterpreter.GetPagedDataTableAsync(targetConnnection, targetTable, sameTableColumns, null, pageSize, 1, cancellationToken, targetWhereCondition);
 
                                         (List<DataRow> SameKeyRows, List<DataRow> DifferentKeyRows) res = this.CompareDataTable(sourceDataTable, targetDataTable, keyRows, sameTableColumns, keyColumns);
 
@@ -207,151 +219,135 @@ namespace DatabaseManager.Core
             return result;
         }
 
+        private static bool SameRelation(string name, string schema, Table table)
+            => string.Equals(name, table.Name, StringComparison.OrdinalIgnoreCase)
+               && (string.IsNullOrEmpty(table.Schema) || string.IsNullOrEmpty(schema)
+                   || string.Equals(schema, table.Schema, StringComparison.OrdinalIgnoreCase));
+
+        private static Table FindTable(List<Table> tables, Table selected, bool requireSelectedSchema)
+        {
+            var candidates = tables.Where(item => string.Equals(item.Name, selected.Name, StringComparison.OrdinalIgnoreCase)).ToList();
+            if (candidates.Count == 0)
+                return null;
+
+            var exact = candidates.FirstOrDefault(item => string.Equals(item.Schema, selected.Schema, StringComparison.OrdinalIgnoreCase));
+            if (exact != null)
+                return exact;
+
+            if (requireSelectedSchema && !string.IsNullOrEmpty(selected.Schema))
+                return null;
+
+            // 即使源端未显式指定 Schema，目标存在多个同名表时也不能任取一个。
+            return candidates.Count == 1 ? candidates[0] : null;
+        }
+
         private (List<DataRow> SameKeyRows, List<DataRow> DifferentKeyRows) CompareDataTable(DataTable sourceDataTable, DataTable targetDatatable, List<DataRow> keyRows, List<TableColumn> columns, List<TableColumn> keyColumns)
         {
-            List<DataRow> sameKeyRows = new List<DataRow>();
-            List<DataRow> differentKeyRows = new List<DataRow>();
+            var sameKeyRows = new List<DataRow>();
+            var differentKeyRows = new List<DataRow>();
 
-            List<DataRow> sameRows = sourceDataTable.AsEnumerable().Intersect(targetDatatable.AsEnumerable(), DataRowComparer.Default).ToList();
-
-            foreach (DataRow sameRow in sameRows)
+            foreach (DataRow keyRow in keyRows)
             {
-                string keyValue = this.GetKeyValue(sameRow, keyColumns);
-
-                DataRow keyRow = this.FindKeyRow(keyRows, keyValue, keyColumns);
-
-                if (keyRow != null)
+                DataRow sourceRow = FindRowByKey(sourceDataTable, keyRow, keyColumns);
+                DataRow targetRow = FindRowByKey(targetDatatable, keyRow, keyColumns);
+                if (sourceRow == null || targetRow == null)
                 {
-                    sameKeyRows.Add(keyRow);
-
-                    keyRows.Remove(keyRow);
+                    differentKeyRows.Add(keyRow);
+                    continue;
                 }
-            }
 
-            differentKeyRows.AddRange(keyRows);
+                bool identical = columns.All(column =>
+                {
+                    if (!sourceRow.Table.Columns.Contains(column.Name) || !targetRow.Table.Columns.Contains(column.Name))
+                        return true;
+                    return ValuesEqual(sourceRow[column.Name], targetRow[column.Name]);
+                });
+
+                if (identical)
+                    sameKeyRows.Add(keyRow);
+                else
+                    differentKeyRows.Add(keyRow);
+            }
 
             return (sameKeyRows, differentKeyRows);
         }
 
-        private DataRow FindKeyRow(List<DataRow> rows, string keyValue, List<TableColumn> keyColumns)
+        private static bool KeyValuesEqual(DataRow left, DataRow right, List<TableColumn> keyColumns)
         {
-            foreach (var row in rows)
-            {
-                if (keyValue == this.GetKeyValue(row, keyColumns))
-                {
-                    return row;
-                }
-            }
-
-            return null;
-        }
-
-        private string GetKeyValue(DataRow row, List<TableColumn> keyColumns)
-        {
-            List<string> values = new List<string>();
-
             foreach (var column in keyColumns)
             {
-                values.Add(row[column.Name]?.ToString());
+                object leftValue = left.Table.Columns.Contains(column.Name) ? left[column.Name] : null;
+                object rightValue = right.Table.Columns.Contains(column.Name) ? right[column.Name] : null;
+                if (!ValuesEqual(leftValue, rightValue))
+                    return false;
             }
 
-            return string.Join("_", values);
+            return true;
         }
 
-        public static string GetKeyColumnWhereCondition(DbInterpreter dbInterpreter, List<DataRow> keyRows, List<TableColumn> columns)
+        private static bool IsNumericType(Type type)
+        {
+            return Type.GetTypeCode(type) is TypeCode.Byte or TypeCode.SByte or TypeCode.Int16 or TypeCode.UInt16
+                or TypeCode.Int32 or TypeCode.UInt32 or TypeCode.Int64 or TypeCode.UInt64
+                or TypeCode.Decimal or TypeCode.Double or TypeCode.Single;
+        }
+
+        public static string GetKeyColumnWhereCondition(DbInterpreter dbInterpreter, List<DataRow> keyRows,
+            List<TableColumn> columns, List<TableColumn> valueColumns = null)
         {
             if (keyRows == null || keyRows.Count == 0)
-            {
                 return string.Empty;
-            }
 
-            DatabaseType databaseType = dbInterpreter.DatabaseType;
-
-            Dictionary<string, bool> dictIsCharType = new Dictionary<string, bool>();
-
-            foreach (DataColumn column in keyRows.First().Table.Columns)
+            foreach (DataRow row in keyRows)
             {
-                string columnName = column.ColumnName;
-
-                TableColumn tableColumn = columns.FirstOrDefault(item => item.Name == columnName);
-
-                if (tableColumn != null)
+                foreach (var keyColumn in columns)
                 {
-                    string dataType = tableColumn.DataType;
-
-                    bool isCharType = DataTypeHelper.IsCharType(dataType);
-
-                    dictIsCharType.Add(columnName, isCharType);
+                    object value = row.Table.Columns.Contains(keyColumn.Name) ? row[keyColumn.Name] : null;
+                    if (value == null || value == DBNull.Value)
+                        throw new InvalidOperationException("含 NULL 的主键无法唯一标识一行，已停止生成数据定位条件；请先修正源/目标数据。");
                 }
             }
 
-            int columnCount = columns.Count;
+            var scriptGenerator = DbScriptGeneratorHelper.GetDbScriptGenerator(dbInterpreter);
+            TableColumn ResolveColumn(string name)
+                => valueColumns?.FirstOrDefault(item => string.Equals(item.Name, name, StringComparison.OrdinalIgnoreCase))
+                   ?? columns.First(item => string.Equals(item.Name, name, StringComparison.OrdinalIgnoreCase));
+            string QuoteColumn(string name)
+                => dbInterpreter.GetQuotedString(ResolveColumn(name).Name);
 
-            List<string> singleColumnValues = new List<string>();
-            List<Dictionary<string, string>> rowDatas = new List<Dictionary<string, string>>();
-
-            for (int i = 0; i < keyRows.Count; i++)
+            string FormatValue(TableColumn column, object rawValue)
             {
-                DataRow row = keyRows[i];
-
-                if (columnCount == 1)
-                {
-                    singleColumnValues.Add(row[0]?.ToString());
-                }
-                else
-                {
-                    Dictionary<string, string> dict = new Dictionary<string, string>();
-
-                    foreach (DataColumn column in row.Table.Columns)
-                    {
-                        string columnName = column.ColumnName;
-
-                        dict.Add(columnName, row[columnName]?.ToString());
-                    }
-
-                    rowDatas.Add(dict);
-                }
+                if (rawValue == null || rawValue == DBNull.Value)
+                    return "NULL";
+                object parsed = scriptGenerator.ParseValue(column, rawValue, true);
+                if (parsed is string text && text == "NULL")
+                    return "NULL";
+                return FormatScriptValue(dbInterpreter, column, parsed);
             }
 
-            string condition = null;
-
-            if (columnCount == 1)
+            string BuildPredicate(DataRow row, TableColumn column)
             {
-                string columnName = columns[0].Name;
-
-                bool isCharType = dictIsCharType[columnName];
-
-                string strValues = string.Join(",", singleColumnValues.Select(item => isCharType ? (item == null ? "null" : $"'{item}'") : item));
-
-                string strInOrEqual = keyRows.Count == 1 ? $" = {strValues}" : $" in ({strValues})";
-
-                condition = $"{dbInterpreter.GetQuotedString(columnName)}{strInOrEqual}";
+                object value = row.Table.Columns.Contains(column.Name) ? row[column.Name] : null;
+                string quotedColumn = QuoteColumn(column.Name);
+                return $"{quotedColumn} = {FormatValue(ResolveColumn(column.Name), value)}";
             }
-            else
-            {
-                List<string> rowConditions = new List<string>();
 
-                foreach (Dictionary<string, string> rowData in rowDatas)
+            if (columns.Count == 1)
+            {
+                var column = columns[0];
+                var predicates = keyRows.Select(row =>
                 {
-                    List<string> columnConditions = new List<string>();
+                    object value = row.Table.Columns.Contains(column.Name) ? row[column.Name] : null;
+                    return $"{QuoteColumn(column.Name)} = {FormatValue(ResolveColumn(column.Name), value)}";
+                });
 
-                    foreach (var kp in rowData)
-                    {
-                        string columName = kp.Key;
-                        string value = kp.Value;
-
-                        bool isCharType = dictIsCharType[columName];
-
-                        columnConditions.Add($"{dbInterpreter.GetQuotedString(columName)}{(value == null ? "is" : "=")}{(value == null ? "null" : (isCharType ? $"'{value}'" : value))}");
-                    }
-
-                    rowConditions.Add($"({string.Join(" and ", columnConditions)})");
-                }
-
-                condition = $"({string.Join(" or ", rowConditions)})";
+                return $"where ({string.Join(" or ", predicates)})";
             }
 
-            return $"where {condition}";
+            var rowConditions = keyRows.Select(row =>
+                $"({string.Join(" and ", columns.Select(column => BuildPredicate(row, column)))})");
+
+            return $"where ({string.Join(" or ", rowConditions)})";
         }
 
         private bool IsPrimaryKeyColumnsAreEqual(List<IndexColumn> indexColumns1, List<IndexColumn> indexColumns2)
@@ -365,35 +361,41 @@ namespace DatabaseManager.Core
 
             DataCompareDisplayMode displayMode = this.option.DisplayMode;
 
+            var matchedTargetRows = new HashSet<DataRow>();
+            var sameRows = new List<DataRow>();
+            var onlyInSourceRows = new List<DataRow>();
+            var onlyInTargetRows = new List<DataRow>();
+
+            foreach (DataRow sourceRow in rows1)
+            {
+                DataRow targetRow = rows2.FirstOrDefault(item => !matchedTargetRows.Contains(item)
+                    && KeyValuesEqual(sourceRow, item, sourceRow.Table.Columns.Cast<DataColumn>()
+                        .Select(column => new TableColumn { Name = column.ColumnName }).ToList()));
+
+                if (targetRow == null)
+                {
+                    onlyInSourceRows.Add(sourceRow);
+                }
+                else
+                {
+                    matchedTargetRows.Add(targetRow);
+                    sameRows.Add(sourceRow);
+                }
+            }
+
+            onlyInTargetRows.AddRange(rows2.Where(item => !matchedTargetRows.Contains(item)));
+
             if (displayMode.HasFlag(DataCompareDisplayMode.Different) || displayMode.HasFlag(DataCompareDisplayMode.Indentical))
             {
-                List<DataRow> sameRows = rows1.Intersect(rows2, DataRowComparer.Default).ToList();
-
                 if (sameRows.Count > 0)
-                {
                     dict.Add(DataCompareDisplayMode.Indentical, sameRows);
-                }
             }
 
-            if (displayMode.HasFlag(DataCompareDisplayMode.OnlyInSource))
-            {
-                List<DataRow> onlyInSourceRows = rows1.Except(rows2, DataRowComparer.Default).ToList();
+            if (displayMode.HasFlag(DataCompareDisplayMode.OnlyInSource) && onlyInSourceRows.Count > 0)
+                dict.Add(DataCompareDisplayMode.OnlyInSource, onlyInSourceRows);
 
-                if (onlyInSourceRows.Count > 0)
-                {
-                    dict.Add(DataCompareDisplayMode.OnlyInSource, onlyInSourceRows);
-                }
-            }
-
-            if (displayMode.HasFlag(DataCompareDisplayMode.OnlyInTarget))
-            {
-                List<DataRow> onlyInTargetRows = rows2.Except(rows1, DataRowComparer.Default).ToList();
-
-                if (onlyInTargetRows.Count > 0)
-                {
-                    dict.Add(DataCompareDisplayMode.OnlyInTarget, onlyInTargetRows);
-                }
-            }
+            if (displayMode.HasFlag(DataCompareDisplayMode.OnlyInTarget) && onlyInTargetRows.Count > 0)
+                dict.Add(DataCompareDisplayMode.OnlyInTarget, onlyInTargetRows);
 
             return dict;
         }
@@ -418,7 +420,7 @@ namespace DatabaseManager.Core
             return pagedKeyRows;
         }
 
-        public static async Task<(DataTable Data, Dictionary<int, List<DataCompareValueInfo>> ValueInfos)> GetDifferentData(DbInterpreter sourceDbInterpreter, DbInterpreter targetDbInterpreter, DataCompareResultDetail detail, int pageSize, long pageNumber)
+        public static async Task<(DataTable Data, Dictionary<int, List<DataCompareValueInfo>> ValueInfos)> GetDifferentData(DbInterpreter sourceDbInterpreter, DbInterpreter targetDbInterpreter, DataCompareResultDetail detail, int pageSize, long pageNumber, CancellationToken cancellationToken = default)
         {
             Dictionary<int, List<DataCompareValueInfo>> dictValueInfos = new Dictionary<int, List<DataCompareValueInfo>>();
 
@@ -426,41 +428,41 @@ namespace DatabaseManager.Core
 
             var pagedKeyRows = GetPagedKeyRows(rows, pageSize, pageNumber);
 
-            string whereCondition = DataCompare.GetKeyColumnWhereCondition(sourceDbInterpreter, pagedKeyRows, detail.KeyColumns);
+            string sourceWhere = GetKeyColumnWhereCondition(sourceDbInterpreter, pagedKeyRows, detail.KeyColumns);
+            string targetWhere = GetKeyColumnWhereCondition(targetDbInterpreter, pagedKeyRows, detail.KeyColumns, detail.TargetTableColumns);
 
-            string orderColumns = sourceDbInterpreter.GetQuotedColumnNames(detail.KeyColumns);
+            string sourceOrderColumns = sourceDbInterpreter.GetQuotedColumnNames(detail.KeyColumns);
+            string targetOrderColumns = targetDbInterpreter.GetQuotedColumnNames(detail.KeyColumns);
 
-            DataTable sourceDataTable = await sourceDbInterpreter.GetPagedDataTableAsync(sourceDbInterpreter.CreateConnection(), detail.SourceTable, detail.SameTableColumns, orderColumns, pageSize, 1, whereCondition);
-            DataTable targetDataTable = await sourceDbInterpreter.GetPagedDataTableAsync(targetDbInterpreter.CreateConnection(), detail.TargetTable, detail.SameTableColumns, orderColumns, pageSize, 1, whereCondition);
+            using var sourceConnection = sourceDbInterpreter.CreateConnection();
+            using var targetConnection = targetDbInterpreter.CreateConnection();
+            DataTable sourceDataTable = await sourceDbInterpreter.GetPagedDataTableAsync(sourceConnection, detail.SourceTable, detail.SameTableColumns, sourceOrderColumns, pageSize, 1, cancellationToken, sourceWhere);
+            DataTable targetDataTable = await targetDbInterpreter.GetPagedDataTableAsync(targetConnection, detail.TargetTable, detail.SameTableColumns, targetOrderColumns, pageSize, 1, cancellationToken, targetWhere);
 
-            List<DataCompareDifferentRow> differentRows = new List<DataCompareDifferentRow>();
+            var differentRows = new List<DataCompareDifferentRow>();
+            var dataTable = new DataTable();
 
-            DataTable dataTable = new DataTable();
-
-            for (int i = 0; i < sourceDataTable.Rows.Count; i++)
+            foreach (DataRow keyRow in pagedKeyRows)
             {
-                DataRow sourceRow = sourceDataTable.Rows[i];
-                DataRow targetRow = targetDataTable.Rows[i];
+                DataRow sourceRow = FindRowByKey(sourceDataTable, keyRow, detail.KeyColumns);
+                DataRow targetRow = FindRowByKey(targetDataTable, keyRow, detail.KeyColumns);
+                if (sourceRow == null || targetRow == null)
+                    continue;
 
-                Dictionary<string, (object, object)> dict = new Dictionary<string, (object, object)>();
+                var dict = new Dictionary<string, (object, object)>();
 
                 foreach (var column in detail.SameTableColumns.Where(item => !detail.KeyColumns.Any(t => t.Name == item.Name)))
                 {
                     string columnName = column.Name;
-
                     object sourceValue = sourceRow[columnName];
                     object targetValue = targetRow[columnName];
 
-                    if (!Equals(sourceValue, targetValue))
-                    {
+                    if (!ValuesEqual(sourceValue, targetValue))
                         dict.Add(columnName, (sourceValue, targetValue));
-                    }
                 }
 
-                if (dict.Any())
-                {
-                    differentRows.Add(new DataCompareDifferentRow() { RowIndex = i, KeyRow = pagedKeyRows[i], Details = dict });
-                }
+                if (dict.Count > 0)
+                    differentRows.Add(new DataCompareDifferentRow { RowIndex = sourceDataTable.Rows.IndexOf(sourceRow), KeyRow = keyRow, Details = dict });
             }
 
             foreach (var column in detail.KeyColumns)
@@ -575,7 +577,7 @@ namespace DatabaseManager.Core
 
                 if (detail.OnlyInTargetCount > 0)
                 {
-                    sb.AppendLine(this.GetOnlyInTargetDeleteSql(detail, pageSize));
+                    sb.AppendLine(await this.GetOnlyInTargetDeleteSql(detail, pageSize, cancellationToken));
                 }
 
                 if (detail.DifferentCount > 0)
@@ -596,7 +598,7 @@ namespace DatabaseManager.Core
 
                     this.sourceDbInterpreter.Option.ScriptOutputMode = GenerateScriptOutputMode.WriteToString;
 
-                    DbScriptGenerator dbScriptGenerator = DbScriptGeneratorHelper.GetDbScriptGenerator(this.sourceDbInterpreter);
+                    DbScriptGenerator targetScriptGenerator = DbScriptGeneratorHelper.GetDbScriptGenerator(this.targetDbInterpreter);
 
                     using (var sourceConnection = this.sourceDbInterpreter.CreateConnection())
                     {
@@ -619,9 +621,30 @@ namespace DatabaseManager.Core
 
                             DataTable sourceDataTable = await this.sourceDbInterpreter.GetPagedDataTableAsync(sourceConnection, detail.SourceTable, detail.SourceTableColumns, null, pageSize, 1, cancellationToken, whereCondition);
 
-                            var rows = this.sourceDbInterpreter.ConvertDataTableToDictionaryList(sourceDataTable, detail.TargetTableColumns);
+                            // 只插入双方共有且目标可写的列；值格式化与引用符必须使用目标方言。
+                            var writableTargetColumns = detail.TargetTableColumns
+                                .Where(targetColumn => detail.SameTableColumns.Any(sourceColumn =>
+                                    string.Equals(sourceColumn.Name, targetColumn.Name, StringComparison.OrdinalIgnoreCase))
+                                    && !targetColumn.IsComputed)
+                                .ToList();
+                            var rows = this.sourceDbInterpreter.ConvertDataTableToDictionaryList(sourceDataTable, detail.SourceTableColumns);
+                            foreach (var row in rows)
+                            {
+                                var keys = row.Keys.ToList();
+                                foreach (var key in keys)
+                                {
+                                    var matchingColumn = writableTargetColumns.FirstOrDefault(column => string.Equals(column.Name, key, StringComparison.OrdinalIgnoreCase));
+                                    if (matchingColumn == null)
+                                        row.Remove(key);
+                                    else if (!string.Equals(matchingColumn.Name, key, StringComparison.Ordinal))
+                                    {
+                                        row[matchingColumn.Name] = row[key];
+                                        row.Remove(key);
+                                    }
+                                }
+                            }
 
-                            dbScriptGenerator.AppendDataScripts(sb, detail.TargetTable, detail.TargetTableColumns, new Dictionary<long, List<Dictionary<string, object>>>() { { 1, rows } });
+                            targetScriptGenerator.AppendDataScripts(sb, detail.TargetTable, writableTargetColumns, new Dictionary<long, List<Dictionary<string, object>>>() { { 1, rows } });
 
                             sb.AppendLine();
                         }
@@ -634,7 +657,7 @@ namespace DatabaseManager.Core
             return sb.ToString().Trim();
         }
 
-        private string GetOnlyInTargetDeleteSql(DataCompareResultDetail detail, int pageSize)
+        private async Task<string> GetOnlyInTargetDeleteSql(DataCompareResultDetail detail, int pageSize, CancellationToken cancellationToken)
         {
             StringBuilder sb = new StringBuilder();
 
@@ -642,21 +665,109 @@ namespace DatabaseManager.Core
 
             int total = detail.OnlyInTargetCount;
             long pageCount = PaginationHelper.GetPageCount(total, pageSize);
+            var beforeSync = new DataTable();
+            bool captureAllColumns = detail.TargetTableColumns.Count > 0 && detail.OnlyInTargetBeforeSync == null;
 
-            for (int i = 1; i <= pageCount; i++)
+            using (var targetConnection = this.targetDbInterpreter.CreateConnection())
             {
-                var pagedKeyRows = GetPagedKeyRows(detail.OnlyInTargetKeyRows, pageSize, i);
+                for (int i = 1; i <= pageCount; i++)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    var pagedKeyRows = GetPagedKeyRows(detail.OnlyInTargetKeyRows, pageSize, i);
 
-                string condition = GetKeyColumnWhereCondition(this.targetDbInterpreter, pagedKeyRows, detail.KeyColumns);
+                    string condition = GetKeyColumnWhereCondition(this.targetDbInterpreter, pagedKeyRows, detail.KeyColumns, detail.TargetTableColumns);
 
-                string sql = $"DELETE FROM {this.targetDbInterpreter.GetQuotedString(detail.TargetTable.Name)} {condition};";
+                    if (captureAllColumns)
+                    {
+                        var rows = await this.targetDbInterpreter.GetPagedDataTableAsync(targetConnection, detail.TargetTable,
+                            detail.TargetTableColumns, null, pageSize, 1, cancellationToken, condition);
+                        MergeTable(beforeSync, rows);
+                    }
 
-                sb.AppendLine(sql);
+                    string sql = $"DELETE FROM {this.targetDbInterpreter.GetQuotedDbObjectNameWithSchema(detail.TargetTable)} {condition};";
+
+                    sb.AppendLine(sql);
+                }
             }
+
+            if (captureAllColumns)
+                detail.OnlyInTargetBeforeSync = beforeSync;
 
             this.Feedback($@"End generate DELETE sql for table ""{detail.TargetTable.Name}"".");
 
             return sb.ToString().Trim();
+        }
+
+        private static string FormatScriptValue(DbInterpreter interpreter, TableColumn column, object value)
+        {
+            if (value == null || value == DBNull.Value)
+                return "NULL";
+
+            if (value is byte[] bytes)
+            {
+                string hex = string.Concat(bytes.Select(item => item.ToString("X2", CultureInfo.InvariantCulture)));
+                return interpreter.DatabaseType switch
+                {
+                    DatabaseType.SqlServer => $"0x{hex}",
+                    DatabaseType.MySql => $"X'{hex}'",
+                    DatabaseType.Postgres or DatabaseType.KingbaseES => $"decode('{hex}', 'hex')",
+                    DatabaseType.Oracle or DatabaseType.DM => $"HEXTORAW('{hex}')",
+                    DatabaseType.DuckDB => $"FROM_HEX('{hex}')",
+                    _ => $"X'{hex}'",
+                };
+            }
+
+            return Convert.ToString(value, CultureInfo.InvariantCulture) ?? "NULL";
+        }
+
+        private static DataRow FindRowByKey(DataTable table, DataRow sourceRow, List<TableColumn> keyColumns)
+        {
+            foreach (DataRow row in table.Rows)
+            {
+                if (KeyValuesEqual(sourceRow, row, keyColumns))
+                    return row;
+            }
+            return null;
+        }
+
+        private static bool ValuesEqual(object left, object right)
+        {
+            bool leftNull = left == null || left == DBNull.Value;
+            bool rightNull = right == null || right == DBNull.Value;
+            if (leftNull || rightNull)
+                return leftNull && rightNull;
+            if (left is byte[] leftBytes && right is byte[] rightBytes)
+                return leftBytes.AsSpan().SequenceEqual(rightBytes);
+            if (IsNumericType(left.GetType()) && IsNumericType(right.GetType()))
+            {
+                return decimal.TryParse(Convert.ToString(left, CultureInfo.InvariantCulture), NumberStyles.Any,
+                           CultureInfo.InvariantCulture, out decimal leftNumber)
+                       && decimal.TryParse(Convert.ToString(right, CultureInfo.InvariantCulture), NumberStyles.Any,
+                           CultureInfo.InvariantCulture, out decimal rightNumber)
+                       && leftNumber == rightNumber;
+            }
+            return string.Equals(Convert.ToString(left, CultureInfo.InvariantCulture),
+                Convert.ToString(right, CultureInfo.InvariantCulture), StringComparison.Ordinal);
+        }
+
+        private static void MergeTable(DataTable target, DataTable source)
+        {
+            if (target.Columns.Count == 0)
+            {
+                foreach (DataColumn column in source.Columns)
+                    target.Columns.Add(column.ColumnName, column.DataType);
+            }
+
+            foreach (DataRow sourceRow in source.Rows)
+            {
+                var row = target.NewRow();
+                foreach (DataColumn column in source.Columns)
+                {
+                    if (target.Columns.Contains(column.ColumnName))
+                        row[column.ColumnName] = sourceRow[column];
+                }
+                target.Rows.Add(row);
+            }
         }
 
         private async Task<string> GetDifferentUpdateSql(DataCompareResultDetail detail, int pageSize, CancellationToken cancellationToken)
@@ -669,6 +780,7 @@ namespace DatabaseManager.Core
             long pageCount = PaginationHelper.GetPageCount(total, pageSize);
 
             DbScriptGenerator dbScriptGenerator = DbScriptGeneratorHelper.GetDbScriptGenerator(this.targetDbInterpreter);
+            DataTable beforeSync = null;
 
             using (var sourceConnection = this.sourceDbInterpreter.CreateConnection())
             {
@@ -678,59 +790,52 @@ namespace DatabaseManager.Core
                     {
                         var pagedKeyRows = GetPagedKeyRows(detail.DifferentKeyRows, pageSize, pageNumber);
 
-                        string whereCondition = DataCompare.GetKeyColumnWhereCondition(this.sourceDbInterpreter, pagedKeyRows, detail.KeyColumns);
+                        string sourceWhere = GetKeyColumnWhereCondition(this.sourceDbInterpreter, pagedKeyRows, detail.KeyColumns);
+                        string targetWhere = GetKeyColumnWhereCondition(this.targetDbInterpreter, pagedKeyRows, detail.KeyColumns, detail.TargetTableColumns);
 
-                        string orderColumns = this.sourceDbInterpreter.GetQuotedColumnNames(detail.KeyColumns);
+                        string sourceOrderColumns = this.sourceDbInterpreter.GetQuotedColumnNames(detail.KeyColumns);
+                        string targetOrderColumns = this.targetDbInterpreter.GetQuotedColumnNames(detail.KeyColumns);
 
-                        DataTable sourceDataTable = await this.sourceDbInterpreter.GetPagedDataTableAsync(sourceConnection, detail.SourceTable, detail.SameTableColumns, orderColumns, pageSize, 1, cancellationToken, whereCondition);
-                        DataTable targetDataTable = await this.sourceDbInterpreter.GetPagedDataTableAsync(targetConnection, detail.TargetTable, detail.SameTableColumns, orderColumns, pageSize, 1, cancellationToken, whereCondition);
+                        DataTable sourceDataTable = await this.sourceDbInterpreter.GetPagedDataTableAsync(sourceConnection, detail.SourceTable, detail.SameTableColumns, sourceOrderColumns, pageSize, 1, cancellationToken, sourceWhere);
+                        DataTable targetDataTable = await this.targetDbInterpreter.GetPagedDataTableAsync(targetConnection, detail.TargetTable, detail.SameTableColumns, targetOrderColumns, pageSize, 1, cancellationToken, targetWhere);
+                        if (detail.DifferentTargetBeforeSync == null)
+                            MergeTable(beforeSync ??= new DataTable(), targetDataTable);
 
-                        for (int i = 0; i < sourceDataTable.Rows.Count; i++)
+                        foreach (DataRow sourceRow in sourceDataTable.Rows)
                         {
-                            DataRow sourceRow = sourceDataTable.Rows[i];
-                            DataRow targetRow = targetDataTable.Rows[i];
+                            DataRow targetRow = FindRowByKey(targetDataTable, sourceRow, detail.KeyColumns);
+                            if (targetRow == null)
+                                continue;
 
-                            Dictionary<string, object> dict = new Dictionary<string, object>();
-                            List<string> updateItems = new List<string>();
+                            var updateItems = new List<string>();
 
                             foreach (var column in detail.SameTableColumns.Where(item => !detail.KeyColumns.Any(t => t.Name == item.Name)))
                             {
                                 string columnName = column.Name;
-
                                 object sourceValue = sourceRow[columnName];
                                 object targetValue = targetRow[columnName];
 
-                                if (sourceValue != targetValue)
+                                if (!ValuesEqual(sourceValue, targetValue))
                                 {
-                                    dict.Add(columnName, sourceValue);
+                                    var targetColumn = detail.TargetTableColumns.FirstOrDefault(item => item.Name == columnName) ?? column;
+                                    object parsedValue = sourceValue == null || sourceValue == DBNull.Value
+                                        ? DBNull.Value
+                                        : dbScriptGenerator.ParseValue(targetColumn, sourceValue, true);
+                                    string strValue = FormatScriptValue(this.targetDbInterpreter, targetColumn, parsedValue);
+
+                                    updateItems.Add($"{this.targetDbInterpreter.GetQuotedString(columnName)}={strValue}");
                                 }
                             }
 
-                            if (dict.Any())
-                            {
-                                foreach (var kp in dict)
-                                {
-                                    object value = kp.Value;
-                                    string strValue = null;
+                            if (updateItems.Count == 0)
+                                continue;
 
-                                    if ((value == null || value == DBNull.Value))
-                                    {
-                                        strValue = "null";
-                                    }
-                                    else
-                                    {
-                                        var column = detail.TargetTableColumns.FirstOrDefault(item => item.Name == kp.Key);
+                            var keyRow = sourceRow.Table.NewRow();
+                            foreach (DataColumn dataColumn in sourceRow.Table.Columns)
+                                keyRow[dataColumn.ColumnName] = sourceRow[dataColumn];
 
-                                        strValue = dbScriptGenerator.ParseValue(column, value, true)?.ToString();
-                                    }
-
-                                    updateItems.Add($"{kp.Key}={strValue}");
-                                }
-                            }
-
-                            string keyCondition = DataCompare.GetKeyColumnWhereCondition(this.sourceDbInterpreter, new List<DataRow>() { pagedKeyRows[i] }, detail.KeyColumns);
-
-                            string sql = $"UPDATE {this.targetDbInterpreter.GetQuotedString(detail.TargetTable.Name)} SET {string.Join(",", updateItems)} {keyCondition};";
+                            string keyCondition = GetKeyColumnWhereCondition(this.targetDbInterpreter, new List<DataRow> { keyRow }, detail.KeyColumns, detail.TargetTableColumns);
+                            string sql = $"UPDATE {this.targetDbInterpreter.GetQuotedDbObjectNameWithSchema(detail.TargetTable)} SET {string.Join(",", updateItems)} {keyCondition};";
 
                             sb.AppendLine(sql);
                         }
@@ -739,6 +844,9 @@ namespace DatabaseManager.Core
                     }
                 }
             }
+
+            if (beforeSync != null && detail.DifferentTargetBeforeSync == null)
+                detail.DifferentTargetBeforeSync = beforeSync;
 
             this.Feedback($@"End generate UPDATE sql for table ""{detail.TargetTable.Name}"".");
 
@@ -773,7 +881,7 @@ namespace DatabaseManager.Core
 
                             if (detail.OnlyInTargetCount > 0)
                             {
-                                sb.AppendLine(this.GetOnlyInTargetDeleteSql(detail, pageSize));
+                                sb.AppendLine(await this.GetOnlyInTargetDeleteSql(detail, pageSize, cancellationToken));
                             }
 
                             if (detail.DifferentCount > 0)

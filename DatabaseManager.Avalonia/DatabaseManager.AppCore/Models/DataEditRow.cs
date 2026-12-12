@@ -145,7 +145,7 @@ public class DataEditRow : INotifyPropertyChanged
         _values[index] = normalized;
 
         bool changed = !Equals(original, normalized);
-        if (changed)
+        if (State == DataRowState.Added || changed)
         {
             DirtyColumns.Add(column.Name);
             if (State == DataRowState.Unchanged)
@@ -156,10 +156,11 @@ public class DataEditRow : INotifyPropertyChanged
         else
         {
             DirtyColumns.Remove(column.Name);
-            if (DirtyColumns.Count == 0 && State == DataRowState.Modified)
-            {
-                State = DataRowState.Unchanged;
-            }
+        }
+
+        if (State != DataRowState.Added && DirtyColumns.Count == 0 && State == DataRowState.Modified)
+        {
+            State = DataRowState.Unchanged;
         }
     }
 

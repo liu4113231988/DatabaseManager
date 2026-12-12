@@ -17,7 +17,13 @@ public partial class DataCompareResultItem : ObservableObject
     public int Order => Detail.Order;
 
     /// <summary>表名。</summary>
-    public string TableName => Detail.SourceTable?.Name ?? string.Empty;
+    public string TableName => Detail.SourceTable?.Name ?? Detail.TargetTable?.Name ?? Detail.RequestedTableName ?? string.Empty;
+
+    public bool IsComparable => Detail.IsComparable;
+
+    public bool HasComparisonError => !IsComparable;
+
+    public string ComparisonError => Detail.ComparisonError ?? string.Empty;
 
     /// <summary>源库记录数。</summary>
     public long SourceRecordCount => Detail.SourceTableRecordCount;
@@ -38,7 +44,7 @@ public partial class DataCompareResultItem : ObservableObject
     public int IdenticalCount => Detail.IdenticalCount;
 
     /// <summary>是否完全一致。</summary>
-    public bool IsIdentical => Detail.IsIndentical;
+    public bool IsIdentical => IsComparable && Detail.IsIndentical;
 
     /// <summary>是否选中（用于选择性生成/应用同步脚本）。</summary>
     [ObservableProperty]
@@ -47,6 +53,7 @@ public partial class DataCompareResultItem : ObservableObject
     public DataCompareResultItem(DataCompareResultDetail detail)
     {
         Detail = detail;
+        IsSelected = detail.IsComparable;
     }
 }
 

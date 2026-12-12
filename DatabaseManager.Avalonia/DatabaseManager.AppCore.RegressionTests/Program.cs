@@ -202,6 +202,7 @@ static class Program
         ExcelMigrationChecks.Run();
         WordExportChecks.Run();
         QueryConnectionContextChecks.RunAsync().GetAwaiter().GetResult();
+        QueryResultContextChecks.RunAsync().GetAwaiter().GetResult();
         DatabaseDeletionChecks.RunAsync().GetAwaiter().GetResult();
         DatabaseManagementChecks.RunAsync().GetAwaiter().GetResult();
         VerifyConnectionInputs();
@@ -223,6 +224,9 @@ static class Program
         TransferOutcomeChecks.RunAsync().GetAwaiter().GetResult();
         ImportMappingChecks.RunAsync().GetAwaiter().GetResult();
         RowEditConcurrencyChecks.RunAsync().GetAwaiter().GetResult();
+        DataCompareContextChecks.RunAsync().GetAwaiter().GetResult();
+        DataCompareSqlChecks.RunAsync().GetAwaiter().GetResult();
+        TaskOutcomeChecks.RunAsync().GetAwaiter().GetResult();
         PostgresP0Checks.RunAsync().GetAwaiter().GetResult();
         if (Environment.GetEnvironmentVariable("DBM_TEST_TEMP_DATABASES") == "1")
         {

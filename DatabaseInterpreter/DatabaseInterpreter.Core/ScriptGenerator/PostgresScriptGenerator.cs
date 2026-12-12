@@ -143,46 +143,45 @@ namespace DatabaseInterpreter.Core
 
         public override Script AlterTableColumn(Table table, TableColumn newColumn, TableColumn oldColumn)
         {
-            string alter = "";
+            if (!string.IsNullOrEmpty(newColumn.ComputeExp))
+            {
+                string rebuild = this.DropTableColumn(oldColumn).Content;
+                rebuild += $"{Environment.NewLine}{this.AddTableColumn(table, newColumn).Content}";
+                return new AlterDbObjectScript<TableColumn>(rebuild);
+            }
 
             string newDataType = this.dbInterpreter.ParseDataType(newColumn);
             string oldDataType = this.dbInterpreter.ParseDataType(oldColumn);
+            string tableName = this.GetQuotedFullTableName(table);
+            string columnName = this.GetQuotedString(newColumn.Name);
+            string prefix = $"ALTER TABLE {tableName} ALTER COLUMN {columnName}";
+            var statements = new List<string>();
 
-            if (!string.IsNullOrEmpty(newColumn.ComputeExp))
-            {
-                alter = this.DropTableColumn(oldColumn).Content;
-
-                alter += $"{Environment.NewLine}{this.AddTableColumn(table, newColumn).Content}";
-
-                return new AlterDbObjectScript<TableColumn>(alter);
-            }
+            // 类型转换可能受旧默认值影响，先删除；完成类型变更后再设置新值。
+            if (newDataType != oldDataType && !string.IsNullOrEmpty(oldColumn.DefaultValue))
+                statements.Add($"{prefix} DROP DEFAULT");
 
             if (newDataType != oldDataType)
-            {
-                alter = $"TYPE {newDataType}";
-            }
+                statements.Add($"{prefix} TYPE {newDataType}");
 
             if (newColumn.IsNullable && !oldColumn.IsNullable)
-            {
-                alter = "DROP NOT NULL";
-            }
+                statements.Add($"{prefix} DROP NOT NULL");
 
             if (!newColumn.IsNullable && oldColumn.IsNullable)
+                statements.Add($"{prefix} SET NOT NULL");
+
+            bool defaultChanged = oldColumn.DefaultValue != newColumn.DefaultValue;
+            bool restoreDroppedDefault = newDataType != oldDataType && !string.IsNullOrEmpty(oldColumn.DefaultValue)
+                && oldColumn.DefaultValue == newColumn.DefaultValue;
+            if (defaultChanged || restoreDroppedDefault)
             {
-                alter = "SET NOT NULL";
+                if (string.IsNullOrEmpty(newColumn.DefaultValue))
+                    statements.Add($"{prefix} DROP DEFAULT");
+                else
+                    statements.Add($"{prefix} SET DEFAULT {newColumn.DefaultValue}");
             }
 
-            if (!string.IsNullOrEmpty(newColumn.DefaultValue) && string.IsNullOrEmpty(oldColumn.DefaultValue))
-            {
-                alter = $"SET DEFAULT {newColumn.DefaultValue}";
-            }
-
-            if (string.IsNullOrEmpty(newColumn.DefaultValue) && !string.IsNullOrEmpty(oldColumn.DefaultValue))
-            {
-                alter = "DROP DEFAULT";
-            }
-
-            return new AlterDbObjectScript<TableColumn>($"ALTER TABLE {this.GetQuotedString(table.Name)} ALTER COLUMN {this.GetQuotedString(newColumn.Name)} {alter};");
+            return new AlterDbObjectScript<TableColumn>(string.Join(Environment.NewLine, statements.Select(sql => sql + ";")));
         }
 
         public override Script SetTableColumnComment(Table table, TableColumn column, bool isNew = true)
@@ -192,7 +191,7 @@ namespace DatabaseInterpreter.Core
 
         public override Script DropTableColumn(TableColumn column)
         {
-            return new DropDbObjectScript<TableColumn>($"ALTER TABLE {this.GetQuotedString(column.TableName)} DROP COLUMN {this.GetQuotedString(column.Name)};");
+            return new DropDbObjectScript<TableColumn>($"ALTER TABLE {this.GetQuotedFullTableName(column)} DROP COLUMN {this.GetQuotedString(column.Name)};");
         }
 
         public override Script AddPrimaryKey(TablePrimaryKey primaryKey)

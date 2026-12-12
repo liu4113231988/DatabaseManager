@@ -432,14 +432,29 @@ public class DefaultTableDesignService : ITableDesignService
             {
                 baseline = design.Baseline;
                 if (baseline is null || baseline.ConnectionName != connectionName || baseline.Endpoint != endpoint
-                    || baseline.DatabaseName != databaseName || baseline.TableName != design.Name
+                    || baseline.DatabaseName != databaseName
                     || (baseline.Schema ?? "") != (design.Schema ?? ""))
                     throw new InvalidOperationException(DriftMessage);
 
                 var current = await LoadTableAsync(connectionName, databaseName, baseline.TableName, baseline.Schema,
                     isNew: false, cancellationToken);
                 RequireBaseline(current, baseline);
-                scriptContents = BuildAlterScripts(interpreter, scriptGenerator, current.Design, design);
+
+                bool isRename = !TableDesignCapabilities.NameComparer(interpreter.DatabaseType)
+                    .Equals(baseline.TableName, design.Name);
+                if (isRename)
+                {
+                    await EnsureRenameTargetAvailableAsync(interpreter, baseline, design.Name, cancellationToken);
+                    var oldTable = ToTable(current.Design);
+                    AddScript(scriptContents = new List<string>(), scriptGenerator.RenameTable(oldTable, design.Name));
+                    // 改名完成后，同批次的删除约束/索引等操作必须指向新表名。
+                    current.Design.Name = design.Name;
+                    scriptContents.AddRange(BuildAlterScripts(interpreter, scriptGenerator, current.Design, design));
+                }
+                else
+                {
+                    scriptContents = BuildAlterScripts(interpreter, scriptGenerator, current.Design, design);
+                }
             }
 
             string delimiter = interpreter.ScriptsDelimiter;
@@ -541,6 +556,22 @@ public class DefaultTableDesignService : ITableDesignService
     }
 
     private const string DriftMessage = "表结构或连接已变化，或缺少原始结构。未执行任何变更；请重新打开表设计器后再修改。";
+
+    private static async Task EnsureRenameTargetAvailableAsync(DbInterpreter interpreter,
+        TableDesignBaseline baseline, string newName, CancellationToken cancellationToken)
+    {
+        var filter = new SchemaInfoFilter { Schema = baseline.Schema, TableNames = new[] { newName } };
+        using var db = interpreter.CreateConnection();
+        await db.OpenAsync(cancellationToken);
+        var tables = await interpreter.GetTablesAsync(db, filter);
+        var comparer = TableDesignCapabilities.NameComparer(interpreter.DatabaseType);
+        if (tables.Any(table => comparer.Equals(table.Name, newName)
+            && (string.IsNullOrEmpty(baseline.Schema) || string.IsNullOrEmpty(table.Schema)
+                || string.Equals(table.Schema, baseline.Schema, StringComparison.OrdinalIgnoreCase))))
+        {
+            throw new InvalidOperationException($"目标表 {newName} 已存在；重命名不会覆盖或合并另一张表。");
+        }
+    }
 
     private static void RequireBaseline(TableDesignLoadResult current, TableDesignBaseline baseline)
     {
@@ -940,17 +971,25 @@ public class DefaultTableDesignService : ITableDesignService
         bool commentChanged = oldCol.Comment != newCol.Comment;
         bool nullableChanged = oldCol.IsNullable != newCol.IsNullable;
         bool identityChanged = oldCol.IsIdentity != newCol.IsIdentity;
+        bool charsetChanged = !string.Equals(oldCol.CharacterSet ?? string.Empty, newCol.CharacterSet ?? string.Empty, StringComparison.OrdinalIgnoreCase)
+            || !string.Equals(oldCol.Collation ?? string.Empty, newCol.Collation ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+        bool computedExpressionChanged = !string.Equals(oldCol.ComputeExp ?? string.Empty, newCol.ComputeExp ?? string.Empty, StringComparison.OrdinalIgnoreCase)
+            || oldCol.IsComputedPersisted != newCol.IsComputedPersisted;
         string oldType = interpreter.ParseDataType(previous);
         string newType = interpreter.ParseDataType(next);
         // SQLite type declarations are case-insensitive; other dialects can have quoted type names.
         var typeComparison = interpreter.DatabaseType == DatabaseType.Sqlite
             ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
         bool typeChanged = !string.Equals(oldType, newType, typeComparison);
-        if (!(defaultChanged || commentChanged || typeChanged || nullableChanged || identityChanged))
+        if (!(defaultChanged || commentChanged || typeChanged || nullableChanged || identityChanged || charsetChanged || computedExpressionChanged))
             return;
 
         var dialect = interpreter.DatabaseType;
         var label = $"{table.Schema}.{table.Name}.{newCol.Name}";
+        if (computedExpressionChanged)
+            throw new NotSupportedException($"{label}：不直接修改现有计算列的表达式或持久化属性，请使用对应数据库的专用 DDL。");
+        if (charsetChanged && !TableDesignCapabilities.SupportsColumnCharset(dialect))
+            throw new NotSupportedException($"{label}：当前方言不支持通过表设计器修改列字符集或排序规则。");
         if (identityChanged)
             throw new NotSupportedException($"{label}：表设计器不直接切换现有列的自增属性，请使用对应数据库的专用 DDL。");
         if ((previous.IsIdentity || previous.IsComputed || oldCol.GeneratedAlways) && (defaultChanged || typeChanged || nullableChanged))
@@ -990,16 +1029,17 @@ public class DefaultTableDesignService : ITableDesignService
                     scripts.Add($"ALTER TABLE {qualified} ADD {(constraint is null ? "" : $"CONSTRAINT {QuoteIdentifier(interpreter, constraint)} ")}DEFAULT ({newDefault}) FOR {col}");
                 break;
             case DatabaseType.MySql:
-                if (typeChanged || nullableChanged || commentChanged)
+                if (typeChanged || nullableChanged || commentChanged || charsetChanged)
                 {
                     if (!CanModifyMySqlColumn(oldCol.ColumnExtra) || string.IsNullOrEmpty(oldCol.NativeColumnType))
                         throw new NotSupportedException($"{label}：此 MySQL 列含特殊属性，请使用完整的 MODIFY COLUMN DDL，以免丢失属性。");
                     string type = typeChanged ? newType : oldCol.NativeColumnType;
-                    bool hasCharset = !string.IsNullOrEmpty(oldCol.CharacterSet) &&
+                    bool hasCharset = !string.IsNullOrEmpty(newCol.CharacterSet) &&
                         (!typeChanged || DatabaseInterpreter.Utility.DataTypeHelper.IsCharType(next.DataType, dialect)
                             || DatabaseInterpreter.Utility.DataTypeHelper.IsTextType(next.DataType));
                     string character = hasCharset
-                        ? $" CHARACTER SET {QuoteIdentifier(interpreter, oldCol.CharacterSet!)} COLLATE {QuoteIdentifier(interpreter, oldCol.Collation!)}"
+                        ? $" CHARACTER SET {QuoteIdentifier(interpreter, newCol.CharacterSet!)}"
+                            + (string.IsNullOrEmpty(newCol.Collation) ? "" : $" COLLATE {QuoteIdentifier(interpreter, newCol.Collation)}")
                         : "";
                     scripts.Add($"ALTER TABLE {qualified} MODIFY COLUMN {col} {type}{character}" +
                         (newCol.IsNullable ? " NULL" : " NOT NULL") +

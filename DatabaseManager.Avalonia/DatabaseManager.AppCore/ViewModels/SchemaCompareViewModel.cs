@@ -128,7 +128,9 @@ public partial class SchemaCompareViewModel : ToolViewModelBase
         BeginBusy();
         StatusMessage = string.Empty;
         Logs.Clear();
+        _context = null;
         DifferenceRoots.Clear();
+        SelectedDifference = null;
 
         try
         {
@@ -145,6 +147,9 @@ public partial class SchemaCompareViewModel : ToolViewModelBase
                 SelectedObjectType.Value,
                 progress,
                 BusyToken);
+
+            if (!string.IsNullOrWhiteSpace(context.ErrorMessage))
+                throw new InvalidOperationException(context.ErrorMessage);
 
             _context = context;
 
@@ -165,6 +170,8 @@ public partial class SchemaCompareViewModel : ToolViewModelBase
         }
         catch (Exception ex)
         {
+            _context = null;
+            DifferenceRoots.Clear();
             StatusMessage = $"对比失败：{ex.Message}";
             AppendLog(StatusMessage);
         }

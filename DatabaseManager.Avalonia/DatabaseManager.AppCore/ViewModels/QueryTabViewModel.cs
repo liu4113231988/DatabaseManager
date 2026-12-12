@@ -80,6 +80,17 @@ public partial class QueryTabViewModel : ViewModelBase
     [ObservableProperty]
     private string _connectionName = string.Empty;
 
+    partial void OnConnectionNameChanged(string value)
+    {
+        if (_resultContext is not null || IsExecuting)
+        {
+            InvalidateResultContext();
+            ResetEditingState();
+            if (IsExecuting)
+                _executionCts?.Cancel();
+        }
+    }
+
     public ObservableCollection<string> AvailableDatabases { get; } = new();
 
     /// <summary>标签独立的执行上下文；已有结果不会随切库成为新库的可编辑数据。</summary>
@@ -100,6 +111,7 @@ public partial class QueryTabViewModel : ViewModelBase
             }
             if (SetProperty(ref _databaseName, value))
             {
+                InvalidateResultContext();
                 ResetEditingState();
                 EditReadOnlyReason = "数据库已切换，请重新执行查询后编辑结果。";
             }
@@ -144,11 +156,14 @@ public partial class QueryTabViewModel : ViewModelBase
         RecalculatePendingChanges();
     }
 
-    public void ApplyFormValues(QueryResultRow row, IReadOnlyList<string?> values)
+    public void ApplyFormValues(QueryResultRow row, IReadOnlyList<string?> values, IReadOnlyCollection<int>? editedIndexes = null)
     {
         if (!IsResultEditable || IsSavingChanges || IsExecuting || !_allRows.Contains(row)) return;
         for (int i = 0; i < Columns.Count && i < values.Count; i++)
+        {
+            if (editedIndexes is not null && !editedIndexes.Contains(i)) continue;
             if (IsColumnEditable(i)) row.SetValue(i, values[i]);
+        }
         RecalculatePendingChanges();
         RefreshPage();
     }
@@ -184,6 +199,7 @@ public partial class QueryTabViewModel : ViewModelBase
             return;
         }
         _displayedSnapshot = value;
+        InvalidateResultContext();
         ResetEditingState();
         ApplyResult(value.Result);
         EditReadOnlyReason = "结果快照只读。";
@@ -295,6 +311,11 @@ public partial class QueryTabViewModel : ViewModelBase
     private string? _editableTableName;
     private string? _editableSchema;
 
+    private QueryExecutionContext? _resultContext;
+    private int _resultVersion;
+
+    private sealed record QueryExecutionContext(string ConnectionName, string DatabaseName, string Sql, string SortSourceSql);
+
     /// <summary>由 UI 注入：保存刷新后在网格中定位指定行（滚动 + 选中）。</summary>
     public Action<QueryResultRow>? RequestLocateRow { get; set; }
 
@@ -384,7 +405,7 @@ public partial class QueryTabViewModel : ViewModelBase
 
     public Task ExecuteWithSqlAsync(string? sqlOverride) => ExecuteWithSqlAsync(sqlOverride, refreshingAfterSave: false);
 
-    private async Task ExecuteWithSqlAsync(string? sqlOverride, bool refreshingAfterSave)
+    private async Task ExecuteWithSqlAsync(string? sqlOverride, bool refreshingAfterSave, string? sortSourceSql = null)
     {
         if (IsExecuting || (IsSavingChanges && !refreshingAfterSave) || _isConfirmingExecution)
             return;
@@ -419,6 +440,7 @@ public partial class QueryTabViewModel : ViewModelBase
         var effectiveSql = parameterizedSql ?? sqlToExecute;
         var connectionName = ConnectionName;
         var databaseName = DatabaseName;
+        var executionContext = new QueryExecutionContext(connectionName, databaseName, effectiveSql, sortSourceSql ?? effectiveSql);
 
         bool production = IsProductionConnection?.Invoke(connectionName) == true;
         bool requiresConfirmation = ((DangerousSqlConfirmationEnabled || production) && IsPotentiallyDestructiveSql(effectiveSql))
@@ -445,10 +467,13 @@ public partial class QueryTabViewModel : ViewModelBase
             }
         }
 
-        bool isSelection = !string.IsNullOrWhiteSpace(sqlOverride);
+        bool isSelection = !refreshingAfterSave && !string.IsNullOrWhiteSpace(sqlOverride);
         IsExecuting = true;
         StatusMessage = isSelection ? "正在执行选中 SQL..." : "正在执行...";
         _executionCts = new CancellationTokenSource();
+        int resultVersion = ++_resultVersion;
+        _resultContext = null;
+        ResetEditingState();
 
         QueryResult? historyResult = null;
         string? historyError = null;
@@ -458,12 +483,15 @@ public partial class QueryTabViewModel : ViewModelBase
             var timeout = Math.Clamp(CommandTimeoutSeconds, 0, 3600);
             var result = await _queryService.ExecuteAsync(connectionName, effectiveSql, _executionCts.Token, timeout, databaseName);
             historyResult = result;
+            if (resultVersion != _resultVersion)
+                return;
+            _resultContext = executionContext;
             await LoadResultSetsAsync(result);
 
             // 执行成功且返回结果集时，尝试启用内联编辑。
             if (HasResult && result.IsSuccess && !result.IsNonQuery && SelectedResultSnapshot?.IsPinned != true && result.ResultSets.Count <= 1 && !isSelection && !result.IsTruncated)
             {
-                await TryEnableEditingAsync();
+                await TryEnableEditingAsync(executionContext, resultVersion);
             }
             else
             {
@@ -472,6 +500,8 @@ public partial class QueryTabViewModel : ViewModelBase
         }
         catch (OperationCanceledException)
         {
+            if (resultVersion != _resultVersion)
+                return;
             StatusMessage = "查询已取消。";
             HasResult = false;
             ShowNoResult = true;
@@ -480,13 +510,15 @@ public partial class QueryTabViewModel : ViewModelBase
         catch (Exception ex)
         {
             historyError = ex.Message;
+            if (resultVersion != _resultVersion)
+                return;
             StatusMessage = $"执行失败：{ex.Message}";
             HasResult = false;
         }
         finally
         {
-            var historyConnectionName = ConnectionName;
-            var historyDatabaseName = DatabaseName;
+            var historyConnectionName = executionContext.ConnectionName;
+            var historyDatabaseName = executionContext.DatabaseName;
             // 历史写入涉及 SQLite 磁盘 I/O，放到线程池，避免阻塞 UI。
             await Task.Run(() => RecordHistory(effectiveSql, historyResult, historyError, historyConnectionName, historyDatabaseName));
             _executionCts?.Dispose();
@@ -966,18 +998,18 @@ public partial class QueryTabViewModel : ViewModelBase
 
     #region 内联编辑
 
-    /// <summary>执行成功后判定结果集能否内联编辑：解析 SQL 定位目标表并校验主键覆盖。</summary>
-    private async Task TryEnableEditingAsync()
+    /// <summary>执行成功后判定结果集能否内联编辑：解析本次执行的 SQL 并校验主键覆盖。</summary>
+    private async Task TryEnableEditingAsync(QueryExecutionContext context, int resultVersion)
     {
         ResetEditingState();
 
-        if (_editService is null || string.IsNullOrWhiteSpace(DatabaseName))
+        if (_editService is null || string.IsNullOrWhiteSpace(context.DatabaseName))
         {
             EditReadOnlyReason = "缺少数据库上下文，结果只读。";
             return;
         }
 
-        var parse = SimpleSelectParser.Parse(SqlText);
+        var parse = SimpleSelectParser.Parse(context.Sql);
         if (!parse.IsSimpleSelect)
         {
             EditReadOnlyReason = $"结果只读：{parse.NotEditableReason}";
@@ -991,7 +1023,10 @@ public partial class QueryTabViewModel : ViewModelBase
             .ToDictionary(g => g.Key, g => g.First().Key, StringComparer.OrdinalIgnoreCase);
 
         var metadata = await _editService.GetTableMetadataAsync(
-            ConnectionName, DatabaseName, parse.TableName!, parse.Schema);
+            context.ConnectionName, context.DatabaseName, parse.TableName!, parse.Schema);
+
+        if (resultVersion != _resultVersion || _resultContext != context)
+            return;
 
         if (!metadata.IsSuccess)
         {
@@ -1029,6 +1064,12 @@ public partial class QueryTabViewModel : ViewModelBase
         IsResultEditable = true;
         string tableLabel = string.IsNullOrEmpty(_editableSchema) ? _editableTableName! : $"{_editableSchema}.{_editableTableName}";
         StatusMessage = $"查询完成，返回 {_allRows.Count} 行（可编辑：{tableLabel}）。";
+    }
+
+    private void InvalidateResultContext()
+    {
+        _resultVersion++;
+        _resultContext = null;
     }
 
     private void ResetEditingState()
@@ -1204,14 +1245,16 @@ public partial class QueryTabViewModel : ViewModelBase
         if (_editService is null || !IsResultEditable || !HasPendingChanges || IsSavingChanges || IsExecuting || _isConfirmingExecution)
             return;
 
-        if (RequiresTargetReselection)
+        if (RequiresTargetReselection || _resultContext is null)
         {
-            StatusMessage = "原连接配置已变更，旧查询结果不能写入新目标。";
+            StatusMessage = "查询结果的执行上下文已失效，请重新执行查询后再保存。";
             return;
         }
 
-        var connectionName = ConnectionName;
-        var databaseName = DatabaseName;
+        var resultContext = _resultContext;
+        int resultVersion = _resultVersion;
+        var connectionName = resultContext.ConnectionName;
+        var databaseName = resultContext.DatabaseName;
         IsSavingChanges = true;
         try
         {
@@ -1223,9 +1266,10 @@ public partial class QueryTabViewModel : ViewModelBase
                     StatusMessage = "已取消保存，数据修改仍待保存。";
                     return;
                 }
-                if (ConnectionName != connectionName || DatabaseName != databaseName)
+                if (resultVersion != _resultVersion || _resultContext != resultContext
+                    || ConnectionName != connectionName || DatabaseName != databaseName)
                 {
-                    StatusMessage = "保存目标已变更，请重新确认。";
+                    StatusMessage = "查询结果或保存目标已变更，本次保存已取消。";
                     return;
                 }
             }
@@ -1236,17 +1280,18 @@ public partial class QueryTabViewModel : ViewModelBase
 
             var tableColumns = _editableTableInfo!.Columns;
 
-            // 新增行：取全部非只读列的当前值生成 INSERT。
+            // 新增行只写入实际编辑过的列；未触碰的列由数据库默认值/生成规则处理。
+            var insertColumns = tableColumns.Select(column => (Column: column, Index: FindDisplayColumnIndex(column.Name)))
+                .Where(entry => entry.Index >= 0 && !entry.Column.IsReadOnly).ToArray();
             foreach (var r in _allRows.Where(r => r.State == DataRowState.Added))
             {
                 var dataRow = new DataEditRow(tableColumns);
-                foreach (var col in tableColumns.Where(c => !c.IsReadOnly))
+                dataRow.MarkAsAdded();
+                foreach (var entry in insertColumns)
                 {
-                    var value = r.GetValue(DisplayNameFor(col.Name));
-                    if (value is not null)
-                    {
-                        dataRow[col.Name] = value;
-                    }
+                    if (!r.DirtyIndexes.Contains(entry.Index))
+                        continue;
+                    dataRow[entry.Column.Name] = r.ValueAt(entry.Index);
                 }
                 inserts.Add(dataRow);
             }
@@ -1289,9 +1334,18 @@ public partial class QueryTabViewModel : ViewModelBase
             }
 
             StatusMessage = "正在保存改动...";
-            if (RequiresTargetReselection || !await _queryService.IsSavedTargetCurrentAsync(connectionName))
+            if (resultVersion != _resultVersion || _resultContext != resultContext
+                || RequiresTargetReselection || ConnectionName != connectionName || DatabaseName != databaseName)
             {
-                StatusMessage = "连接配置已变更，旧查询结果不能写入新目标。请重新连接并查询。";
+                StatusMessage = "连接配置或查询结果已变更，旧查询结果不能写入新目标。请重新连接并查询。";
+                return;
+            }
+
+            bool targetCurrent = await _queryService.IsSavedTargetCurrentAsync(connectionName);
+            if (!targetCurrent || resultVersion != _resultVersion || _resultContext != resultContext
+                || ConnectionName != connectionName || DatabaseName != databaseName)
+            {
+                StatusMessage = "连接配置或查询结果已变更，旧查询结果不能写入新目标。请重新连接并查询。";
                 return;
             }
 
@@ -1390,7 +1444,11 @@ public partial class QueryTabViewModel : ViewModelBase
     /// <summary>重新执行当前查询，并按保存行的主键值在结果中定位（跨页跳转 + 通知 UI 滚动选中）。</summary>
     private async Task RefreshAndLocateAsync(List<Dictionary<string, object?>> keys)
     {
-        await ExecuteWithSqlAsync(null, refreshingAfterSave: true);
+        if (_resultContext is null)
+            return;
+        string resultSql = _resultContext.Sql;
+        string sortSourceSql = _resultContext.SortSourceSql;
+        await ExecuteWithSqlAsync(resultSql, refreshingAfterSave: true, sortSourceSql: sortSourceSql);
 
         if (!HasResult)
         {
@@ -1535,12 +1593,18 @@ public partial class QueryTabViewModel : ViewModelBase
             return;
         }
 
+        if (_resultContext is null)
+        {
+            StatusMessage = "查询结果已失效，请重新执行查询后再排序。";
+            return;
+        }
+
         string sortedSql;
         try
         {
             _serverSortDescending = _serverSortColumnIndex == columnIndex && !_serverSortDescending;
             _serverSortColumnIndex = columnIndex;
-            sortedSql = SqlQueryTransform.AppendOrdinalOrderBy(SqlText, columnIndex + 1, _serverSortDescending);
+            sortedSql = SqlQueryTransform.AppendOrdinalOrderBy(_resultContext.SortSourceSql, columnIndex + 1, _serverSortDescending);
         }
         catch (ArgumentException ex)
         {
@@ -1549,7 +1613,7 @@ public partial class QueryTabViewModel : ViewModelBase
         }
 
         // ORDER BY 列序号是 MySQL/PostgreSQL/SQL Server/Oracle/SQLite 共同支持的语法，避免将显示列名直接拼入 SQL。
-        await ExecuteWithSqlAsync(sortedSql);
+        await ExecuteWithSqlAsync(sortedSql, refreshingAfterSave: false, sortSourceSql: _resultContext.SortSourceSql);
     }
 
     /// <summary>重置视图层（新结果集时调用）。</summary>
@@ -1746,6 +1810,7 @@ public partial class QueryTabViewModel : ViewModelBase
         _allRows.Clear();
         ResetView();
         Rows.Clear();
+        InvalidateResultContext();
         ResetEditingState();
         CurrentPage = 1;
         RefreshPage();
