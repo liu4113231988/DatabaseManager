@@ -171,7 +171,8 @@ namespace DatabaseInterpreter.Core
         #region Alter Table
         public override Script RenameTable(Table table, string newName)
         {
-            return new AlterDbObjectScript<Table>($"RENAME {this.GetQuotedFullTableName(table)} TO {this.GetQuotedString(newName)};");
+            // Oracle 独立 RENAME 语句不允许限定 Schema（ORA-01765），改用 ALTER TABLE 以支持跨 Schema 改名。
+            return new AlterDbObjectScript<Table>($"ALTER TABLE {this.GetQuotedFullTableName(table)} RENAME TO {this.GetQuotedString(newName)};");
         }
 
         public override Script SetTableComment(Table table, bool isNew = true)

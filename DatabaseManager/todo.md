@@ -38,7 +38,7 @@
   - 触发/影响：非默认 Schema 与默认 Schema 存在同名表时，生成的 DELETE/UPDATE 可能命中错误表；保留字或特殊列名还可能导致 SQL 失败。
   - 证据：[DataCompare.cs:652](DatabaseManager.Core/Compare/DataCompare.cs#L652)、[同文件:727–733](DatabaseManager.Core/Compare/DataCompare.cs#L727) 仅引用表名且直接拼接 SET 列名；[DefaultSyncScriptService.cs:364–384](../DatabaseManager.Avalonia/DatabaseManager.AppCore/Services/DefaultSyncScriptService.cs#L364) 的回滚路径同样遗漏 Schema。给定 `audit_schema.orders`，生成 `DELETE FROM "orders" where "id" = 1;`。
   - 修复/验收：所有同步/回滚 DML 使用完整目标对象标识及方言列名引用；覆盖默认/非默认 Schema 同名表、带空格与保留字列名，断言完整 SQL 并在隔离库确认只影响预期对象。
-  - 2026-12-12 回查：同步/回滚已统一限定目标 Schema 并引用列名，另修复键值转义、复合键匹配、目标前像回滚与明细分页；SQLite 含单引号/空格的复合主键及同步、执行、回滚闭环已实测。非默认 Schema 的其他数据库实例验证仍保留。
+  - 2026-12-12 回查：同步/回滚已统一限定目标 Schema 并引用列名，另修复键值转义、复合键匹配、目标前像回滚与明细分页；SQLite 含单引号/空格的复合主键及同步、执行、回滚闭环已实测。INSERT 路径经共享生成器 `AppendDataScripts → GetQuotedFullTableName` 同样限定目标 Schema（无代码改动）。非默认 Schema 的其他数据库实例验证仍保留。
 
 - [x] **AUDIT-04 — 转换预览编辑结果只重建表和列，主外键、索引及其他对象丢失**【2026-12-12 回查并回归】
   - 触发/影响：即使预览后不编辑，也会用不完整 `SchemaInfo` 覆盖完整翻译结果；创建的目标结构可能缺主键、外键、索引、约束、视图等，不能认为“预览通过”等于迁移结构完整。
@@ -72,10 +72,11 @@
   - 证据：[DefaultTableDesignService.cs:506–512](../DatabaseManager.Avalonia/DatabaseManager.AppCore/Services/DefaultTableDesignService.cs#L506) 将 `ToTableColumn(oldCol)` 传给 Drop；[同文件:755–769](../DatabaseManager.Avalonia/DatabaseManager.AppCore/Services/DefaultTableDesignService.cs#L755) 转换未填表标识；[SqliteScriptGenerator.cs:78–80](../DatabaseInterpreter/DatabaseInterpreter.Core/ScriptGenerator/SqliteScriptGenerator.cs#L78) 依赖该标识。实测生成 `ALTER TABLE  DROP COLUMN value;`。
   - 修复/验收：构造删除列对象时保留原表完整身份；SQLite 与其他支持方言验证删除列 SQL 的目标限定、引用规则和实际执行结果。
 
-- [x] **AUDIT-10 — 表重命名使用新名称加载旧结构，无法生成正确差异**【2026-12-12 已修复并通过 SQLite 实测；其他方言待验】
+- [x] **AUDIT-10 — 表重命名使用新名称加载旧结构，无法生成正确差异**【2026-12-12 已修复并通过 SQLite 实测；跨方言生成 SQL 已回归锁定，实库待验】
   - 触发/影响：设计器修改表名后，服务按新名称读取“旧表”；新名不存在时把原列当新增列，新名已存在时还有针对其他表比较的风险。
   - 证据：[TableDesignerViewModel.cs:449–462](../DatabaseManager.Avalonia/DatabaseManager.AppCore/ViewModels/TableDesignerViewModel.cs#L449) 仅传当前名称；[DefaultTableDesignService.cs:323–338](../DatabaseManager.Avalonia/DatabaseManager.AppCore/Services/DefaultTableDesignService.cs#L323) 按该名称加载，导致 [470–475](../DatabaseManager.Avalonia/DatabaseManager.AppCore/Services/DefaultTableDesignService.cs#L470) 重命名判断失去原始身份。实测输出对 `renamed_rows` 的 ADD 列，而非 RENAME。
   - 修复/验收：保留原始名称/Schema 作为结构快照身份，新名称作为变更值；覆盖新名冲突、同时改列、依赖对象和数据保留，不允许落到另一张表。
+  - 2026-12-12 方言回查：新增纯生成回归 `VerifyRenameTableScripts` 断言 Postgres/KingbaseES/Oracle 输出 `ALTER TABLE "schema"."table" RENAME TO "new";`、MySQL 输出 ``ALTER TABLE `schema`.`table` RENAME TO `new`;``。据此修复两处缺陷：MySQL `RenameTable` 漏限定 Schema（非默认 Schema 下同名表会被误改）；Oracle 独立 `RENAME schema.table` 语法不允许限定 Schema（ORA-01765），改为 `ALTER TABLE ... RENAME TO`。SQL Server `sp_rename` 字符串内方括号对象名与新名转义方式仍需实库确认，暂仅锁定关键字段。
 
 - [x] **AUDIT-11 — 新建表保存成功后仍处于 IsNew，列定义被清空**【2026-12-12 已修复并通过 SQLite 实测】
   - 触发/影响：第一次 CREATE 已成功，但回读继续走新表空模板，窗口仍要求新建；后续保存无法形成正常编辑闭环。

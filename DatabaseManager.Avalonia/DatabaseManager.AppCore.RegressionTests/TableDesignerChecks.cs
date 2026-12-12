@@ -21,6 +21,7 @@ internal static class TableDesignerChecks
         await VerifyPartitionCapabilityAsync();
         VerifyNativeDefaultScripts();
         VerifyPostgresCombinedColumnChanges();
+        VerifyRenameTableScripts();
         VerifyCommentChanges();
         VerifyCharsetAndComputedChanges();
         await VerifySqliteCreateAndUnsupportedAlterAsync();
@@ -426,6 +427,37 @@ internal static class TableDesignerChecks
         DefaultTableDesignService.BuildColumnChanges(interpreter, appScripts, table, oldDesign, newDesign);
         Check(appScripts.Count == 4 && appScripts.Any(s => s.EndsWith("SET DEFAULT 2", StringComparison.Ordinal)),
             $"AppCore change detection must include default replacement and preserve all actions: {string.Join(" | ", appScripts)}");
+    }
+
+    private static void VerifyRenameTableScripts()
+    {
+        var table = new Table { Schema = "scope", Name = "orders" };
+        foreach (var type in new[] { DatabaseType.Postgres, DatabaseType.KingbaseES, DatabaseType.Oracle })
+        {
+            var interpreter = DbInterpreterHelper.GetDbInterpreter(type, new ConnectionInfo(), new DbInterpreterOption());
+            var generator = DbScriptGeneratorHelper.GetDbScriptGenerator(interpreter);
+            string sql = generator.RenameTable(table, "renamed").Content;
+            Check(sql == "ALTER TABLE \"scope\".\"orders\" RENAME TO \"renamed\";",
+                $"{type} rename must be schema-qualified and use RENAME TO: {sql}");
+        }
+
+        var mysql = DbInterpreterHelper.GetDbInterpreter(DatabaseType.MySql, new ConnectionInfo(), new DbInterpreterOption());
+        var mysqlGen = DbScriptGeneratorHelper.GetDbScriptGenerator(mysql);
+        string mysqlSql = mysqlGen.RenameTable(table, "renamed").Content;
+        Check(mysqlSql == "ALTER TABLE `scope`.`orders` RENAME TO `renamed`;",
+            $"MySQL rename must qualify the schema and use RENAME TO: {mysqlSql}");
+
+        var sqlite = DbInterpreterHelper.GetDbInterpreter(DatabaseType.Sqlite, new ConnectionInfo(), new DbInterpreterOption());
+        var sqliteGen = DbScriptGeneratorHelper.GetDbScriptGenerator(sqlite);
+        string sqliteSql = sqliteGen.RenameTable(new Table { Name = "orders" }, "renamed").Content;
+        Check(sqliteSql == "ALTER TABLE orders RENAME TO renamed;", $"SQLite rename: {sqliteSql}");
+
+        // SQL Server sp_rename 字符串内的对象名与新名转义方式需实库确认，此处先锁定关键字段。
+        var sqlServer = DbInterpreterHelper.GetDbInterpreter(DatabaseType.SqlServer, new ConnectionInfo(), new DbInterpreterOption());
+        var sqlServerGen = DbScriptGeneratorHelper.GetDbScriptGenerator(sqlServer);
+        string ssSql = sqlServerGen.RenameTable(table, "renamed").Content;
+        Check(ssSql.Contains("sp_rename") && ssSql.Contains("[scope].[orders]") && ssSql.Contains("renamed"),
+            $"SQL Server rename must reference the schema-qualified object: {ssSql}");
     }
 
     private static void VerifyCommentChanges()

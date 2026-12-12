@@ -109,7 +109,7 @@ namespace DatabaseInterpreter.Core
         #region Alter Table
         public override Script RenameTable(Table table, string newName)
         {
-            return new AlterDbObjectScript<Table>($"ALTER TABLE {this.GetQuotedString(table.Name)} RENAME {this.GetQuotedString(newName)};");
+            return new AlterDbObjectScript<Table>($"ALTER TABLE {this.GetQuotedFullTableName(table)} RENAME TO {this.GetQuotedString(newName)};");
         }
 
         public override Script SetTableComment(Table table, bool isNew = true)
