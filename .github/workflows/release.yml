@@ -4,7 +4,7 @@ on:
   push:
     branches: [master]
     # Adding this explicit request starts the approved release, not editing notes.
-    paths: [.github/release-requests/v1.4.4]
+    paths: [.github/release-requests/v1.4.5]
   workflow_dispatch:
     inputs:
       publish:
