@@ -171,6 +171,8 @@ public partial class QueryTabViewModel : ViewModelBase
         row.SetValue(column, value);
         AdjustPendingRowState(previousState, row.State);
         UpdatePendingChangeState();
+        if (_sortColumnIndex == column || _activeFilters.Any(f => f.ColumnIndex == column))
+            RefreshView();
     }
 
     public void ApplyFormValues(QueryResultRow row, IReadOnlyList<string?> values, IReadOnlyCollection<int>? editedIndexes = null)
@@ -237,33 +239,44 @@ public partial class QueryTabViewModel : ViewModelBase
             return;
         }
         string[] columns = Columns.ToArray();
-        var rows = _allRows.ToArray();
+        int version = _snapshotApplyVersion;
+        var rows = CaptureResultValues();
         // 小结果集同步完成（保持命令即时性），大结果集深拷贝到线程池。
         var snapshotRows = rows.Length > AsyncViewThreshold
             ? await Task.Run(() => BuildPinnedRows(rows, columns.Length))
             : BuildPinnedRows(rows, columns.Length);
+        if (version != _snapshotApplyVersion) return;
         var result = new QueryResult
         {
             Columns = columns,
-            Rows = snapshotRows,
+            Rows = snapshotRows.Values,
+            NullCellsByRow = snapshotRows.Nulls,
             RowCount = rows.Length,
         };
         ResultSnapshots.Add(new ResultSnapshot($"固定 {DateTime.Now:HH:mm:ss}", result, true));
         StatusMessage = "已固定独立快照，可切换结果或浮动窗口进行对照。";
     }
 
-    private static IReadOnlyList<IReadOnlyList<string>> BuildPinnedRows(QueryResultRow[] rows, int columnCount)
+    private ReadOnlyMemory<object?>[] CaptureResultValues()
+        => _allRows.Select(row => row.CaptureValues()).ToArray();
+
+    private static (IReadOnlyList<string>[] Values, System.Collections.BitArray?[] Nulls)
+        BuildPinnedRows(ReadOnlyMemory<object?>[] rows, int columnCount)
     {
         var result = new IReadOnlyList<string>[rows.Length];
+        var nulls = new System.Collections.BitArray?[rows.Length];
         for (int r = 0; r < rows.Length; r++)
         {
-            var row = rows[r];
+            var row = rows[r].Span;
             var values = new string[columnCount];
             for (int c = 0; c < columnCount; c++)
-                values[c] = row[c] ?? string.Empty;
+            {
+                if (row[c] is null) (nulls[r] ??= new System.Collections.BitArray(columnCount))[c] = true;
+                values[c] = row[c]?.ToString() ?? string.Empty;
+            }
             result[r] = values;
         }
-        return result;
+        return (result, nulls);
     }
 
     [RelayCommand]
@@ -512,6 +525,7 @@ public partial class QueryTabViewModel : ViewModelBase
         StatusMessage = isSelection ? "正在执行选中 SQL..." : "正在执行...";
         _executionCts = new CancellationTokenSource();
         int resultVersion = ++_resultVersion;
+        _snapshotApplyVersion++;
         _resultContext = null;
         ResetEditingState();
 
@@ -860,7 +874,7 @@ public partial class QueryTabViewModel : ViewModelBase
         {
             // 流式写出到同目录临时文件，成功后原子替换目标，避免失败时残留半成品文件。
             var columns = Columns.ToArray();
-            var rows = _allRows.ToArray();
+            var rows = CaptureResultValues();
             string fullPath = Path.GetFullPath(filePath);
             string directory = Path.GetDirectoryName(fullPath) ?? Directory.GetCurrentDirectory();
             tempPath = Path.Combine(directory, $".{Path.GetFileName(fullPath)}.{Guid.NewGuid():N}.tmp");
@@ -898,18 +912,18 @@ public partial class QueryTabViewModel : ViewModelBase
         var sb = new System.Text.StringBuilder();
         using (var writer = new StringWriter(sb))
         {
-            WriteResultExport(writer, Columns.ToArray(), _allRows.ToArray(), format);
+            WriteResultExport(writer, Columns.ToArray(), CaptureResultValues(), format);
         }
         return sb.ToString();
     }
 
     /// <summary>把结果集按 CSV / JSON 流式写入目标 TextWriter，逐行格式化且无每行临时列表。</summary>
     private static void WriteResultExport(TextWriter writer, IReadOnlyList<string> columns,
-        IReadOnlyList<QueryResultRow> rows, string format)
+        IReadOnlyList<ReadOnlyMemory<object?>> rows, string format)
     {
         var isJson = string.Equals(format, "JSON", StringComparison.OrdinalIgnoreCase);
         var escapedColumnNames = isJson
-            ? columns.Select(EscapeJsonString).ToArray()
+            ? columns.Select(QuoteJsonText).ToArray()
             : columns.Select(EscapeCsvValue).ToArray();
 
         if (isJson)
@@ -923,7 +937,7 @@ public partial class QueryTabViewModel : ViewModelBase
 
         for (int rowIndex = 0; rowIndex < rows.Count; rowIndex++)
         {
-            var row = rows[rowIndex];
+            var row = rows[rowIndex].Span;
             if (isJson)
             {
                 if (rowIndex > 0) writer.Write(',');
@@ -931,10 +945,9 @@ public partial class QueryTabViewModel : ViewModelBase
                 for (int i = 0; i < columns.Count; i++)
                 {
                     if (i > 0) writer.Write(',');
-                    writer.Write('"');
                     writer.Write(escapedColumnNames[i]);
-                    writer.Write("\":");
-                    writer.Write(FormatJsonValue(row[i]));
+                    writer.Write(':');
+                    writer.Write(row[i] is null ? "null" : QuoteJsonText(row[i]!.ToString() ?? string.Empty));
                 }
                 writer.Write('}');
             }
@@ -965,29 +978,10 @@ public partial class QueryTabViewModel : ViewModelBase
         return text;
     }
 
-    /// <summary>JSON 值格式化：null/数值/布尔 原样输出，其余按字符串转义。</summary>
-    private static string FormatJsonValue(object? value)
-    {
-        if (value is null) return "null";
-        var text = value.ToString() ?? string.Empty;
-        if (text.Length == 0) return "null";
-        if (string.Equals(text, "null", StringComparison.OrdinalIgnoreCase)) return "null";
-        if (string.Equals(text, "true", StringComparison.OrdinalIgnoreCase) || string.Equals(text, "false", StringComparison.OrdinalIgnoreCase))
-            return text.ToLowerInvariant();
-        // 数值与科学计数法原样输出
-        if (Regex.IsMatch(text, @"^-?\d+(\.\d+)?([eE][+-]?\d+)?$"))
-            return text;
-        return "\"" + EscapeJsonString(text) + "\"";
-    }
-
-    private static string EscapeJsonString(string text)
-        => text.Replace("\\", "\\\\").Replace("\"", "\\\"").Replace("\r", "\\r").Replace("\n", "\\n").Replace("\t", "\\t");
-
-    private static string FormatJsonString(object? value)
-    {
-        var text = value?.ToString() ?? string.Empty;
-        return "\"" + EscapeJsonString(text) + "\"";
-    }
+    // QueryResult stores display text, not the provider's scalar types. Do not infer
+    // numbers or booleans from identifiers such as "001"; SQL NULL is known separately.
+    private static string QuoteJsonText(string text)
+        => System.Text.Json.JsonSerializer.Serialize(text, ResultCopyJsonContext.Default.String);
 
     #endregion
 
@@ -1000,6 +994,17 @@ public partial class QueryTabViewModel : ViewModelBase
             ApplyResultCore(result, reuseExistingRows ? new List<QueryResultRow>() : BuildResultRows(result), reuseExistingRows);
             return;
         }
+        // Selection now names a different result. Do not allow pin/export of the old
+        // rows under that selection while the replacement rows are being built.
+        _allRows.Clear();
+        _allRowSet.Clear();
+        ResetView();
+        Columns.Clear();
+        Rows.Clear();
+        HasResult = false;
+        ShowNoResult = true;
+        SetCurrentPageSilently(1);
+        NotifyPageState();
         _ = ApplySnapshotAsync(result, version);
     }
 
@@ -1213,6 +1218,7 @@ public partial class QueryTabViewModel : ViewModelBase
     private void InvalidateResultContext()
     {
         _resultVersion++;
+        _snapshotApplyVersion++;
         _resultContext = null;
     }
 
@@ -2034,7 +2040,10 @@ public partial class QueryTabViewModel : ViewModelBase
     private void RefreshPage(bool rebuildViewRows = true)
     {
         if (rebuildViewRows)
+        {
+            CancelPendingViewRefresh();
             RebuildViewRows();
+        }
 
         var maxPage = Math.Max(1, TotalPages);
         var page = Math.Clamp(CurrentPage, 1, maxPage);

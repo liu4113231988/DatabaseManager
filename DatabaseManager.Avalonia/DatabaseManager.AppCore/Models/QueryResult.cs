@@ -83,7 +83,23 @@ public class QueryResult
 public class QueryResultRow : System.ComponentModel.INotifyPropertyChanged
 {
     private readonly IReadOnlyList<string> _columnNames;
-    private readonly object?[] _values;
+    private object?[] _values;
+    private bool _valuesShared;
+
+    // Called on the grid's owning thread. Background consumers get stable cell values;
+    // the next mutation detaches just that row, not every cell of the result set.
+    internal ReadOnlyMemory<object?> CaptureValues()
+    {
+        _valuesShared = true;
+        return _values;
+    }
+
+    private void DetachSharedValues()
+    {
+        if (!_valuesShared) return;
+        _values = (object?[])_values.Clone();
+        _valuesShared = false;
+    }
     private readonly object?[] _originalValues;
     private readonly HashSet<int> _dirtyIndexes = new();
     private DataRowState _state = DataRowState.Unchanged;
@@ -190,6 +206,7 @@ public class QueryResultRow : System.ComponentModel.INotifyPropertyChanged
 
         if (Equals(_values[index], normalized)) return;
 
+        DetachSharedValues();
         _values[index] = normalized;
 
         if (State == DataRowState.Added)
@@ -243,6 +260,7 @@ public class QueryResultRow : System.ComponentModel.INotifyPropertyChanged
     /// <summary>还原为原始值（撤销修改；新增/删除行由 ViewModel 层处理）。</summary>
     public void RevertToOriginal()
     {
+        DetachSharedValues();
         for (int i = 0; i < _values.Length; i++)
         {
             _values[i] = _originalValues[i];

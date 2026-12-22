@@ -41,6 +41,13 @@ internal static class RowEditConcurrencyChecks
             vm.ApplyCellValue(statRow, 2, "original");
             Check(!vm.HasPendingChanges && vm.PendingChangeSummary.Length == 0,
                 "Reverting a cell to its original value must clear the pending summary.");
+            vm.ApplyViewFilter(2, "等于", "original");
+            vm.ApplyCellValue(statRow, 2, "no longer matches");
+            Check(vm.VisibleRowCount == 0 && vm.HasPendingChanges,
+                "Editing the active filter key must immediately update the visible rows.");
+            vm.RevertEdits();
+            Check(vm.VisibleRowCount == 1, "Reverting an edit must restore the filtered row.");
+            vm.ClearViewFilters();
             var foreignRow = new QueryResultRow(vm.Columns.ToList(), new[] { "99", null, null, null });
             vm.ApplyCellValue(foreignRow, 2, "foreign");
             Check(!vm.HasPendingChanges && foreignRow.State == DataRowState.Unchanged,

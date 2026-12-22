@@ -120,7 +120,19 @@ public static class P0SmokeHarness
                 || gridProbe.Columns.Any(c => c is not DataGridTemplateColumn))
                 throw new InvalidOperationException("Result grid must use reflection-free template columns.");
             await Capture(new RecordEditorWindow(tab, tab.Rows[0], item), "record");
-            await Capture(new ResultCompareWindow(tab.ResultSnapshots.ToArray()), "compare");
+            var compare = new ResultCompareWindow(tab.ResultSnapshots.ToArray());
+            await Capture(compare, "compare", verify: () =>
+            {
+                foreach (var grid in compare.GetVisualDescendants().OfType<DataGrid>())
+                {
+                    var source = (System.Collections.IList)grid.ItemsSource!;
+                    var first = source[0];
+                    grid.SelectedItem = first;
+                    if (source.IndexOf(first) != 0 || !ReferenceEquals(grid.SelectedItem, first))
+                        throw new InvalidOperationException("Snapshot comparison must support stable row selection.");
+                }
+                return Task.CompletedTask;
+            });
             var conflictFixture = await query.ExecuteStandaloneAsync(item,
                 "CREATE TABLE conflict_smoke(id INTEGER PRIMARY KEY, note TEXT, nullable_text TEXT);"
                 + " INSERT INTO conflict_smoke VALUES (1,'original',NULL),(2,'delete-only','');");

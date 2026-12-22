@@ -269,6 +269,27 @@ internal static class SecondaryPerformanceChecks
                 finally { File.Delete(exportPath); }
             }
 
+            tab.SqlText = "SELECT NULL AS absent, '' AS blank, '001' AS code, 'true' AS flag, 'null' AS word, char(8,12,1) AS controls";
+            await tab.ExecuteAsync();
+            await tab.PinResultCommand.ExecuteAsync(null);
+            var typedPin = tab.ResultSnapshots.Last(s => s.IsPinned);
+            Check(typedPin.Result.NullCellsByRow?[0]?[0] == true && typedPin.Result.NullCellsByRow[0]?[1] != true,
+                "Pinned snapshot must retain SQL NULL separately from empty text.");
+            tab.SelectedResultSnapshot = typedPin;
+            var jsonPath = Path.Combine(Path.GetTempPath(), $"dbm-json-roundtrip-{Guid.NewGuid():N}.json");
+            try
+            {
+                await tab.ExportResultsAsync(jsonPath, "JSON");
+                using var json = System.Text.Json.JsonDocument.Parse(await File.ReadAllTextAsync(jsonPath));
+                var item = json.RootElement[0];
+                Check(item.GetProperty("absent").ValueKind == System.Text.Json.JsonValueKind.Null &&
+                    item.GetProperty("blank").GetString() == "" && item.GetProperty("code").GetString() == "001" &&
+                    item.GetProperty("flag").GetString() == "true" && item.GetProperty("word").GetString() == "null" &&
+                    item.GetProperty("controls").GetString() == "\b\f\u0001",
+                    "Export from a pinned SQLite result must preserve NULL, exact text and JSON control characters.");
+            }
+            finally { File.Delete(jsonPath); }
+
             var exportDirectory = Path.Combine(Path.GetTempPath(), $"dbm-secondary-export-dir-{Guid.NewGuid():N}");
             Directory.CreateDirectory(exportDirectory);
             try
@@ -281,6 +302,7 @@ internal static class SecondaryPerformanceChecks
                     "Failed export must clean up the temporary file.");
             }
             finally { Directory.Delete(exportDirectory, recursive: true); }
+            VerifyLateSnapshot(tab);
         }
         finally
         {
@@ -288,6 +310,52 @@ internal static class SecondaryPerformanceChecks
             Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
             File.Delete(path);
         }
+    }
+
+    // Run through selection and ClearResults on a controlled UI synchronization context:
+    // block the first row read until the view has been cleared, then dispatch the late callback.
+    private static void VerifyLateSnapshot(QueryTabViewModel tab)
+    {
+        using var proceed = new ManualResetEventSlim();
+        using var callbacks = new System.Collections.Concurrent.BlockingCollection<Action>();
+        var previous = SynchronizationContext.Current;
+        try
+        {
+            SynchronizationContext.SetSynchronizationContext(new CapturingContext(callbacks));
+            var rows = new DelayedRows(proceed);
+            var result = new QueryResult { Columns = ["large"], Rows = rows, RowCount = rows.Count };
+            var large = new ResultSnapshot("large", result, true);
+            tab.ResultSnapshots.Add(large);
+            tab.SelectedResultSnapshot = large;
+            Check(!tab.HasResult && tab.Rows.Count == 0, "Pending large snapshot must not expose old rows.");
+            tab.ClearResults();
+            proceed.Set();
+            if (!callbacks.TryTake(out var apply, TimeSpan.FromSeconds(10)))
+                throw new InvalidOperationException("Snapshot result did not return to UI.");
+            apply();
+            Check(!tab.HasResult && tab.TotalRows == 0 && tab.Columns.Count == 0,
+                "A late snapshot must never restore cleared results.");
+        }
+        finally
+        {
+            proceed.Set();
+            SynchronizationContext.SetSynchronizationContext(previous);
+        }
+    }
+
+    private sealed class CapturingContext(System.Collections.Concurrent.BlockingCollection<Action> callbacks) : SynchronizationContext
+    {
+        public override void Post(SendOrPostCallback d, object? state) => callbacks.Add(() => d(state));
+    }
+
+    private sealed class DelayedRows(ManualResetEventSlim proceed) : IReadOnlyList<IReadOnlyList<string>>
+    {
+        private static readonly string[] Cell = ["row"];
+        public int Count => 2001;
+        public IReadOnlyList<string> this[int index]
+            => proceed.Wait(TimeSpan.FromSeconds(10)) ? Cell : throw new TimeoutException();
+        public IEnumerator<IReadOnlyList<string>> GetEnumerator() => Enumerable.Repeat<IReadOnlyList<string>>(Cell, Count).GetEnumerator();
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
     }
 
     private static void Check(bool condition, string message)
