@@ -297,6 +297,7 @@ public static class P0SmokeHarness
                     throw new InvalidOperationException("Rolling back must hide the transaction database label.");
                 await serverQuery.CloseConnectionAsync(item.Name);
             });
+            await VerifyObjectTreeFilterAsync(mainVm, explorer, server.Name);
             var vm = new ExecutionPlanViewModel(new FixturePlan()) { Connection = item, SqlText = "SELECT * FROM sample" };
             await Capture(new ExecutionPlanWindow(vm), "plan", async () =>
             {
@@ -427,6 +428,48 @@ public static class P0SmokeHarness
             await query.CloseConnectionAsync(item.Name);
             Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
         }
+        // 就地过滤 UI 验证：确认 DisplayChildren 切换后真实 TreeView 只物化匹配分支容器，清空后恢复。
+        static async Task VerifyObjectTreeFilterAsync(MainWindowViewModel mainVm, ObjectsExplorerViewModel explorer, string connectionName)
+        {
+            var shell = new MainWindow { DataContext = mainVm };
+            var content = shell.Content;
+            shell.Content = null;
+            var window = new Window { DataContext = mainVm, Content = content, Width = 1280, Height = 800 };
+            window.Show();
+            await Task.Delay(250);
+            try
+            {
+                // 裸 Window 承载 MainWindow.Content 时没有 NameScope，按名称在视觉树中查找。
+                var filterBox = window.GetVisualDescendants().OfType<TextBox>()
+                    .Single(t => t.Name == "TreeFilterBox");
+                var tree = window.GetVisualDescendants().OfType<TreeView>()
+                    .Single(t => t.Name == "ObjectsTree");
+                var connectionNode = explorer.FindConnectionNode(connectionName)
+                    ?? throw new InvalidOperationException("The fixture connection node is missing.");
+
+                bool HasVisibleItem(string nodeName) => tree.GetVisualDescendants().OfType<TreeViewItem>()
+                    .Any(i => i.IsEffectivelyVisible && i.DataContext is DbObjectTreeNode n && n.Name == nodeName);
+
+                filterBox.Text = "report_reader";
+                await Task.Delay(450);
+                if (connectionNode.FilteredChildren is null || connectionNode.FilteredChildren.Count != 1)
+                    throw new InvalidOperationException("Tree filter must expose only the matching branch.");
+                if (!HasVisibleItem("report_reader") || HasVisibleItem("app_db") || HasVisibleItem("report_db"))
+                    throw new InvalidOperationException("Filtered object tree must materialize only matching node containers.");
+
+                filterBox.Text = string.Empty;
+                await Task.Delay(450);
+                if (connectionNode.FilteredChildren is not null)
+                    throw new InvalidOperationException("Clearing the filter must restore all children.");
+                if (!HasVisibleItem("app_db") || !HasVisibleItem("report_db") || !HasVisibleItem("report_reader"))
+                    throw new InvalidOperationException("Clearing the filter must materialize the original node containers.");
+            }
+            finally
+            {
+                window.Close();
+            }
+        }
+
         async Task Capture(Window window, string name, Action? arrange = null, Func<Task>? verify = null, bool keepOpen = false)
         {
             window.Show(); await Task.Delay(200); arrange?.Invoke(); await Task.Delay(200);

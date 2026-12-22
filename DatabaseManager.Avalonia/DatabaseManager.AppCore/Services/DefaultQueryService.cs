@@ -204,31 +204,57 @@ public class DefaultQueryService : IQueryService
             var rows = new List<IReadOnlyList<string>>();
             var nullsByRow = new List<BitArray?>();
             bool setTruncated = reader.FieldCount > 0 && !capture;
-            while (await reader.ReadAsync(cancellationToken))
+            // 已在线程池执行（ExecuteAsync / ExecuteStandaloneAsync 均通过 Task.Run 调度），
+            // 同步 Read 避免每行创建异步状态机；逐行检查取消令牌以保持可取消性。
+            while (reader.Read())
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 if (!capture) continue;
                 if (retainedRows >= maxRows || retainedCharacters >= maxCharacters)
                 {
                     setTruncated = true;
                     continue;
                 }
-                var values = new string[reader.FieldCount];
+                int fieldCount = reader.FieldCount;
+                var values = new string[fieldCount];
                 BitArray? nulls = null;
-                for (int i = 0; i < values.Length; i++)
+                long remaining = maxCharacters - retainedCharacters;
+                long size = 24L * fieldCount;
+                bool rowOverflow = false;
+                for (int i = 0; i < fieldCount; i++)
                 {
-                    if (reader.IsDBNull(i))
+                    // 单次 GetValue 同时完成取值与 NULL 判定，避免每列两次驱动调用。
+                    var value = reader.GetValue(i);
+                    string text;
+                    if (value is null or DBNull)
                     {
-                        (nulls ??= new BitArray(values.Length))[i] = true;
-                        values[i] = string.Empty;
+                        (nulls ??= new BitArray(fieldCount))[i] = true;
+                        text = string.Empty;
+                    }
+                    else if (value is byte[] bytes)
+                    {
+                        // 大 BLOB 在生成十六进制文本前先按剩余配额判定，避免无谓的 MB 级分配。
+                        long hexLength = 2L + (long)bytes.Length * 2;
+                        if (size + hexLength > remaining)
+                        {
+                            rowOverflow = true;
+                            break;
+                        }
+                        text = "0x" + Convert.ToHexString(bytes);
                     }
                     else
                     {
-                        var value = reader.GetValue(i);
-                        values[i] = value is byte[] bytes ? "0x" + Convert.ToHexString(bytes) : value.ToString() ?? string.Empty;
+                        text = value.ToString() ?? string.Empty;
+                        if (size + text.Length > remaining)
+                        {
+                            rowOverflow = true;
+                            break;
+                        }
                     }
+                    size += text.Length;
+                    values[i] = text;
                 }
-                long size = values.Sum(v => (long)v.Length + 24);
-                if (size > maxCharacters - retainedCharacters)
+                if (rowOverflow)
                 {
                     setTruncated = true;
                     continue;
@@ -250,7 +276,7 @@ public class DefaultQueryService : IQueryService
             NullCellsByRow = sets.FirstOrDefault()?.NullCellsByRow,
             ResultSets = sets,
             IsTruncated = truncated,
-            WarningMessage = truncated ? "结果已截断：单次最多保留 64 个结果集、100000 行和约 32 MiB 文本；后续语句仍已执行。" : null,
+            WarningMessage = truncated ? $"结果已截断：单次最多保留 64 个结果集、{maxRows} 行和约 32 MiB 文本；后续语句仍已执行。" : null,
             IsNonQuery = sets.Count == 0,
             RowCount = sets.Count == 0 ? Math.Max(0, reader.RecordsAffected) : sets[0].RowCount,
             ElapsedMilliseconds = stopwatch.ElapsedMilliseconds,

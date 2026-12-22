@@ -26,6 +26,16 @@ internal static class QueryExecutionChecks
             Check(!service.IsAutoCommit(connection.Name), "Rollback must preserve manual commit mode.");
             Check(await service.SetAutoCommitAsync(connection.Name, true), "Return to auto commit after rollback.");
             Check((await Execute("SELECT value FROM items WHERE id = 1")).Rows[0][0] == "10", "Rollback must restore original data.");
+            var typed = await Execute("SELECT NULL AS empty, '' AS blank, X'0102' AS blob");
+            Check(typed.Rows[0][0] == string.Empty && typed.Rows[0][1] == string.Empty && typed.Rows[0][2] == "0x0102",
+                "NULL, empty text and binary values must render consistently.");
+            Check(typed.NullCellsByRow?[0]?[0] == true && typed.NullCellsByRow[0]?[1] != true && typed.NullCellsByRow[0]?[2] != true,
+                "Only genuine NULL cells must be flagged after single-fetch reading.");
+            var oversizedBlob = await Execute("SELECT zeroblob(9000000) AS payload; SELECT 7 AS after_blob;");
+            Check(oversizedBlob.IsTruncated && oversizedBlob.Rows.Count == 0 && oversizedBlob.WarningMessage is not null,
+                "Oversized BLOB must be bounded before hex expansion.");
+            Check(oversizedBlob.ResultSets.Count == 2 && oversizedBlob.ResultSets[1].Rows[0][0] == "7",
+                "Statements after an oversized BLOB must still execute.");
             Check(await service.BeginTransactionAsync(connection.Name), "Second transaction should begin.");
             await Execute("INSERT INTO items VALUES (3, 30)");
             Check(await service.CommitAsync(connection.Name), "Commit should succeed.");

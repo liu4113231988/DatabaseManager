@@ -220,6 +220,8 @@ static class Program
         P2FeatureChecks.RunAsync().GetAwaiter().GetResult();
         PostgresP2Checks.RunAsync().GetAwaiter().GetResult();
         QueryExecutionChecks.RunAsync().GetAwaiter().GetResult();
+        ResultGridPerformanceChecks.RunAsync().GetAwaiter().GetResult();
+        ObjectTreeFilterPerformanceChecks.Run();
         P0FeatureChecks.RunAsync().GetAwaiter().GetResult();
         TransferOutcomeChecks.RunAsync().GetAwaiter().GetResult();
         ImportMappingChecks.RunAsync().GetAwaiter().GetResult();

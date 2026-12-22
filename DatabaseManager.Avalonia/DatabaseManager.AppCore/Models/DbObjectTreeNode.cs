@@ -1,5 +1,5 @@
-using System.Collections.ObjectModel;
 using DatabaseInterpreter.Model;
+using DatabaseManager.AppCore.Common;
 using DatabaseManager.AppCore.Services;
 
 namespace DatabaseManager.AppCore.Models;
@@ -44,8 +44,46 @@ public class DbObjectTreeNode : System.ComponentModel.INotifyPropertyChanged
     /// <summary>所属 Schema 名（用于过滤多 Schema 场景）。</summary>
     public string? Schema { get; set; }
 
-    /// <summary>子节点。</summary>
-    public ObservableCollection<DbObjectTreeNode> Children { get; } = new();
+    /// <summary>子节点（权威数据源，供懒加载、定位与菜单使用）。</summary>
+    public RangeObservableCollection<DbObjectTreeNode> Children { get; } = new();
+
+    /// <summary>
+    /// 对象树绑定的子节点视图：集合引用保持稳定，过滤时仅包含匹配分支，
+    /// 通过一次 Reset 通知切换内容，避免 TreeView 在集合引用切换时漏刷新。
+    /// </summary>
+    public RangeObservableCollection<DbObjectTreeNode> DisplayChildren { get; } = new();
+
+    /// <summary>当前是否处于就地过滤状态。</summary>
+    public bool IsFiltered { get; private set; }
+
+    /// <summary>就地过滤后的可见子节点快照；null 表示未过滤。</summary>
+    public IReadOnlyList<DbObjectTreeNode>? FilteredChildren => IsFiltered ? DisplayChildren : null;
+
+    /// <summary>切换过滤子节点视图；传 null 表示清除过滤并恢复全部 Children。</summary>
+    public void SetFilteredChildren(IReadOnlyList<DbObjectTreeNode>? visibleChildren)
+    {
+        var target = visibleChildren ?? (IReadOnlyList<DbObjectTreeNode>)Children;
+        bool filtered = visibleChildren is not null;
+
+        // 过滤结果未变化时跳过集合重建，避免 TreeView 无谓销毁并重建子项容器。
+        if (IsFiltered == filtered && DisplayChildren.Count == target.Count)
+        {
+            bool same = true;
+            for (int i = 0; i < target.Count; i++)
+            {
+                if (!ReferenceEquals(DisplayChildren[i], target[i]))
+                {
+                    same = false;
+                    break;
+                }
+            }
+            if (same) return;
+        }
+
+        IsFiltered = filtered;
+        DisplayChildren.ReplaceRange(target);
+        OnPropertyChanged(nameof(FilteredChildren));
+    }
 
     /// <summary>父节点（用于向上定位所属数据库）。</summary>
     public DbObjectTreeNode? Parent { get; set; }
@@ -62,6 +100,31 @@ public class DbObjectTreeNode : System.ComponentModel.INotifyPropertyChanged
             OnPropertyChanged(nameof(IsLoaded));
             OnPropertyChanged(nameof(BadgeText));
             OnPropertyChanged(nameof(HasBadge));
+        }
+    }
+
+    /// <summary>
+    /// 是否为容器型节点（连接/数据库/Schema/各类文件夹）。
+    /// 具体对象（表/视图/列/主体/目录项）按叶子语义参与过滤，无需自身展开即可显示。
+    /// </summary>
+    public bool IsContainerNode => NodeType is not (
+        DbObjectTreeNodeType.DbObject or DbObjectTreeNodeType.ChildObject
+        or DbObjectTreeNodeType.Principal or DbObjectTreeNodeType.CatalogObject);
+
+    /// <summary>
+    /// 子节点是否已物化为真实内容：IsLoaded 为 true 表示懒加载已完成（可能为空）；
+    /// 否则需存在非占位子节点（连接时已构建的 Database/Schema/表子文件夹属于此类）。
+    /// </summary>
+    public bool HasLoadedChildren
+    {
+        get
+        {
+            if (IsLoaded) return true;
+            for (int i = 0; i < Children.Count; i++)
+            {
+                if (!Children[i].IsPlaceholder) return true;
+            }
+            return false;
         }
     }
 
@@ -240,6 +303,8 @@ public class DbObjectTreeNode : System.ComponentModel.INotifyPropertyChanged
     {
         Children.CollectionChanged += (_, _) =>
         {
+            if (!IsFiltered)
+                DisplayChildren.ReplaceRange(Children);
             OnPropertyChanged(nameof(BadgeText));
             OnPropertyChanged(nameof(HasBadge));
         };
@@ -252,6 +317,34 @@ public class DbObjectTreeNode : System.ComponentModel.INotifyPropertyChanged
         Children.Add(child);
     }
 
+    /// <summary>批量追加子节点：只触发一次集合通知，避免大对象树逐项刷新。</summary>
+    public void AddChildren(IEnumerable<DbObjectTreeNode> children)
+    {
+        var snapshot = children as IList<DbObjectTreeNode> ?? children.ToList();
+        if (snapshot.Count == 0) return;
+
+        foreach (var child in snapshot)
+        {
+            child.Parent = this;
+        }
+        Children.AddRange(snapshot);
+    }
+
+    /// <summary>批量替换子节点：只触发一次集合通知，并同步维护 Parent 引用。</summary>
+    public void ReplaceChildren(IEnumerable<DbObjectTreeNode> children)
+    {
+        var snapshot = children as IList<DbObjectTreeNode> ?? children.ToList();
+        foreach (var child in Children)
+        {
+            child.Parent = null;
+        }
+        foreach (var child in snapshot)
+        {
+            child.Parent = this;
+        }
+        Children.ReplaceRange(snapshot);
+    }
+
     /// <summary>清空并释放所有子节点。</summary>
     public void ClearChildren()
     {
@@ -260,6 +353,8 @@ public class DbObjectTreeNode : System.ComponentModel.INotifyPropertyChanged
             child.Parent = null;
         }
         Children.Clear();
+        if (IsFiltered)
+            SetFilteredChildren(null);
         IsLoaded = false;
     }
 

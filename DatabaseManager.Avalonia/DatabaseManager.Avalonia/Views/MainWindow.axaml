@@ -431,7 +431,7 @@
                             </TreeView.Styles>
                             <TreeView.ItemTemplate>
                                 <TreeDataTemplate x:DataType="models:DbObjectTreeNode"
-                                                  ItemsSource="{Binding Children}">
+                                                  ItemsSource="{Binding DisplayChildren}">
                                     <!-- 节点图标与文字保留适中的视觉间距。 -->
                                     <Border Background="{Binding IsHighlighted, Converter={StaticResource HighlightBrushConverter}}"
                                             CornerRadius="4" Padding="0,1">

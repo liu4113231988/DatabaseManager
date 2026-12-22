@@ -33,7 +33,11 @@ public partial class MainWindow : Window
 
     private IServiceProvider? _services;
     private QueryTabViewModel? _currentQueryTab;
+    private bool _resultGridRebuildPending;
     private DispatcherTimer? _scheduleTimer;
+    private DispatcherTimer? _treeFilterDebounceTimer;
+    private readonly HashSet<TreeViewItem> _pendingTreeSpacingItems = new();
+    private bool _treeSpacingFlushPending;
     private bool _restoreMaximizedAfterFirstRender;
     private readonly ObjectTreeDragDropHelper _objectTreeDragDrop;
     private WindowLayoutHelper? _layoutHelper;
@@ -56,10 +60,28 @@ public partial class MainWindow : Window
 
     private void ObjectsTree_ContainerPrepared(object? sender, ContainerPreparedEventArgs e)
     {
-        if (e.Container is TreeViewItem item)
+        if (e.Container is not TreeViewItem item)
+            return;
+
+        // 模板部件在容器准备时尚未实例化，延后到下一帧；同帧准备的多个容器合并为一次 Dispatcher 回调。
+        if (_pendingTreeSpacingItems.Add(item) && !_treeSpacingFlushPending)
         {
-            // 模板部件在容器准备时尚未实例化，延后到下一帧再调整。
-            Dispatcher.UIThread.Post(() => TightenTreeItemLeftSpacing(item), DispatcherPriority.Loaded);
+            _treeSpacingFlushPending = true;
+            Dispatcher.UIThread.Post(FlushTreeItemSpacing, DispatcherPriority.Loaded);
+        }
+    }
+
+    private void FlushTreeItemSpacing()
+    {
+        _treeSpacingFlushPending = false;
+        if (_pendingTreeSpacingItems.Count == 0)
+            return;
+
+        var items = _pendingTreeSpacingItems.ToArray();
+        _pendingTreeSpacingItems.Clear();
+        foreach (var item in items)
+        {
+            TightenTreeItemLeftSpacing(item);
         }
     }
 
@@ -380,11 +402,37 @@ public partial class MainWindow : Window
         if (!string.IsNullOrWhiteSpace(text)
             && text.TrimStart().StartsWith(DatabaseManager.AppCore.Common.DbObjectUri.Scheme, StringComparison.OrdinalIgnoreCase))
         {
+            StopTreeFilterDebounce();
             vm.ObjectsExplorer.ClearTreeFilter();
             return;
         }
 
-        vm.ObjectsExplorer.ApplyTreeFilter(text);
+        // 清空关键字时立即恢复整棵树，避免退格过程中长时间保持过滤态。
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            StopTreeFilterDebounce();
+            vm.ObjectsExplorer.ApplyTreeFilter(null);
+            return;
+        }
+
+        // 连续键入期间合并为一次过滤，避免每个字符都全量遍历并重排整棵对象树。
+        _treeFilterDebounceTimer ??= new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(150) };
+        _treeFilterDebounceTimer.Tick -= TreeFilterDebounceTimer_Tick;
+        _treeFilterDebounceTimer.Tick += TreeFilterDebounceTimer_Tick;
+        _treeFilterDebounceTimer.Stop();
+        _treeFilterDebounceTimer.Start();
+    }
+
+    private void StopTreeFilterDebounce()
+    {
+        _treeFilterDebounceTimer?.Stop();
+    }
+
+    private void TreeFilterDebounceTimer_Tick(object? sender, EventArgs e)
+    {
+        StopTreeFilterDebounce();
+        if (DataContext is MainWindowViewModel vm)
+            vm.ObjectsExplorer.ApplyTreeFilter(TreeFilterBox.Text);
     }
 
     private async void TreeFilterSearch_Click(object? sender, RoutedEventArgs e)
@@ -702,7 +750,7 @@ public partial class MainWindow : Window
         if (e.PropertyName is nameof(QueryTabViewModel.IsResultEditable)
             or nameof(QueryTabViewModel.HasResult))
         {
-            QueryTabColumns_CollectionChanged(_currentQueryTab.Columns, null!);
+            ScheduleResultGridColumnsRebuild();
         }
     }
 
@@ -747,8 +795,15 @@ public partial class MainWindow : Window
         if (DataContext is not MainWindowViewModel vm)
             return;
 
+        // 就地过滤计算期间不触发懒加载；用户手动展开时 IsFiltering 为 false。
+        if (vm.ObjectsExplorer.IsFiltering)
+            return;
+
         if (e.Source is not TreeViewItem item || item.DataContext is not DbObjectTreeNode node)
             return;
+
+        // 过滤激活时把用户新展开的分支纳入当前筛选范围；过滤本身不会自动展开或加载子级。
+        vm.ObjectsExplorer.NotifyNodeExpanded(node);
 
         // 连接节点展开：若尚未连接或对象树已被卸载则自动建立连接并加载对象树。
         if (node.NodeType == DbObjectTreeNodeType.Connection)
@@ -2550,17 +2605,33 @@ https://github.com/liu4113231988/DatabaseManager
             _currentQueryTab.Columns.CollectionChanged += QueryTabColumns_CollectionChanged;
             _currentQueryTab.PropertyChanged += CurrentQueryTab_PropertyChanged;
             // 立即触发一次列重建
-            QueryTabColumns_CollectionChanged(_currentQueryTab.Columns, null!);
+            RebuildResultGridColumnsForAllTabs();
         }
     }
 
-    /// <summary>查询标签列变化时，动态重建对应 DataGrid 的数据列。</summary>
+    /// <summary>查询标签列变化时，合并同一 UI 帧内的多次通知，避免重复遍历视觉树与重建列。</summary>
     private void QueryTabColumns_CollectionChanged(object? sender, System.Collections.Specialized.NotifyCollectionChangedEventArgs e)
+        => ScheduleResultGridColumnsRebuild();
+
+    private void ScheduleResultGridColumnsRebuild()
+    {
+        if (_currentQueryTab is null || _resultGridRebuildPending) return;
+        _resultGridRebuildPending = true;
+        Dispatcher.UIThread.Post(() =>
+        {
+            _resultGridRebuildPending = false;
+            RebuildResultGridColumnsForAllTabs();
+        }, DispatcherPriority.Render);
+    }
+
+    /// <summary>
+    /// 由于 DataGrid 在 DataTemplate 内部，需要在 TabControl 的 Visual Tree 中查找。
+    /// TabControl 切换标签会重新实例化 DataTemplate 内容，因此对所有已物化的结果网格逐个重建。
+    /// </summary>
+    private void RebuildResultGridColumnsForAllTabs()
     {
         if (_currentQueryTab is null) return;
 
-        // 由于 DataGrid 在 DataTemplate 内部，需要在 TabControl 的 Visual Tree 中查找。
-        // TabControl 切换标签会重新实例化 DataTemplate 内容，因此对所有已物化的结果网格逐个重建。
         var tabControl = this.FindControl<TabControl>("QueryTabsControl");
         if (tabControl is null) return;
 

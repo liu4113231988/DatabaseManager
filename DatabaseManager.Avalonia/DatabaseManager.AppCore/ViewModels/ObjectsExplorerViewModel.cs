@@ -19,7 +19,7 @@ public partial class ObjectsExplorerViewModel : ViewModelBase
     private readonly IDbSchemaService _schemaService;
 
     /// <summary>对象树根节点集合。</summary>
-    public ObservableCollection<DbObjectTreeNode> RootNodes { get; } = new();
+    public RangeObservableCollection<DbObjectTreeNode> RootNodes { get; } = new();
 
     [ObservableProperty]
     private bool _isLoading;
@@ -161,19 +161,10 @@ public partial class ObjectsExplorerViewModel : ViewModelBase
             if (!ReferenceEquals(connectionNode.LoadCts, cts))
                 return;
 
-            connectionNode.ClearChildren();
-            foreach (var node in nodes)
-            {
-                connectionNode.AddChild(node);
-            }
-            foreach (var folder in DbPrincipalCatalog.CreateFolders(connection))
-            {
-                connectionNode.AddChild(folder);
-            }
-            foreach (var folder in DbAdminCatalog.CreateFolders(connection, null))
-            {
-                connectionNode.AddChild(folder);
-            }
+            var connectionChildren = new List<DbObjectTreeNode>(nodes);
+            connectionChildren.AddRange(DbPrincipalCatalog.CreateFolders(connection));
+            connectionChildren.AddRange(DbAdminCatalog.CreateFolders(connection, null));
+            connectionNode.ReplaceChildren(connectionChildren);
 
             connectionNode.IsConnectionActive = true;
             connectionNode.IsLoaded = true;
@@ -181,7 +172,7 @@ public partial class ObjectsExplorerViewModel : ViewModelBase
             ClearPrefetchCache(connection.Name);
 
             // 过滤激活时，重连后的新节点默认可见，需按当前关键字重新应用过滤。
-            ReapplyFilterIfActive(connectionNode);
+            ReapplyFilterIfActive();
 
             StatusMessage = nodes.Count == 0 ? $"已连接 {connection.Name}，暂无数据库。" : $"已连接 {connection.Name}，加载 {nodes.Count} 个数据库。";
         }
@@ -298,12 +289,8 @@ public partial class ObjectsExplorerViewModel : ViewModelBase
         try
         {
             var nodes = await _schemaService.GetObjectTreeAsync(connectionName);
-            RootNodes.Clear();
-            foreach (var node in nodes)
-            {
-                RootNodes.Add(node);
-                ReapplyFilterIfActive(node);
-            }
+            RootNodes.ReplaceRange(nodes);
+            ReapplyFilterIfActive();
             StatusMessage = nodes.Count == 0 ? "该连接下暂无数据库。" : $"已加载 {nodes.Count} 个数据库。";
         }
         catch (Exception ex)
@@ -342,27 +329,22 @@ public partial class ObjectsExplorerViewModel : ViewModelBase
             cts.Token.ThrowIfCancellationRequested();
             if (!ReferenceEquals(databaseNode.LoadCts, cts)) return;
 
-            databaseNode.ClearChildren();
-            foreach (var node in nodes)
-            {
-                databaseNode.AddChild(node);
-            }
+            databaseNode.ReplaceChildren(nodes);
             databaseNode.IsLoaded = true;
-            ReapplyFilterIfActive(databaseNode);
+            ReapplyFilterIfActive();
         }
         catch (OperationCanceledException)
         {
             if (ReferenceEquals(databaseNode.LoadCts, cts))
             {
-                databaseNode.ClearChildren();
-                databaseNode.AddChild(new DbObjectTreeNode
+                databaseNode.ReplaceChildren([new DbObjectTreeNode
                 {
                     Name = "_Cancelled_",
                     Text = "（已取消加载，再次展开可重试）",
                     NodeType = DbObjectTreeNodeType.Folder,
                     IsPlaceholder = true,
                     IsLoaded = true,
-                });
+                }]);
                 StatusMessage = $"加载数据库 {databaseNode.Name} 已取消。";
             }
         }
@@ -410,22 +392,21 @@ public partial class ObjectsExplorerViewModel : ViewModelBase
                 return;
 
             FillFolder(folderNode, nodes);
-            ReapplyFilterIfActive(folderNode);
+            ReapplyFilterIfActive();
         }
         catch (OperationCanceledException)
         {
             if (ReferenceEquals(folderNode.LoadCts, cts))
             {
                 ClearPrefetchCache(connectionName);
-                folderNode.ClearChildren();
-                folderNode.AddChild(new DbObjectTreeNode
+                folderNode.ReplaceChildren([new DbObjectTreeNode
                 {
                     Name = "_Cancelled_",
                     Text = "（已取消加载，再次展开可重试）",
                     NodeType = DbObjectTreeNodeType.Folder,
                     IsPlaceholder = true,
                     IsLoaded = true,
-                });
+                }]);
                 folderNode.IsLoaded = false;
                 StatusMessage = $"加载 {folderNode.Name} 已取消。";
             }
@@ -479,13 +460,12 @@ public partial class ObjectsExplorerViewModel : ViewModelBase
         {
             folder.LoadCts = null;
             folder.IsLoading = false;
-            ReapplyFilterIfActive(folder);
+            ReapplyFilterIfActive();
         }
 
         void SetMessage(string message)
         {
-            folder.ClearChildren();
-            folder.AddChild(new DbObjectTreeNode { Text = message, IsPlaceholder = true, IsLoaded = true });
+            folder.ReplaceChildren([new DbObjectTreeNode { Text = message, IsPlaceholder = true, IsLoaded = true }]);
         }
     }
 
@@ -519,39 +499,33 @@ public partial class ObjectsExplorerViewModel : ViewModelBase
         {
             folder.LoadCts = null;
             folder.IsLoading = false;
-            ReapplyFilterIfActive(folder);
+            ReapplyFilterIfActive();
         }
 
         void SetMessage(string message)
         {
-            folder.ClearChildren();
-            folder.AddChild(new DbObjectTreeNode { Text = message, IsPlaceholder = true, IsLoaded = true });
+            folder.ReplaceChildren([new DbObjectTreeNode { Text = message, IsPlaceholder = true, IsLoaded = true }]);
         }
     }
 
-    /// <summary>填充文件夹子节点：一次性全量加入（含空状态占位），不再懒分页。</summary>
+    /// <summary>填充文件夹子节点：一次性全量加入（含空状态占位），只触发一次集合通知。</summary>
     private void FillFolder(DbObjectTreeNode folderNode, IReadOnlyList<DbObjectTreeNode> nodes)
     {
-        folderNode.ClearChildren();
-
         if (nodes.Count == 0)
         {
             // 空状态：无对象时显示占位提示（而非空白），便于用户感知可“新建”
-            folderNode.AddChild(new DbObjectTreeNode
+            folderNode.ReplaceChildren([new DbObjectTreeNode
             {
                 Name = "_Empty_",
                 Text = "（空）",
                 NodeType = folderNode.NodeType,
                 IsPlaceholder = true,
                 IsLoaded = true,
-            });
+            }]);
         }
         else
         {
-            foreach (var node in nodes)
-            {
-                folderNode.AddChild(node);
-            }
+            folderNode.ReplaceChildren(nodes);
         }
 
         folderNode.IsLoaded = true;
@@ -608,61 +582,114 @@ public partial class ObjectsExplorerViewModel : ViewModelBase
     /// <summary>当前就地过滤关键字（null 表示未启用过滤）。</summary>
     private string? _filterKeyword;
 
-    /// <summary>进入过滤前各节点的展开状态快照（清空过滤后恢复；仅记录一次）。</summary>
-    private readonly Dictionary<DbObjectTreeNode, bool> _preFilterExpansion = new();
+    /// <summary>过滤期间被改写过视图的节点；用于精确恢复，避免清空过滤时全树遍历。</summary>
+    private readonly List<DbObjectTreeNode> _filteredNodes = new();
 
-    /// <summary>就地过滤：节点名匹配或拥有匹配后代时可见，其余隐藏；自动展开匹配父级。
-    /// 空关键字清除过滤并恢复展开状态。未加载的子级不触发懒加载（避免连接风暴）。</summary>
+    /// <summary>
+    /// 是否正在执行就地过滤计算；UI 层据此抑制展开触发的懒加载，
+    /// 使「未加载的子级不触发懒加载」的语义真正成立。
+    /// </summary>
+    public bool IsFiltering { get; private set; }
+
+    /// <summary>
+    /// 就地过滤：仅筛选已加载且已展开的分支；未加载或未打开的节点不参与匹配，
+    /// 也不自动展开或触发懒加载。空关键字清除过滤并恢复原有显示。
+    /// </summary>
     public void ApplyTreeFilter(string? keyword)
     {
-        _filterKeyword = string.IsNullOrWhiteSpace(keyword) ? null : keyword.Trim();
-
-        if (_filterKeyword is null)
+        var normalized = string.IsNullOrWhiteSpace(keyword) ? null : keyword.Trim();
+        if (normalized is null)
         {
             ClearTreeFilter();
             return;
         }
 
-        int matchCount = 0;
-        foreach (var root in RootNodes)
-        {
-            ApplyFilterToNode(root, _filterKeyword, ref matchCount);
-        }
+        // 关键字未变化时不重复遍历与通知（防抖回调、重复输入等情形）。
+        if (string.Equals(_filterKeyword, normalized, StringComparison.Ordinal))
+            return;
 
-        StatusMessage = $"就地过滤「{_filterKeyword}」：{matchCount} 个匹配节点（未加载的子级展开后参与过滤）。";
+        _filterKeyword = normalized;
+        RunFilter();
     }
 
-    /// <summary>递归计算节点子树的可见性；返回该子树是否存在可见节点。</summary>
+    /// <summary>按当前关键字重算过滤范围（关键字不变也重算，供节点加载或展开后刷新）。</summary>
+    private void RunFilter()
+    {
+        if (_filterKeyword is null)
+            return;
+
+        bool previousFiltering = IsFiltering;
+        IsFiltering = true;
+        int matchCount = 0;
+        try
+        {
+            RestoreFilteredNodes();
+            for (int i = 0; i < RootNodes.Count; i++)
+            {
+                ApplyFilterToNode(RootNodes[i], _filterKeyword, ref matchCount);
+            }
+        }
+        finally
+        {
+            IsFiltering = previousFiltering;
+        }
+
+        StatusMessage = $"就地过滤「{_filterKeyword}」：{matchCount} 个匹配节点（仅筛选已加载且已展开的对象）。";
+    }
+
+    /// <summary>用户展开节点后刷新过滤范围，使新打开的分支参与当前关键字筛选。</summary>
+    public void NotifyNodeExpanded(DbObjectTreeNode node)
+    {
+        if (_filterKeyword is null || node is null)
+            return;
+
+        node.IsExpanded = true;
+        RunFilter();
+    }
+
+    /// <summary>
+    /// 计算单个过滤范围内的节点：容器必须已展开且子级已物化才参与匹配并向下递归；
+    /// 具体对象在父级已打开的前提下即可参与匹配。未加载/未打开的节点保持原视图、不递归。
+    /// </summary>
     private bool ApplyFilterToNode(DbObjectTreeNode node, string keyword, ref int matchCount)
     {
-        bool selfMatch = !string.IsNullOrEmpty(node.Name)
-            && node.Name.IndexOf(keyword, StringComparison.OrdinalIgnoreCase) >= 0;
+        bool openedAndLoaded = node.IsExpanded && node.HasLoadedChildren;
+        if (node.IsContainerNode && !openedAndLoaded)
+            return false;
 
+        bool selfMatch = !string.IsNullOrEmpty(node.Name)
+            && node.Name.Contains(keyword, StringComparison.OrdinalIgnoreCase);
+
+        List<DbObjectTreeNode>? visibleChildren = null;
         bool childMatch = false;
-        foreach (var child in node.Children)
+        int excluded = 0;
+        if (openedAndLoaded)
         {
-            if (ApplyFilterToNode(child, keyword, ref matchCount))
+            var children = node.Children;
+            for (int i = 0; i < children.Count; i++)
             {
-                childMatch = true;
+                var child = children[i];
+                bool childVisible = !child.IsPlaceholder && ApplyFilterToNode(child, keyword, ref matchCount);
+                if (childVisible)
+                {
+                    childMatch = true;
+                    if (excluded > 0)
+                        (visibleChildren ??= new List<DbObjectTreeNode>(children.Count)).Add(child);
+                }
+                else if (excluded++ == 0)
+                {
+                    // 首次遇到被过滤掉的子节点：补齐此前可见的子节点，后续只收集可见项。
+                    visibleChildren = new List<DbObjectTreeNode>(children.Count);
+                    for (int j = 0; j < i; j++)
+                        visibleChildren.Add(children[j]);
+                }
             }
         }
 
         bool visible = selfMatch || childMatch;
+        _filteredNodes.Add(node);
+        node.SetFilteredChildren(visibleChildren);
         node.IsVisible = visible;
-
-        if (visible)
-        {
-            // 只在首次进入过滤时快照展开状态，避免过滤期间的自动展开覆盖原始值。
-            if (!_preFilterExpansion.ContainsKey(node))
-            {
-                _preFilterExpansion[node] = node.IsExpanded;
-            }
-
-            if (childMatch)
-            {
-                node.IsExpanded = true;
-            }
-        }
 
         if (selfMatch)
         {
@@ -672,43 +699,43 @@ public partial class ObjectsExplorerViewModel : ViewModelBase
         return visible;
     }
 
-    /// <summary>清除就地过滤：恢复全部节点可见性与过滤前的展开状态。</summary>
+    /// <summary>清除就地过滤：恢复被过滤节点的原有子级视图与可见性，不改动展开状态。</summary>
     public void ClearTreeFilter()
     {
-        _filterKeyword = null;
-
-        foreach (var entry in _preFilterExpansion)
-        {
-            entry.Key.IsExpanded = entry.Value;
-        }
-
-        _preFilterExpansion.Clear();
-
-        foreach (var root in RootNodes)
-        {
-            ResetVisibility(root);
-        }
-    }
-
-    private void ResetVisibility(DbObjectTreeNode node)
-    {
-        node.IsVisible = true;
-        foreach (var child in node.Children)
-        {
-            ResetVisibility(child);
-        }
-    }
-
-    /// <summary>过滤激活时对刚加载完的子树重应用过滤（新加载节点默认可见，需重算）。</summary>
-    private void ReapplyFilterIfActive(DbObjectTreeNode subtreeRoot)
-    {
-        if (_filterKeyword is null)
-        {
+        if (_filterKeyword is null && _filteredNodes.Count == 0)
             return;
-        }
 
-        int matchCount = 0;
-        ApplyFilterToNode(subtreeRoot, _filterKeyword, ref matchCount);
+        _filterKeyword = null;
+        bool previousFiltering = IsFiltering;
+        IsFiltering = true;
+        try
+        {
+            RestoreFilteredNodes();
+        }
+        finally
+        {
+            IsFiltering = previousFiltering;
+        }
+    }
+
+    private void RestoreFilteredNodes()
+    {
+        if (_filteredNodes.Count == 0)
+            return;
+
+        foreach (var node in _filteredNodes)
+        {
+            node.SetFilteredChildren(null);
+            node.IsVisible = true;
+        }
+        _filteredNodes.Clear();
+    }
+
+    /// <summary>过滤激活时，节点加载完成后重算过滤范围（新加载内容仍受已展开条件约束）。</summary>
+    private void ReapplyFilterIfActive()
+    {
+        if (_filterKeyword is not null)
+            RunFilter();
     }
 
     #endregion
@@ -751,16 +778,11 @@ public partial class ObjectsExplorerViewModel : ViewModelBase
             cts.Token.ThrowIfCancellationRequested();
             if (!ReferenceEquals(childFolder.LoadCts, cts)) return;
 
-            childFolder.ClearChildren();
-            foreach (var node in nodes)
-            {
-                childFolder.AddChild(node);
-            }
-
+            var childNodes = new List<DbObjectTreeNode>(nodes);
             // 空状态：无子对象时显示占位
-            if (nodes.Count == 0)
+            if (childNodes.Count == 0)
             {
-                childFolder.AddChild(new DbObjectTreeNode
+                childNodes.Add(new DbObjectTreeNode
                 {
                     Name = "_Empty_",
                     Text = "（空）",
@@ -769,11 +791,12 @@ public partial class ObjectsExplorerViewModel : ViewModelBase
                     IsLoaded = true,
                 });
             }
+            childFolder.ReplaceChildren(childNodes);
 
             // 数量展示（如 Columns (3)）。
             childFolder.Text = nodes.Count > 0 ? $"{childFolder.Name} ({nodes.Count})" : childFolder.Name;
             childFolder.IsLoaded = true;
-            ReapplyFilterIfActive(childFolder);
+            ReapplyFilterIfActive();
         }
         catch (OperationCanceledException)
         {

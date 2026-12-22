@@ -141,8 +141,27 @@ public partial class QueryTabViewModel : ViewModelBase
     private int _serverSortColumnIndex = -1;
     private bool _serverSortDescending;
 
-    /// <summary>查询结果列名。</summary>
-    public ObservableCollection<string> Columns { get; } = new();
+    /// <summary>查询结果列名（批量替换，避免逐列触发 DataGrid 列重建）。</summary>
+    public RangeObservableCollection<string> Columns { get; } = new();
+
+    /// <summary>一次性替换列名；列未变化时保持引用与集合不变，避免无意义的 UI 重建。</summary>
+    private void ReplaceColumns(IReadOnlyList<string> columns)
+    {
+        if (Columns.Count == columns.Count)
+        {
+            bool unchanged = true;
+            for (int i = 0; i < columns.Count; i++)
+            {
+                if (!string.Equals(Columns[i], columns[i], StringComparison.Ordinal))
+                {
+                    unchanged = false;
+                    break;
+                }
+            }
+            if (unchanged) return;
+        }
+        Columns.ReplaceRange(columns);
+    }
     public DataTableInfo? EditableTable => _editableTableInfo;
     public string SourceColumnName(string displayName) => _columnAliasByDisplay.TryGetValue(displayName, out var source) ? source : displayName;
     public void ApplyCellValue(QueryResultRow row, int column, string value)
@@ -259,7 +278,7 @@ public partial class QueryTabViewModel : ViewModelBase
     }
 
     /// <summary>当前页的行数据（绑定到结果表格；全量数据在 _allRows 中分页切片）。</summary>
-    public ObservableCollection<QueryResultRow> Rows { get; } = new();
+    public RangeObservableCollection<QueryResultRow> Rows { get; } = new();
 
     [ObservableProperty]
     private int _pageSize = 50;
@@ -942,7 +961,7 @@ public partial class QueryTabViewModel : ViewModelBase
 
     private void ApplyResultCore(QueryResult result, List<QueryResultRow> rows)
     {
-        Columns.Clear();
+        ReplaceColumns(result.Columns);
         _allRows.Clear();
 
         // 新结果集重置视图层（筛选/排序针对的是上一次的结果集）。
@@ -980,19 +999,15 @@ public partial class QueryTabViewModel : ViewModelBase
             return;
         }
 
-        foreach (var col in result.Columns)
-        {
-            Columns.Add(col);
-        }
-
+        ReplaceColumns(result.Columns);
         _allRows.AddRange(rows);
 
         StatusMessage = $"查询完成，返回 {result.RowCount} 行，耗时 {result.ElapsedMilliseconds} ms。" + (result.IsTruncated ? " 结果已达到容量限制，仅显示部分数据。" : "");
         HasResult = true;
         ShowNoResult = false;
 
-        // 新结果集回到第一页并切片显示
-        CurrentPage = 1;
+        // 新结果集回到第一页并切片显示（静默设置页码，避免触发额外的整页刷新）
+        SetCurrentPageSilently(1);
         RefreshPage();
     }
 
@@ -1543,7 +1558,7 @@ public partial class QueryTabViewModel : ViewModelBase
         OnPropertyChanged(nameof(HasActiveViewFilters));
         OnPropertyChanged(nameof(FilterSummary));
 
-        CurrentPage = 1;
+        SetCurrentPageSilently(1);
         RefreshPage();
     }
 
@@ -1556,7 +1571,7 @@ public partial class QueryTabViewModel : ViewModelBase
         _activeFilters.Clear();
         OnPropertyChanged(nameof(HasActiveViewFilters));
         OnPropertyChanged(nameof(FilterSummary));
-        CurrentPage = 1;
+        SetCurrentPageSilently(1);
         RefreshPage();
     }
 
@@ -1723,29 +1738,61 @@ public partial class QueryTabViewModel : ViewModelBase
 
     #endregion
 
-    /// <summary>按当前页码刷新 Rows（可见行切片）与分页状态。</summary>
-    private void RefreshPage()
+    private bool _suppressPageRefresh;
+
+    /// <summary>静默设置页码，不触发 OnCurrentPageChanged 的额外刷新。</summary>
+    private void SetCurrentPageSilently(int page)
     {
-        RebuildViewRows();
+        if (CurrentPage == page) return;
+        _suppressPageRefresh = true;
+        try { CurrentPage = page; }
+        finally { _suppressPageRefresh = false; }
+    }
+
+    /// <summary>
+    /// 按当前页码刷新 Rows（可见行切片）与分页状态。
+    /// 翻页/改每页行数时无需重建筛选排序视图，仅重新切片；行内容未变时也不重置集合。
+    /// </summary>
+    private void RefreshPage(bool rebuildViewRows = true)
+    {
+        if (rebuildViewRows)
+            RebuildViewRows();
 
         var maxPage = Math.Max(1, TotalPages);
         var page = Math.Clamp(CurrentPage, 1, maxPage);
         if (page != CurrentPage)
-        {
-            CurrentPage = page; // 触发 OnCurrentPageChanged 再次进入（幂等）
-            return;
-        }
+            SetCurrentPageSilently(page);
 
-        Rows.Clear();
-        if (_viewRows.Count > 0)
+        int start = PageSize > 0 ? (page - 1) * PageSize : 0;
+        int count = PageSize > 0 ? Math.Min(PageSize, Math.Max(0, _viewRows.Count - start)) : 0;
+
+        if (count == Rows.Count)
         {
-            var start = (page - 1) * PageSize;
-            foreach (var row in _viewRows.Skip(start).Take(PageSize))
+            bool unchanged = true;
+            for (int i = 0; i < count; i++)
             {
-                Rows.Add(row);
+                if (!ReferenceEquals(Rows[i], _viewRows[start + i]))
+                {
+                    unchanged = false;
+                    break;
+                }
+            }
+            if (unchanged)
+            {
+                NotifyPageState();
+                return;
             }
         }
 
+        var pageRows = new List<QueryResultRow>(count);
+        for (int i = 0; i < count; i++)
+            pageRows.Add(_viewRows[start + i]);
+        Rows.ReplaceRange(pageRows);
+        NotifyPageState();
+    }
+
+    private void NotifyPageState()
+    {
         OnPropertyChanged(nameof(TotalRows));
         OnPropertyChanged(nameof(VisibleRowCount));
         OnPropertyChanged(nameof(TotalPages));
@@ -1758,9 +1805,13 @@ public partial class QueryTabViewModel : ViewModelBase
         LastPageCommand.NotifyCanExecuteChanged();
     }
 
-    partial void OnPageSizeChanged(int value) => RefreshPage();
+    partial void OnPageSizeChanged(int value) => RefreshPage(rebuildViewRows: false);
 
-    partial void OnCurrentPageChanged(int value) => RefreshPage();
+    partial void OnCurrentPageChanged(int value)
+    {
+        if (_suppressPageRefresh) return;
+        RefreshPage(rebuildViewRows: false);
+    }
 
     [RelayCommand(CanExecute = nameof(CanGoPrevPage))]
     private void FirstPage() => GoToPage(1);
@@ -1778,8 +1829,8 @@ public partial class QueryTabViewModel : ViewModelBase
     public void GoToPage(int page)
     {
         var target = Math.Clamp(page, 1, Math.Max(1, TotalPages));
-        CurrentPage = target;
-        RefreshPage();
+        SetCurrentPageSilently(target);
+        RefreshPage(rebuildViewRows: false);
     }
 
     internal void MarkChangedConnection()
@@ -1812,7 +1863,7 @@ public partial class QueryTabViewModel : ViewModelBase
         Rows.Clear();
         InvalidateResultContext();
         ResetEditingState();
-        CurrentPage = 1;
+        SetCurrentPageSilently(1);
         RefreshPage();
         HasResult = false;
         ShowNoResult = true;
