@@ -92,6 +92,9 @@ internal static class SecondaryPerformanceChecks
             schema.AddChild(MakeTable($"filler_{i:D3}"));
         database.AddChild(schema);
         connection.AddChild(database);
+        var otherDatabaseTable = MakeTable("other_table");
+        otherDatabaseTable.DatabaseName = "db2";
+        connection.AddChild(otherDatabaseTable);
 
         var catalog = SqlCompletionCatalog.Build([connection], "cat_conn");
         Check(catalog is not null, "Catalog must be built for a known connection.");
@@ -101,6 +104,10 @@ internal static class SecondaryPerformanceChecks
         Check(objects[0].Name == "a_table" && objects[1].Name == "a_view" && objects[^1].Name == "z_table",
             "Catalog objects must be sorted by name.");
         Check(catalog.Objects("other_db").Count == 0, "Other database must not leak into catalog.");
+        Check(catalog.Objects(null) == objects && catalog.Objects("") == objects,
+            "Empty database name must fall back to the connection default database.");
+        Check(catalog.Objects("db2").Count == 1 && catalog.Objects("db2")[0] == otherDatabaseTable,
+            "Explicit database lookup must still isolate other databases.");
 
         var resolved = SqlCompletion.ResolveTable([connection], "cat_conn", "db1",
             new SqlCompletionTable("a_table", "public", null, null), catalog);
@@ -169,6 +176,20 @@ internal static class SecondaryPerformanceChecks
             tab.SqlText = "SELECT id, val FROM sample";
             await tab.ExecuteAsync();
             Check(tab.AllRows.Count == 20 && tab.Rows.Count == 20, "Initial view must contain all rows.");
+
+            var reusedRows = tab.AllRows.ToArray();
+            await tab.ExecuteAsync();
+            Check(tab.AllRows.Count == 20 && ReferenceEquals(tab.AllRows[0], reusedRows[0]),
+                "Identical repeated execution must reuse existing row objects.");
+
+            tab.SqlText = "SELECT id AS key_id, val FROM sample";
+            await tab.ExecuteAsync();
+            Check(tab.Columns.SequenceEqual(new[] { "key_id", "val" }) && tab.AllRows[0][0] == "1",
+                "Renamed columns must not reuse rows created under the old column names.");
+            tab.SqlText = "SELECT id, val FROM sample";
+            await tab.ExecuteAsync();
+            Check(tab.Columns.SequenceEqual(new[] { "id", "val" }) && tab.AllRows.Count == 20,
+                "Restoring original columns must rebuild rows and columns consistently.");
 
             tab.SetViewSort(0, false);
             Check(tab.AllRows[0][0] == "1" && tab.AllRows[^1][0] == "20", "Ascending sort must order rows.");

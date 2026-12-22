@@ -151,19 +151,7 @@ public partial class QueryTabViewModel : ViewModelBase
     /// <summary>一次性替换列名；列未变化时保持引用与集合不变，避免无意义的 UI 重建。</summary>
     private void ReplaceColumns(IReadOnlyList<string> columns)
     {
-        if (Columns.Count == columns.Count)
-        {
-            bool unchanged = true;
-            for (int i = 0; i < columns.Count; i++)
-            {
-                if (!string.Equals(Columns[i], columns[i], StringComparison.Ordinal))
-                {
-                    unchanged = false;
-                    break;
-                }
-            }
-            if (unchanged) return;
-        }
+        if (ColumnsMatch(columns)) return;
         Columns.ReplaceRange(columns);
     }
     public DataTableInfo? EditableTable => _editableTableInfo;
@@ -978,9 +966,10 @@ public partial class QueryTabViewModel : ViewModelBase
     private void ApplyResult(QueryResult result)
     {
         int version = ++_snapshotApplyVersion;
-        if (result.Rows.Count <= AsyncViewThreshold)
+        bool reuseExistingRows = CanReuseExistingRows(result);
+        if (reuseExistingRows || result.Rows.Count <= AsyncViewThreshold)
         {
-            ApplyResultCore(result, BuildResultRows(result));
+            ApplyResultCore(result, reuseExistingRows ? new List<QueryResultRow>() : BuildResultRows(result), reuseExistingRows);
             return;
         }
         _ = ApplySnapshotAsync(result, version);
@@ -990,28 +979,29 @@ public partial class QueryTabViewModel : ViewModelBase
     {
         var rows = await Task.Run(() => BuildResultRows(result));
         if (version != _snapshotApplyVersion) return;
-        ApplyResultCore(result, rows);
+        ApplyResultCore(result, rows, reuseExistingRows: false);
     }
 
     /// <summary>大结果集的行对象构建放到线程池，避免阻塞 UI。</summary>
     private async Task ApplyResultAsync(QueryResult result)
     {
-        _snapshotApplyVersion++;
+        int version = ++_snapshotApplyVersion;
         if (CanReuseExistingRows(result))
         {
-            ApplyResultCore(result, new List<QueryResultRow>());
+            ApplyResultCore(result, new List<QueryResultRow>(), reuseExistingRows: true);
             return;
         }
         var rows = await Task.Run(() => BuildResultRows(result));
-        ApplyResultCore(result, rows);
+        if (version != _snapshotApplyVersion) return;
+        ApplyResultCore(result, rows, reuseExistingRows: false);
     }
 
-    /// <summary>判断新结果是否与当前展示结果逐格一致（含 NULL 与空串区分），可复用行对象。</summary>
+    /// <summary>判断新结果是否与当前展示结果逐格一致（含列名及 NULL 与空串区分），可复用行对象。</summary>
     private bool CanReuseExistingRows(QueryResult result)
     {
         if (!result.IsSuccess || result.IsNonQuery || result.IsCancelled || result.Rows.Count == 0
             || _activeFilters.Count > 0 || _sortColumnIndex != -1
-            || _allRows.Count != result.Rows.Count || Columns.Count != result.Columns.Count)
+            || _allRows.Count != result.Rows.Count || !ColumnsMatch(result.Columns))
             return false;
 
         for (int r = 0; r < result.Rows.Count; r++)
@@ -1031,6 +1021,18 @@ public partial class QueryTabViewModel : ViewModelBase
         return true;
     }
 
+    /// <summary>列名与当前结果完全一致（区分顺序与大小写）时返回 true。</summary>
+    private bool ColumnsMatch(IReadOnlyList<string> columns)
+    {
+        if (Columns.Count != columns.Count) return false;
+        for (int i = 0; i < columns.Count; i++)
+        {
+            if (!string.Equals(Columns[i], columns[i], StringComparison.Ordinal))
+                return false;
+        }
+        return true;
+    }
+
     private static List<QueryResultRow> BuildResultRows(QueryResult result)
     {
         if (!result.IsSuccess || result.IsNonQuery || result.Rows.Count == 0)
@@ -1042,13 +1044,12 @@ public partial class QueryTabViewModel : ViewModelBase
         return rows;
     }
 
-    private void ApplyResultCore(QueryResult result, List<QueryResultRow> rows)
+    private void ApplyResultCore(QueryResult result, List<QueryResultRow> rows, bool reuseExistingRows)
     {
-        ReplaceColumns(result.Columns);
-
         // 重复执行得到完全相同的结果时复用现有行对象，避免重建 10 万行与 DataGrid 行容器。
-        if (CanReuseExistingRows(result))
+        if (reuseExistingRows)
         {
+            ReplaceColumns(result.Columns);
             LastErrorLine = null;
             StatusMessage = $"查询完成，返回 {result.RowCount} 行，耗时 {result.ElapsedMilliseconds} ms。" + (result.IsTruncated ? " 结果已达到容量限制，仅显示部分数据。" : "");
             HasResult = true;
@@ -1058,6 +1059,7 @@ public partial class QueryTabViewModel : ViewModelBase
             return;
         }
 
+        ReplaceColumns(result.Columns);
         _allRows.Clear();
 
         // 新结果集重置视图层（筛选/排序针对的是上一次的结果集）。
@@ -1095,7 +1097,6 @@ public partial class QueryTabViewModel : ViewModelBase
             return;
         }
 
-        ReplaceColumns(result.Columns);
         _allRows.AddRange(rows);
 
         StatusMessage = $"查询完成，返回 {result.RowCount} 行，耗时 {result.ElapsedMilliseconds} ms。" + (result.IsTruncated ? " 结果已达到容量限制，仅显示部分数据。" : "");

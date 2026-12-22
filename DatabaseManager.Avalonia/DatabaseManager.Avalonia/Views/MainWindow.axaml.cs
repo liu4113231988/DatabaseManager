@@ -811,6 +811,7 @@ public partial class MainWindow : Window
             if (!node.IsConnectionActive || node.Children.Count == 0)
             {
                 await vm.ConnectConnectionNodeAsync(node);
+                NotifyAllSqlEditorsObjectTreeChanged();
             }
             return;
         }
@@ -2188,6 +2189,7 @@ https://github.com/liu4113231988/DatabaseManager
             else
             {
                 await vm.ConnectConnectionNodeAsync(node);
+                NotifyAllSqlEditorsObjectTreeChanged();
                 // 连接后自动展开连接节点以浏览对象。
                 if (ObjectsTree.ContainerFromItem(node) is TreeViewItem tvi)
                 {
@@ -2220,7 +2222,10 @@ https://github.com/liu4113231988/DatabaseManager
             case DbObjectTreeNodeType.DbObject when node.DbObject is Table or View:
                 vm.GenerateSelectScript(node);
                 break;
+            default:
+                return;
         }
+        NotifyAllSqlEditorsObjectTreeChanged();
     }
 
     #region 多目标控件拖放（搜索框 / 过滤器值 / 过滤器列选择）

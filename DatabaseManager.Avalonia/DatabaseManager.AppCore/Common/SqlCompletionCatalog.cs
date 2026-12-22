@@ -61,11 +61,12 @@ public sealed class SqlCompletionCatalog
         return new SqlCompletionCatalog(connection, caseSensitive, all.ToArray(), byDatabase);
     }
 
-    /// <summary>获取指定数据库的候选对象（已按名称排序）；databaseName 为空时返回全部对象。</summary>
+    /// <summary>获取指定数据库的候选对象（已按名称排序）；databaseName 为空时回退到连接默认数据库，默认数据库也为空时返回全部对象。</summary>
     public IReadOnlyList<DbObjectTreeNode> Objects(string? databaseName)
     {
-        if (string.IsNullOrWhiteSpace(databaseName)) return _allObjects;
-        return _objectsByDatabase.TryGetValue(databaseName, out var objects)
+        string? database = string.IsNullOrWhiteSpace(databaseName) ? _connection.Connection?.Database : databaseName;
+        if (string.IsNullOrWhiteSpace(database)) return _allObjects;
+        return _objectsByDatabase.TryGetValue(database, out var objects)
             ? objects : Array.Empty<DbObjectTreeNode>();
     }
 

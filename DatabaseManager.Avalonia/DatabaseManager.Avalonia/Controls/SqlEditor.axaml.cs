@@ -647,7 +647,7 @@ public partial class SqlEditor : UserControl
         foreach (var child in node.Children)
         {
             yield return child;
-            if (child.IsLoaded)
+            if (child.HasLoadedChildren)
             {
                 foreach (var descendant in EnumerateLoadedDescendants(child))
                     yield return descendant;
