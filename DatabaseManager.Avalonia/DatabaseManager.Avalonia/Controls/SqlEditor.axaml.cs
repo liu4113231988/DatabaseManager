@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text.Json;
+using System.Text;
 using System.Text.RegularExpressions;
 using System.Xml;
 using Avalonia;
@@ -84,8 +85,9 @@ public partial class SqlEditor : UserControl
     private readonly HashSet<(string Connection, string? Database, string? Schema, string Table)> _loadingColumnCompletions = new();
     private SqlCompletionCatalog? _completionCatalog;
     private int _completionCatalogVersion = -1;
-    private readonly HashSet<string> _dbObjectNames = new(StringComparer.OrdinalIgnoreCase);
-    private readonly HashSet<string> _dbColumnNames = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, SqlCompletionData[]> _completionCandidateCache = new(StringComparer.Ordinal);
+    private HashSet<string> _dbObjectNames = new(StringComparer.OrdinalIgnoreCase);
+    private HashSet<string> _dbColumnNames = new(StringComparer.OrdinalIgnoreCase);
     private static readonly string[] ReservedKeywords = new[]
     {
         // 关键字（与 Sql.xshd Keywords/Datatypes/Functions 取并集）
@@ -122,7 +124,7 @@ public partial class SqlEditor : UserControl
 
     /// <summary>
     /// 当前进程内已初始化的所有 SqlEditor 实例列表（弱引用），供主窗口在对象树展开后群发刷新通知。
-    /// 主窗口的 NotifyAllSqlEditorsObjectTreeChanged 会枚举这个列表。
+    /// 主窗口的 NotifySqlEditorsObjectTreeChanged 会枚举这个列表。
     /// </summary>
     private static readonly List<WeakReference<SqlEditor>> _liveInstances = new();
 
@@ -348,11 +350,27 @@ public partial class SqlEditor : UserControl
         _completionRequested = true;
 
         var catalog = GetCompletionCatalog();
-        var candidates = GetCompletionCandidates(context, catalog)
-            .DistinctBy(c => (c.Text, c.Qualifier)).ToArray();
-        var matches = candidates.Where(c => c.Text.StartsWith(context.Prefix, StringComparison.OrdinalIgnoreCase)).ToArray();
-        if (matches.Length == 0 || (autoTriggered && matches.Length == 1
-            && string.Equals(matches[0].Text, context.Prefix, StringComparison.OrdinalIgnoreCase))) return;
+        // 候选对象与上下文绑定且不可变；同一上下文（同一表引用/前缀方向）下复用，
+        // 避免无匹配标识符逐字输入时反复构造全部候选与描述字符串。
+        string candidateKey = BuildCompletionCandidateKey(context);
+        if (!_completionCandidateCache.TryGetValue(candidateKey, out var candidates))
+        {
+            candidates = GetCompletionCandidates(context, catalog)
+                .DistinctBy(c => (c.Text, c.Qualifier)).ToArray();
+            if (_completionCandidateCache.Count >= 32) _completionCandidateCache.Clear();
+            _completionCandidateCache[candidateKey] = candidates;
+        }
+
+        int matchCount = 0;
+        bool exactMatch = false;
+        foreach (var candidate in candidates)
+        {
+            if (!candidate.Text.StartsWith(context.Prefix, StringComparison.OrdinalIgnoreCase)) continue;
+            matchCount++;
+            if (string.Equals(candidate.Text, context.Prefix, StringComparison.OrdinalIgnoreCase))
+                exactMatch = true;
+        }
+        if (matchCount == 0 || (autoTriggered && matchCount == 1 && exactMatch)) return;
 
         var window = new CompletionWindow(_editor.TextArea)
         {
@@ -377,6 +395,28 @@ public partial class SqlEditor : UserControl
         if (context.Prefix.Length == 0) window.CompletionList.SelectedItem = candidates[0];
     }
 
+    private string BuildCompletionCandidateKey(SqlCompletionContext context)
+    {
+        var sb = new StringBuilder(96);
+        sb.Append(_completionContextVersion).Append('\u001d')
+          .Append(ConnectionName).Append('\u001d')
+          .Append(DatabaseName).Append('\u001d')
+          .Append(context.AfterDot ? '1' : '0')
+          .Append(context.ExpectsTable ? '1' : '0')
+          .Append(context.ExpectsColumn ? '1' : '0')
+          .Append('\u001d');
+        foreach (var qualifier in context.Qualifiers) sb.Append(qualifier).Append('\u001f');
+        sb.Append('\u001d');
+        foreach (var table in context.Tables)
+        {
+            sb.Append(table.Name).Append('\u001f')
+              .Append(table.Schema).Append('\u001f')
+              .Append(table.Database).Append('\u001f')
+              .Append(table.Alias).Append('\u001e');
+        }
+        return sb.ToString();
+    }
+
     /// <summary>按对象树版本号惰性构建补全目录，树变更时自动失效。</summary>
     private SqlCompletionCatalog? GetCompletionCatalog()
     {
@@ -384,6 +424,7 @@ public partial class SqlEditor : UserControl
         {
             _completionCatalog = SqlCompletionCatalog.Build(ObjectTreeRoots, ConnectionName);
             _completionCatalogVersion = _completionContextVersion;
+            _completionCandidateCache.Clear();
         }
         return _completionCatalog;
     }
@@ -461,6 +502,7 @@ public partial class SqlEditor : UserControl
             var columns = folder.Children.Where(n => n.NodeType == DbObjectTreeNodeType.ChildObject && !n.IsPlaceholder)
                 .Select(n => n.Name).Where(n => !string.IsNullOrWhiteSpace(n)).Distinct(StringComparer.Ordinal).ToArray();
             _columnCompletionCache[cacheKey] = columns;
+            _completionCandidateCache.Clear();
             return columns;
         }
         if (_loadingColumnCompletions.Add(cacheKey))
@@ -483,6 +525,7 @@ public partial class SqlEditor : UserControl
             if (version != _completionContextVersion) return;
             _columnCompletionCache[cacheKey] = nodes.Where(n => !n.IsPlaceholder && !string.IsNullOrWhiteSpace(n.Name))
                 .Select(n => n.Name).Distinct(StringComparer.Ordinal).ToArray();
+            _completionCandidateCache.Clear();
 
             var current = _editor is null ? null : SqlCompletion.Analyze(_editor.Text, _editor.CaretOffset);
             if (!_completionRequested || current is null || current.StartOffset != request.StartOffset
@@ -560,6 +603,7 @@ public partial class SqlEditor : UserControl
             _completionWindow?.Close();
             _columnCompletionCache.Clear();
             _loadingColumnCompletions.Clear();
+            _completionCandidateCache.Clear();
             RefreshDbObjectCache();
         }
 
@@ -593,66 +637,35 @@ public partial class SqlEditor : UserControl
     /// </summary>
     private void RefreshDbObjectCache()
     {
-        _dbObjectNames.Clear();
-        _dbColumnNames.Clear();
-
         if (ObjectTreeRoots is null || string.IsNullOrWhiteSpace(ConnectionName))
         {
-            InvalidateEditorLines();
+            ApplyLoadedObjectNames(LoadedObjectNameSnapshot.Empty);
             return;
         }
 
         var connection = ObjectTreeRoots.FirstOrDefault(node =>
             node.NodeType == DbObjectTreeNodeType.Connection &&
             string.Equals(node.Name, ConnectionName, StringComparison.OrdinalIgnoreCase));
-        if (connection is null)
-        {
-            InvalidateEditorLines();
-            return;
-        }
+        ApplyLoadedObjectNames(LoadedObjectNameSnapshot.Build(connection));
+    }
 
-        foreach (var node in EnumerateLoadedDescendants(connection))
-        {
-            if (node.NodeType != DbObjectTreeNodeType.DbObject || node.IsPlaceholder) continue;
-            if (string.IsNullOrWhiteSpace(node.Name)) continue;
-
-            if (node.DatabaseObjectType is DatabaseObjectType.Table
-                or DatabaseObjectType.View
-                or DatabaseObjectType.Procedure
-                or DatabaseObjectType.Function
-                or DatabaseObjectType.Sequence)
-            {
-                _dbObjectNames.Add(node.Name);
-            }
-
-            if (node.DatabaseObjectType is DatabaseObjectType.Column && !string.IsNullOrWhiteSpace(node.Name))
-            {
-                _dbColumnNames.Add(node.Name);
-            }
-        }
-
+    private void ApplyLoadedObjectNames(LoadedObjectNameSnapshot snapshot)
+    {
+        // 快照集合由通知方统一构建并共享，编辑器只读引用；演示注入时再写时复制。
+        _dbObjectNames = snapshot.ObjectNames;
+        _dbColumnNames = snapshot.ColumnNames;
         InvalidateEditorLines();
     }
+
+    /// <summary>供主窗口一次构建、多个编辑器共享的已加载对象名快照。</summary>
+    public static LoadedObjectNameSnapshot BuildLoadedObjectSnapshot(DbObjectTreeNode connection)
+        => LoadedObjectNameSnapshot.Build(connection);
 
     private void InvalidateEditorLines()
     {
         if (_editor?.Document is null) return;
         // 触发 LineTransformers 重跑：变更文档 TextLength 不会改变内容但会通知重绘。
         _editor.TextArea.TextView.Redraw();
-    }
-
-    private static IEnumerable<DbObjectTreeNode> EnumerateLoadedDescendants(DbObjectTreeNode node)
-    {
-        // 仅访问已展开的子树（Children 已填充即视为已加载）。
-        foreach (var child in node.Children)
-        {
-            yield return child;
-            if (child.HasLoadedChildren)
-            {
-                foreach (var descendant in EnumerateLoadedDescendants(child))
-                    yield return descendant;
-            }
-        }
     }
 
     /// <summary>将光标定位到数据库返回的错误行，便于用户立即修正 SQL。</summary>
@@ -670,16 +683,24 @@ public partial class SqlEditor : UserControl
     /// <summary>
     /// 公开给主窗口的对象树展开事件使用：当用户在对象树里展开 Schema / 表后，
     /// 主动调一下让 SqlEditor 重建对象名缓存并重绘。
+    /// 传入 connectionName 时仅刷新使用该连接的编辑器；snapshot 可让多个编辑器共享一次遍历结果。
     /// </summary>
-    public void NotifyObjectTreeChanged()
+    public void NotifyObjectTreeChanged(string? connectionName = null, LoadedObjectNameSnapshot? snapshot = null)
     {
         if (!_initialized) return;
+        if (!string.IsNullOrWhiteSpace(connectionName)
+            && !string.Equals(ConnectionName, connectionName, StringComparison.OrdinalIgnoreCase))
+            return;
         _completionWindow?.Close();
         _completionRequested = false;
         _completionContextVersion++;
         _columnCompletionCache.Clear();
         _loadingColumnCompletions.Clear();
-        RefreshDbObjectCache();
+        _completionCandidateCache.Clear();
+        if (snapshot is not null)
+            ApplyLoadedObjectNames(snapshot);
+        else
+            RefreshDbObjectCache();
     }
 
     /// <summary>
@@ -690,6 +711,9 @@ public partial class SqlEditor : UserControl
     public void SeedDemoObjectNames(IEnumerable<string> names)
     {
         if (!_initialized) return;
+        // 共享快照不可修改，演示注入先写时复制到编辑器私有集合。
+        _dbObjectNames = new HashSet<string>(_dbObjectNames, StringComparer.OrdinalIgnoreCase);
+        _dbColumnNames = new HashSet<string>(_dbColumnNames, StringComparer.OrdinalIgnoreCase);
         foreach (var n in names ?? Array.Empty<string>())
         {
             if (!string.IsNullOrWhiteSpace(n))

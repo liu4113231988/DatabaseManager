@@ -32,6 +32,19 @@ internal static class RowEditConcurrencyChecks
             await vm.ExecuteAsync();
             Check(vm.IsResultEditable, "Fixture must be editable.");
             Check(vm.Rows[0][0] == "1", "Unexpected test row order.");
+
+            // 单格编辑的增量待保存统计：修改后再改回原值应清空摘要且无需全表扫描。
+            var statRow = vm.Rows[0];
+            vm.ApplyCellValue(statRow, 2, "stat-edit");
+            Check(vm.HasPendingChanges && vm.PendingChangeSummary == "修改 1",
+                $"Cell edit must increment modified count: {vm.PendingChangeSummary}");
+            vm.ApplyCellValue(statRow, 2, "original");
+            Check(!vm.HasPendingChanges && vm.PendingChangeSummary.Length == 0,
+                "Reverting a cell to its original value must clear the pending summary.");
+            var foreignRow = new QueryResultRow(vm.Columns.ToList(), new[] { "99", null, null, null });
+            vm.ApplyCellValue(foreignRow, 2, "foreign");
+            Check(!vm.HasPendingChanges && foreignRow.State == DataRowState.Unchanged,
+                "Rows not belonging to the current result must be ignored in O(1).");
             vm.ReplaceValues(2, "original", "my edit", true);
             await Sql("UPDATE sample SET text_value='other session' WHERE id=1;");
             await vm.SaveEditsAsync();

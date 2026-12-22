@@ -12,6 +12,7 @@ internal static class SecondaryPerformanceChecks
         VerifyRangeReplaceIfChanged();
         VerifyBadgeCache();
         VerifyCompletionCatalog();
+        VerifyLoadedObjectSnapshot();
         VerifyResultCopyFormatter();
         await VerifyQueryTabViewAndExportAsync();
         Console.WriteLine("Secondary performance checks passed.");
@@ -122,6 +123,46 @@ internal static class SecondaryPerformanceChecks
             "Catalog must resolve alias at dot.");
     }
 
+    private static void VerifyLoadedObjectSnapshot()
+    {
+        var connection = new DbObjectTreeNode { Name = "snap_conn", NodeType = DbObjectTreeNodeType.Connection };
+        var database = new DbObjectTreeNode { Name = "db1", NodeType = DbObjectTreeNodeType.Database };
+        var schema = new DbObjectTreeNode { Name = "public", NodeType = DbObjectTreeNodeType.Schema };
+        var table = new DbObjectTreeNode
+        {
+            Name = "orders", NodeType = DbObjectTreeNodeType.DbObject,
+            DatabaseObjectType = DatabaseObjectType.Table,
+        };
+        var columns = new DbObjectTreeNode { Name = "Columns", NodeType = DbObjectTreeNodeType.ChildFolder };
+        columns.AddChildren(
+        [
+            new DbObjectTreeNode
+            {
+                Name = "order_id", NodeType = DbObjectTreeNodeType.ChildObject,
+                DatabaseObjectType = DatabaseObjectType.Column,
+            },
+            new DbObjectTreeNode
+            {
+                Name = string.Empty, NodeType = DbObjectTreeNodeType.ChildObject,
+                DatabaseObjectType = DatabaseObjectType.Column,
+            },
+        ]);
+        var placeholder = new DbObjectTreeNode { Name = "loading", IsPlaceholder = true };
+        table.AddChildren([columns, placeholder]);
+        schema.AddChild(table);
+        database.AddChild(schema);
+        connection.AddChild(database);
+
+        // Database/Schema 节点未显式设置 IsLoaded，但子级已物化，应递归收集其下对象与列。
+        var snapshot = LoadedObjectNameSnapshot.Build(connection);
+        Check(snapshot.ObjectNames.Count == 1 && snapshot.ObjectNames.Contains("orders"),
+            "Loaded snapshot must include materialized tables even when ancestors are not marked IsLoaded.");
+        Check(snapshot.ColumnNames.Count == 1 && snapshot.ColumnNames.Contains("order_id"),
+            "Loaded snapshot must include materialized columns and skip blank names.");
+        Check(LoadedObjectNameSnapshot.Build(null).ObjectNames.Count == 0,
+            "Missing connection must yield an empty snapshot.");
+    }
+
     private static void VerifyResultCopyFormatter()
     {
         var columns = new[] { "id", "name", "note" };
@@ -217,9 +258,29 @@ internal static class SecondaryPerformanceChecks
                     var streamed = await File.ReadAllTextAsync(exportPath);
                     Check(streamed == tab.BuildResultExportText(format),
                         $"Streaming export must match in-memory text for {format}.");
+
+                    // 目标已存在时应原子替换，且不遗留临时文件。
+                    await tab.ExportResultsAsync(exportPath, format);
+                    Check(await File.ReadAllTextAsync(exportPath) == streamed,
+                        $"Re-export must replace the existing target for {format}.");
+                    Check(Directory.GetFiles(Path.GetTempPath(), $".{Path.GetFileName(exportPath)}.*.tmp").Length == 0,
+                        $"Successful export must not leave temporary files for {format}.");
                 }
                 finally { File.Delete(exportPath); }
             }
+
+            var exportDirectory = Path.Combine(Path.GetTempPath(), $"dbm-secondary-export-dir-{Guid.NewGuid():N}");
+            Directory.CreateDirectory(exportDirectory);
+            try
+            {
+                // 目标路径是目录时最终替换会失败；不得在父目录留下半成品临时文件。
+                await tab.ExportResultsAsync(exportDirectory, "CSV");
+                Check(tab.StatusMessage.StartsWith("导出失败", StringComparison.Ordinal),
+                    "Exporting to a directory path must report failure.");
+                Check(Directory.GetFiles(Path.GetTempPath(), $".{Path.GetFileName(exportDirectory)}.*.tmp").Length == 0,
+                    "Failed export must clean up the temporary file.");
+            }
+            finally { Directory.Delete(exportDirectory, recursive: true); }
         }
         finally
         {

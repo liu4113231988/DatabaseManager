@@ -813,7 +813,7 @@ public partial class MainWindow : Window
             if (!node.IsConnectionActive || node.Children.Count == 0)
             {
                 await vm.ConnectConnectionNodeAsync(node);
-                NotifyAllSqlEditorsObjectTreeChanged();
+                NotifySqlEditorsObjectTreeChanged(node);
             }
             return;
         }
@@ -845,7 +845,7 @@ public partial class MainWindow : Window
 
         // 任意节点展开后通知所有打开的 SQL 编辑器重建对象名缓存，
         // 让 DbObjectColorizingTransformer 立刻把新加载的表/视图/列高亮。
-        NotifyAllSqlEditorsObjectTreeChanged();
+        NotifySqlEditorsObjectTreeChanged(connectionNode);
     }
 
     /// <summary>对象树节点折叠时刷新过滤范围，将已折叠的分支移出当前筛选。</summary>
@@ -861,12 +861,25 @@ public partial class MainWindow : Window
         vm.ObjectsExplorer.NotifyNodeCollapsed(node);
     }
 
-    private void NotifyAllSqlEditorsObjectTreeChanged()
+    private void NotifySqlEditorsObjectTreeChanged(DbObjectTreeNode connectionNode)
     {
-        // 群发所有活动 SqlEditor 实例：对象树展开后重建对象名缓存，让 DB 对象高亮即时生效。
+        // 只刷新使用该连接的编辑器，并让它们共享一次对象树遍历结果，
+        // 避免多标签页大对象树下的 O(编辑器数 × 节点数) 重复遍历。
+        string? connectionName = connectionNode.Name;
+        if (string.IsNullOrWhiteSpace(connectionName)) return;
+
+        var editors = new List<Controls.SqlEditor>();
         foreach (var editor in Controls.SqlEditor.LiveInstances)
         {
-            editor.NotifyObjectTreeChanged();
+            if (string.Equals(editor.ConnectionName, connectionName, StringComparison.OrdinalIgnoreCase))
+                editors.Add(editor);
+        }
+        if (editors.Count == 0) return;
+
+        var snapshot = Controls.SqlEditor.BuildLoadedObjectSnapshot(connectionNode);
+        foreach (var editor in editors)
+        {
+            editor.NotifyObjectTreeChanged(connectionName, snapshot);
         }
     }
 
@@ -2204,7 +2217,7 @@ https://github.com/liu4113231988/DatabaseManager
             else
             {
                 await vm.ConnectConnectionNodeAsync(node);
-                NotifyAllSqlEditorsObjectTreeChanged();
+                NotifySqlEditorsObjectTreeChanged(node);
                 // 连接后自动展开连接节点以浏览对象。
                 if (ObjectsTree.ContainerFromItem(node) is TreeViewItem tvi)
                 {
@@ -2240,7 +2253,7 @@ https://github.com/liu4113231988/DatabaseManager
             default:
                 return;
         }
-        NotifyAllSqlEditorsObjectTreeChanged();
+        NotifySqlEditorsObjectTreeChanged(connectionNode);
     }
 
     #region 多目标控件拖放（搜索框 / 过滤器值 / 过滤器列选择）

@@ -10,15 +10,13 @@ namespace DatabaseManager.AppCore.Common;
 public sealed class SqlCompletionCatalog
 {
     private readonly DbObjectTreeNode _connection;
-    private readonly bool _caseSensitiveDatabase;
     private readonly DbObjectTreeNode[] _allObjects;
     private readonly Dictionary<string, DbObjectTreeNode[]> _objectsByDatabase;
 
-    private SqlCompletionCatalog(DbObjectTreeNode connection, bool caseSensitiveDatabase,
+    private SqlCompletionCatalog(DbObjectTreeNode connection,
         DbObjectTreeNode[] allObjects, Dictionary<string, DbObjectTreeNode[]> objectsByDatabase)
     {
         _connection = connection;
-        _caseSensitiveDatabase = caseSensitiveDatabase;
         _allObjects = allObjects;
         _objectsByDatabase = objectsByDatabase;
     }
@@ -58,7 +56,7 @@ public sealed class SqlCompletionCatalog
             byDatabase[database] = list.ToArray();
         }
 
-        return new SqlCompletionCatalog(connection, caseSensitive, all.ToArray(), byDatabase);
+        return new SqlCompletionCatalog(connection, all.ToArray(), byDatabase);
     }
 
     /// <summary>获取指定数据库的候选对象（已按名称排序）；databaseName 为空时回退到连接默认数据库，默认数据库也为空时返回全部对象。</summary>

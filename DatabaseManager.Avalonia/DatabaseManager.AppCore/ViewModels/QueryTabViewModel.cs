@@ -129,6 +129,10 @@ public partial class QueryTabViewModel : ViewModelBase
     private string _baseTitle = "查询";
 
     private readonly List<QueryResultRow> _allRows = new();
+    // 与 _allRows 同步维护的成员集合，用于单元格编辑时 O(1) 判定行是否属于当前结果集。
+    private readonly HashSet<QueryResultRow> _allRowSet = new();
+    private int _pendingAddedCount;
+    private int _pendingModifiedCount;
 
     // 视图层：筛选/排序后的可见行（未启用时与 _allRows 同序）。
     private readonly List<QueryResultRow> _viewRows = new();
@@ -159,23 +163,27 @@ public partial class QueryTabViewModel : ViewModelBase
     public void ApplyCellValue(QueryResultRow row, int column, string value)
     {
         if (IsSavingChanges || IsExecuting || !IsColumnEditable(column)
-            || row.State == DataRowState.Deleted || !_allRows.Contains(row)
+            || row.State == DataRowState.Deleted || !_allRowSet.Contains(row)
             || string.Equals(row[column], value, StringComparison.Ordinal))
             return;
 
+        var previousState = row.State;
         row.SetValue(column, value);
-        RecalculatePendingChanges();
+        AdjustPendingRowState(previousState, row.State);
+        UpdatePendingChangeState();
     }
 
     public void ApplyFormValues(QueryResultRow row, IReadOnlyList<string?> values, IReadOnlyCollection<int>? editedIndexes = null)
     {
-        if (!IsResultEditable || IsSavingChanges || IsExecuting || !_allRows.Contains(row)) return;
+        if (!IsResultEditable || IsSavingChanges || IsExecuting || !_allRowSet.Contains(row)) return;
+        var previousState = row.State;
         for (int i = 0; i < Columns.Count && i < values.Count; i++)
         {
             if (editedIndexes is not null && !editedIndexes.Contains(i)) continue;
             if (IsColumnEditable(i)) row.SetValue(i, values[i]);
         }
-        RecalculatePendingChanges();
+        AdjustPendingRowState(previousState, row.State);
+        UpdatePendingChangeState();
         RefreshPage();
     }
     public int ReplaceValues(int columnIndex, string find, string replacement, bool apply)
@@ -847,20 +855,40 @@ public partial class QueryTabViewModel : ViewModelBase
             return;
         }
 
+        string? tempPath = null;
         try
         {
-            // 流式写出到文件，避免一次性生成完整字符串造成双倍内存峰值。
+            // 流式写出到同目录临时文件，成功后原子替换目标，避免失败时残留半成品文件。
             var columns = Columns.ToArray();
             var rows = _allRows.ToArray();
+            string fullPath = Path.GetFullPath(filePath);
+            string directory = Path.GetDirectoryName(fullPath) ?? Directory.GetCurrentDirectory();
+            tempPath = Path.Combine(directory, $".{Path.GetFileName(fullPath)}.{Guid.NewGuid():N}.tmp");
+            string finalTempPath = tempPath;
             await Task.Run(() =>
             {
-                using var writer = new StreamWriter(filePath, false, new System.Text.UTF8Encoding(false), 64 * 1024);
-                WriteResultExport(writer, columns, rows, format);
+                using (var writer = new StreamWriter(finalTempPath, false, new System.Text.UTF8Encoding(false), 64 * 1024))
+                {
+                    WriteResultExport(writer, columns, rows, format);
+                }
+                File.Move(finalTempPath, fullPath, overwrite: true);
             });
+            tempPath = null;
             StatusMessage = $"结果已导出：{filePath}（{rows.Length} 行）";
         }
         catch (Exception ex)
         {
+            if (tempPath is not null)
+            {
+                try
+                {
+                    if (File.Exists(tempPath)) File.Delete(tempPath);
+                }
+                catch
+                {
+                    // 清理临时文件失败不覆盖原始导出错误。
+                }
+            }
             StatusMessage = $"导出失败：{ex.Message}";
         }
     }
@@ -1061,6 +1089,9 @@ public partial class QueryTabViewModel : ViewModelBase
 
         ReplaceColumns(result.Columns);
         _allRows.Clear();
+        _allRowSet.Clear();
+        _pendingAddedCount = 0;
+        _pendingModifiedCount = 0;
 
         // 新结果集重置视图层（筛选/排序针对的是上一次的结果集）。
         ResetView();
@@ -1098,6 +1129,7 @@ public partial class QueryTabViewModel : ViewModelBase
         }
 
         _allRows.AddRange(rows);
+        _allRowSet.UnionWith(rows);
 
         StatusMessage = $"查询完成，返回 {result.RowCount} 行，耗时 {result.ElapsedMilliseconds} ms。" + (result.IsTruncated ? " 结果已达到容量限制，仅显示部分数据。" : "");
         HasResult = true;
@@ -1191,6 +1223,9 @@ public partial class QueryTabViewModel : ViewModelBase
         IsSavingChanges = false;
         EditReadOnlyReason = string.Empty;
         _pendingDeletes.Clear();
+        _pendingAddedCount = 0;
+        _pendingModifiedCount = 0;
+        OnPropertyChanged(nameof(PendingChangeSummary));
         _editableTableInfo = null;
         _editableTableName = null;
         _editableSchema = null;
@@ -1272,8 +1307,9 @@ public partial class QueryTabViewModel : ViewModelBase
         int insertIndex = Math.Min((CurrentPage - 1) * PageSize + Rows.Count, _allRows.Count);
         insertIndex = Math.Clamp(insertIndex, 0, _allRows.Count);
         _allRows.Insert(insertIndex, row);
-
-        HasPendingChanges = true;
+        _allRowSet.Add(row);
+        _pendingAddedCount++;
+        UpdatePendingChangeState();
         RefreshPage();
 
         // 筛选/排序生效时新增行可能落在其它页：按视图位置跳页，保证可见可编辑。
@@ -1306,6 +1342,7 @@ public partial class QueryTabViewModel : ViewModelBase
         if (row.State == DataRowState.Added)
         {
             _allRows.Remove(row);
+            _allRowSet.Remove(row);
         }
         else
         {
@@ -1314,6 +1351,7 @@ public partial class QueryTabViewModel : ViewModelBase
             {
                 _pendingDeletes.Add((row, idx));
                 _allRows.Remove(row);
+                _allRowSet.Remove(row);
             }
         }
 
@@ -1329,6 +1367,7 @@ public partial class QueryTabViewModel : ViewModelBase
         foreach (var row in addedRows)
         {
             _allRows.Remove(row);
+            _allRowSet.Remove(row);
         }
 
         // 2. 放回已删除的行
@@ -1336,6 +1375,7 @@ public partial class QueryTabViewModel : ViewModelBase
         {
             var restoreIndex = Math.Clamp(originalIndex, 0, _allRows.Count);
             _allRows.Insert(restoreIndex, row);
+            _allRowSet.Add(row);
         }
         _pendingDeletes.Clear();
 
@@ -1608,8 +1648,32 @@ public partial class QueryTabViewModel : ViewModelBase
 
     private void RecalculatePendingChanges()
     {
-        HasPendingChanges = _pendingDeletes.Count > 0
-            || _allRows.Any(r => r.State == DataRowState.Added || r.State == DataRowState.Modified || r.State == DataRowState.Deleted);
+        int added = 0;
+        int modified = 0;
+        foreach (var row in _allRows)
+        {
+            if (row.State == DataRowState.Added) added++;
+            else if (row.State == DataRowState.Modified) modified++;
+        }
+        _pendingAddedCount = added;
+        _pendingModifiedCount = modified;
+        UpdatePendingChangeState();
+    }
+
+    /// <summary>单行状态变化时增量维护待保存计数，避免每次单元格编辑全表扫描。</summary>
+    private void AdjustPendingRowState(DataRowState before, DataRowState after)
+    {
+        if (before == after) return;
+        if (before == DataRowState.Added) _pendingAddedCount--;
+        else if (before == DataRowState.Modified) _pendingModifiedCount--;
+
+        if (after == DataRowState.Added) _pendingAddedCount++;
+        else if (after == DataRowState.Modified) _pendingModifiedCount++;
+    }
+
+    private void UpdatePendingChangeState()
+    {
+        HasPendingChanges = _pendingAddedCount > 0 || _pendingModifiedCount > 0 || _pendingDeletes.Count > 0;
         OnPropertyChanged(nameof(PendingChangeSummary));
     }
 
@@ -1618,8 +1682,8 @@ public partial class QueryTabViewModel : ViewModelBase
     {
         get
         {
-            int added = _allRows.Count(r => r.State == DataRowState.Added);
-            int modified = _allRows.Count(r => r.State == DataRowState.Modified);
+            int added = _pendingAddedCount;
+            int modified = _pendingModifiedCount;
             int deleted = _pendingDeletes.Count;
 
             var parts = new List<string>();
@@ -2073,6 +2137,7 @@ public partial class QueryTabViewModel : ViewModelBase
         _loadingResults = false;
         Columns.Clear();
         _allRows.Clear();
+        _allRowSet.Clear();
         ResetView();
         Rows.Clear();
         InvalidateResultContext();
