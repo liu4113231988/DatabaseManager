@@ -98,8 +98,7 @@ public class DbObjectTreeNode : System.ComponentModel.INotifyPropertyChanged
             if (_isLoaded == value) return;
             _isLoaded = value;
             OnPropertyChanged(nameof(IsLoaded));
-            OnPropertyChanged(nameof(BadgeText));
-            OnPropertyChanged(nameof(HasBadge));
+            UpdateBadge();
         }
     }
 
@@ -245,36 +244,34 @@ public class DbObjectTreeNode : System.ComponentModel.INotifyPropertyChanged
         }
     }
 
+    private string _badgeText = string.Empty;
+
     /// <summary>徽标文本（如 "Tables (20)" 的计数部分），仅目录文件夹且已加载时有值；不计占位节点。</summary>
-    public string BadgeText
-    {
-        get
-        {
-            if (NodeType is not (DbObjectTreeNodeType.Folder or DbObjectTreeNodeType.PrincipalFolder or DbObjectTreeNodeType.CatalogFolder) || !IsLoaded || Children.Count == 0)
-            {
-                return string.Empty;
-            }
-
-            if (Children[0].IsPlaceholder)
-            {
-                return string.Empty;
-            }
-
-            int count = 0;
-            foreach (var child in Children)
-            {
-                if (!child.IsPlaceholder)
-                {
-                    count++;
-                }
-            }
-
-            return count > 0 ? $"({count})" : string.Empty;
-        }
-    }
+    public string BadgeText => _badgeText;
 
     /// <summary>是否显示徽标。</summary>
-    public bool HasBadge => !string.IsNullOrEmpty(BadgeText);
+    public bool HasBadge => _badgeText.Length > 0;
+
+    /// <summary>重算并缓存徽标计数；文本未变化时避免属性通知。</summary>
+    private void UpdateBadge()
+    {
+        string badge = string.Empty;
+        if (NodeType is DbObjectTreeNodeType.Folder or DbObjectTreeNodeType.PrincipalFolder or DbObjectTreeNodeType.CatalogFolder
+            && IsLoaded && Children.Count > 0 && !Children[0].IsPlaceholder)
+        {
+            int count = 0;
+            for (int i = 0; i < Children.Count; i++)
+            {
+                if (!Children[i].IsPlaceholder) count++;
+            }
+            if (count > 0) badge = $"({count})";
+        }
+
+        if (_badgeText == badge) return;
+        _badgeText = badge;
+        OnPropertyChanged(nameof(BadgeText));
+        OnPropertyChanged(nameof(HasBadge));
+    }
 
     private bool _isHighlighted;
     /// <summary>是否高亮（搜索定位时短暂高亮）。</summary>
@@ -292,21 +289,16 @@ public class DbObjectTreeNode : System.ComponentModel.INotifyPropertyChanged
     public event System.ComponentModel.PropertyChangedEventHandler? PropertyChanged;
     private void OnPropertyChanged(string name) => PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(name));
 
-    /// <summary>通知徽标相关属性已变化（供「加载更多」续接后刷新计数）。</summary>
-    public void RefreshBadge()
-    {
-        OnPropertyChanged(nameof(BadgeText));
-        OnPropertyChanged(nameof(HasBadge));
-    }
+    /// <summary>重算徽标计数（供「加载更多」续接后刷新计数）。</summary>
+    public void RefreshBadge() => UpdateBadge();
 
     public DbObjectTreeNode()
     {
         Children.CollectionChanged += (_, _) =>
         {
             if (!IsFiltered)
-                DisplayChildren.ReplaceRange(Children);
-            OnPropertyChanged(nameof(BadgeText));
-            OnPropertyChanged(nameof(HasBadge));
+                DisplayChildren.ReplaceRangeIfChanged(Children);
+            UpdateBadge();
         };
     }
 

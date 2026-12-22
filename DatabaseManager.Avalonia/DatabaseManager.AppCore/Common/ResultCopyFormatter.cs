@@ -26,6 +26,8 @@ public enum ResultCopyFormat
 /// </summary>
 public static class ResultCopyFormatter
 {
+    private const int MaxCapacityEstimate = 64 * 1024 * 1024;
+
     /// <summary>按指定格式把行集合格式化为文本。</summary>
     /// <param name="columns">列名（显示名）。</param>
     /// <param name="rows">行集合（取列索引位置的字符串值）。</param>
@@ -50,143 +52,182 @@ public static class ResultCopyFormatter
         };
     }
 
-    /// <summary>提取每行的列值（字符串形式；缺列补空）。</summary>
-    private static IEnumerable<string?[]> GetValues(IReadOnlyList<string> columns, IReadOnlyList<QueryResultRow> rows)
+    /// <summary>粗略预估输出容量，避免 StringBuilder 在大量行时反复扩容。</summary>
+    private static int EstimateCapacity(IReadOnlyList<string> columns, IReadOnlyList<QueryResultRow> rows, int perColumnOverhead)
     {
-        foreach (var row in rows)
-        {
-            var values = new string?[columns.Count];
-            for (int i = 0; i < columns.Count; i++)
-            {
-                values[i] = row[i];
-            }
-
-            yield return values;
-        }
+        long estimate = (long)(rows.Count + 1) * (columns.Count * (8L + perColumnOverhead) + 16);
+        return (int)Math.Min(estimate, MaxCapacityEstimate);
     }
 
     private static string FormatCsv(IReadOnlyList<string> columns, IReadOnlyList<QueryResultRow> rows)
     {
-        var sb = new StringBuilder();
-        sb.AppendLine(string.Join(",", columns.Select(EscapeCsv)));
-        foreach (var values in GetValues(columns, rows))
+        var sb = new StringBuilder(EstimateCapacity(columns, rows, 4));
+        for (int i = 0; i < columns.Count; i++)
         {
-            sb.AppendLine(string.Join(",", values.Select(EscapeCsv)));
+            if (i > 0) sb.Append(',');
+            AppendEscapedCsv(sb, columns[i]);
         }
-
+        sb.AppendLine();
+        for (int r = 0; r < rows.Count; r++)
+        {
+            var row = rows[r];
+            for (int i = 0; i < columns.Count; i++)
+            {
+                if (i > 0) sb.Append(',');
+                AppendEscapedCsv(sb, row[i]);
+            }
+            sb.AppendLine();
+        }
         return sb.ToString();
     }
 
-    private static string EscapeCsv(string? value)
+    private static void AppendEscapedCsv(StringBuilder sb, string? value)
     {
         var text = value ?? string.Empty;
         if (text.Contains('"') || text.Contains(',') || text.Contains('\r') || text.Contains('\n'))
         {
-            return $"\"{text.Replace("\"", "\"\"")}\"";
+            sb.Append('"');
+            sb.Append(text.Replace("\"", "\"\""));
+            sb.Append('"');
         }
-
-        return text;
+        else
+        {
+            sb.Append(text);
+        }
     }
 
     private static string FormatTsv(IReadOnlyList<string> columns, IReadOnlyList<QueryResultRow> rows)
     {
         // 制表符分隔：便于直接粘贴到 Excel；值内的制表符/换行替换为空格。
-        var sb = new StringBuilder();
-        sb.AppendLine(string.Join("\t", columns));
-        foreach (var values in GetValues(columns, rows))
+        var sb = new StringBuilder(EstimateCapacity(columns, rows, 4));
+        for (int i = 0; i < columns.Count; i++)
         {
-            sb.AppendLine(string.Join("\t", values.Select(v => (v ?? string.Empty)
-                .Replace("\t", " ")
-                .Replace("\r", " ")
-                .Replace("\n", " "))));
+            if (i > 0) sb.Append('\t');
+            sb.Append(columns[i]);
         }
-
+        sb.AppendLine();
+        for (int r = 0; r < rows.Count; r++)
+        {
+            var row = rows[r];
+            for (int i = 0; i < columns.Count; i++)
+            {
+                if (i > 0) sb.Append('\t');
+                AppendTsvCell(sb, row[i]);
+            }
+            sb.AppendLine();
+        }
         return sb.ToString();
+    }
+
+    private static void AppendTsvCell(StringBuilder sb, string? value)
+    {
+        var text = value ?? string.Empty;
+        foreach (char c in text)
+            sb.Append(c is '\t' or '\r' or '\n' ? ' ' : c);
     }
 
     private static string FormatJson(IReadOnlyList<string> columns, IReadOnlyList<QueryResultRow> rows)
     {
         // 列名与值统一走 JSON 字符串转义（值统一按字符串输出，避免类型猜测失真）。
-        var lines = new List<string>();
-
-        foreach (var values in GetValues(columns, rows))
+        var sb = new StringBuilder(EstimateCapacity(columns, rows, 16) + 8);
+        sb.Append('[').AppendLine();
+        for (int r = 0; r < rows.Count; r++)
         {
-            var row = new StringBuilder("  {");
+            if (r > 0) sb.Append(',').AppendLine();
+            var row = rows[r];
+            sb.Append("  {");
             for (int i = 0; i < columns.Count; i++)
             {
-                if (i > 0)
-                {
-                    row.Append(", ");
-                }
-
-                row.Append($"{JsonSerializer.Serialize(columns[i], ResultCopyJsonContext.Default.String)}: {JsonSerializer.Serialize(values[i] ?? string.Empty, ResultCopyJsonContext.Default.String)}");
+                if (i > 0) sb.Append(", ");
+                sb.Append(JsonSerializer.Serialize(columns[i], ResultCopyJsonContext.Default.String))
+                  .Append(": ")
+                  .Append(JsonSerializer.Serialize(row[i] ?? string.Empty, ResultCopyJsonContext.Default.String));
             }
-
-            row.Append(" }");
-            lines.Add(row.ToString());
+            sb.Append(" }");
         }
-
-        return "[" + Environment.NewLine
-            + string.Join("," + Environment.NewLine, lines) + Environment.NewLine
-            + "]" + Environment.NewLine;
+        sb.AppendLine().Append(']').AppendLine();
+        return sb.ToString();
     }
 
     private static string FormatMarkdown(IReadOnlyList<string> columns, IReadOnlyList<QueryResultRow> rows)
     {
-        var sb = new StringBuilder();
-        sb.AppendLine($"| {string.Join(" | ", columns.Select(EscapeMarkdown))} |");
-        sb.AppendLine($"| {string.Join(" | ", columns.Select(_ => "---"))} |");
-        foreach (var values in GetValues(columns, rows))
+        var sb = new StringBuilder(EstimateCapacity(columns, rows, 8));
+        sb.Append("| ");
+        for (int i = 0; i < columns.Count; i++)
         {
-            sb.AppendLine($"| {string.Join(" | ", values.Select(EscapeMarkdown))} |");
+            if (i > 0) sb.Append(" | ");
+            AppendEscapedMarkdown(sb, columns[i]);
         }
-
+        sb.AppendLine(" |");
+        sb.Append("| ");
+        for (int i = 0; i < columns.Count; i++)
+        {
+            if (i > 0) sb.Append(" | ");
+            sb.Append("---");
+        }
+        sb.AppendLine(" |");
+        for (int r = 0; r < rows.Count; r++)
+        {
+            var row = rows[r];
+            sb.Append("| ");
+            for (int i = 0; i < columns.Count; i++)
+            {
+                if (i > 0) sb.Append(" | ");
+                AppendEscapedMarkdown(sb, row[i]);
+            }
+            sb.AppendLine(" |");
+        }
         return sb.ToString();
     }
 
-    private static string EscapeMarkdown(string? value)
-        => (value ?? string.Empty)
-            .Replace("|", "\\|")
-            .Replace("\r\n", " ")
-            .Replace("\n", " ");
+    private static void AppendEscapedMarkdown(StringBuilder sb, string? value)
+    {
+        var text = value ?? string.Empty;
+        for (int i = 0; i < text.Length; i++)
+        {
+            char c = text[i];
+            if (c == '|') sb.Append("\\|");
+            else if (c == '\r')
+            {
+                if (i + 1 < text.Length && text[i + 1] == '\n') { sb.Append(' '); i++; }
+                else sb.Append('\r');
+            }
+            else if (c == '\n') sb.Append(' ');
+            else sb.Append(c);
+        }
+    }
 
     private static string FormatInsert(IReadOnlyList<string> columns, IReadOnlyList<QueryResultRow> rows, string tableName)
     {
-        var sb = new StringBuilder();
+        var sb = new StringBuilder(EstimateCapacity(columns, rows, 12));
         string columnList = string.Join(", ", columns);
-
-        foreach (var values in GetValues(columns, rows))
+        for (int r = 0; r < rows.Count; r++)
         {
+            var row = rows[r];
             sb.Append($"INSERT INTO {tableName} ({columnList}) VALUES (");
-            for (int i = 0; i < values.Length; i++)
+            for (int i = 0; i < columns.Count; i++)
             {
-                if (i > 0)
-                {
-                    sb.Append(", ");
-                }
-
-                sb.Append(ToSqlLiteral(values[i]));
+                if (i > 0) sb.Append(", ");
+                AppendSqlLiteral(sb, row[i]);
             }
-
             sb.AppendLine(");");
         }
-
         return sb.ToString();
     }
 
     /// <summary>SQL 字面量：空值→NULL；可解析为数字→原样；否则单引号转义。</summary>
-    private static string ToSqlLiteral(string? value)
+    private static void AppendSqlLiteral(StringBuilder sb, string? value)
     {
         if (string.IsNullOrEmpty(value))
         {
-            return "NULL";
+            sb.Append("NULL");
+            return;
         }
-
         if (double.TryParse(value, NumberStyles.Any, CultureInfo.InvariantCulture, out _))
         {
-            return value;
+            sb.Append(value);
+            return;
         }
-
-        return $"'{value.Replace("'", "''")}'";
+        sb.Append('\'').Append(value.Replace("'", "''")).Append('\'');
     }
 }

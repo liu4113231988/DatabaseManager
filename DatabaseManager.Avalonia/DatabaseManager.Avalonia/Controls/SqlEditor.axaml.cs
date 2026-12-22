@@ -82,6 +82,8 @@ public partial class SqlEditor : UserControl
     private bool _completionRequested;
     private readonly Dictionary<(string Connection, string? Database, string? Schema, string Table), IReadOnlyList<string>> _columnCompletionCache = new();
     private readonly HashSet<(string Connection, string? Database, string? Schema, string Table)> _loadingColumnCompletions = new();
+    private SqlCompletionCatalog? _completionCatalog;
+    private int _completionCatalogVersion = -1;
     private readonly HashSet<string> _dbObjectNames = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _dbColumnNames = new(StringComparer.OrdinalIgnoreCase);
     private static readonly string[] ReservedKeywords = new[]
@@ -345,7 +347,8 @@ public partial class SqlEditor : UserControl
         _completionWindow?.Close();
         _completionRequested = true;
 
-        var candidates = GetCompletionCandidates(context)
+        var catalog = GetCompletionCatalog();
+        var candidates = GetCompletionCandidates(context, catalog)
             .DistinctBy(c => (c.Text, c.Qualifier)).ToArray();
         var matches = candidates.Where(c => c.Text.StartsWith(context.Prefix, StringComparison.OrdinalIgnoreCase)).ToArray();
         if (matches.Length == 0 || (autoTriggered && matches.Length == 1
@@ -374,16 +377,27 @@ public partial class SqlEditor : UserControl
         if (context.Prefix.Length == 0) window.CompletionList.SelectedItem = candidates[0];
     }
 
-    private IEnumerable<SqlCompletionData> GetCompletionCandidates(SqlCompletionContext context)
+    /// <summary>按对象树版本号惰性构建补全目录，树变更时自动失效。</summary>
+    private SqlCompletionCatalog? GetCompletionCatalog()
     {
-        var connection = SqlCompletion.Connection(ObjectTreeRoots, ConnectionName);
+        if (_completionCatalogVersion != _completionContextVersion)
+        {
+            _completionCatalog = SqlCompletionCatalog.Build(ObjectTreeRoots, ConnectionName);
+            _completionCatalogVersion = _completionContextVersion;
+        }
+        return _completionCatalog;
+    }
+
+    private IEnumerable<SqlCompletionData> GetCompletionCandidates(SqlCompletionContext context, SqlCompletionCatalog? catalog)
+    {
+        var connection = catalog?.Connection ?? SqlCompletion.Connection(ObjectTreeRoots, ConnectionName);
         Enum.TryParse<DatabaseType>(connection?.Connection?.DatabaseType, true, out var databaseType);
         if (context.AfterDot)
         {
-            var table = SqlCompletion.TableAtDot(ObjectTreeRoots, ConnectionName, DatabaseName, context);
+            var table = SqlCompletion.TableAtDot(ObjectTreeRoots, ConnectionName, DatabaseName, context, catalog);
             if (table is not null)
             {
-                foreach (var column in GetColumnCandidates(table, context))
+                foreach (var column in GetColumnCandidates(table, context, catalog))
                     yield return new(column, $"字段：{table.Schema}.{table.Name}.{column}", databaseType);
                 yield break;
             }
@@ -396,9 +410,9 @@ public partial class SqlEditor : UserControl
         {
             foreach (var reference in context.Tables)
             {
-                var table = SqlCompletion.ResolveTable(ObjectTreeRoots, ConnectionName, DatabaseName, reference);
+                var table = SqlCompletion.ResolveTable(ObjectTreeRoots, ConnectionName, DatabaseName, reference, catalog);
                 if (table is null) continue;
-                foreach (var column in GetColumnCandidates(table, context))
+                foreach (var column in GetColumnCandidates(table, context, catalog))
                     yield return new(column, $"字段：{table.Schema}.{table.Name}.{column}", databaseType,
                         context.Tables.Count > 1 ? reference.Alias ?? string.Join('.',
                             new[] { reference.Database, reference.Schema, reference.Name }.Where(n => !string.IsNullOrEmpty(n))) : null,
@@ -414,13 +428,17 @@ public partial class SqlEditor : UserControl
             ? SqlCompletion.Unquote(context.Qualifiers[0]) : DatabaseName;
         bool mysqlDatabase = databaseType == DatabaseType.MySql && context.AfterDot && context.Qualifiers.Count == 1;
         if (mysqlDatabase) database = SqlCompletion.Unquote(context.Qualifiers[0]);
-        var objects = SqlCompletion.Objects(ObjectTreeRoots, ConnectionName, database)
-            .Where(n => n.DatabaseObjectType is DatabaseObjectType.Table or DatabaseObjectType.View
-                || (!context.ExpectsTable && !context.AfterDot && n.DatabaseObjectType is DatabaseObjectType.Procedure or DatabaseObjectType.Function or DatabaseObjectType.Sequence))
-            .Where(n => !context.AfterDot || mysqlDatabase || SqlCompletion.IdentifierEquals(n.Schema, context.Qualifiers[^1], databaseType))
-            .OrderBy(n => n.Name, StringComparer.OrdinalIgnoreCase);
+        IEnumerable<DbObjectTreeNode> objects = catalog is not null
+            ? catalog.Objects(database)
+            : SqlCompletion.Objects(ObjectTreeRoots, ConnectionName, database).OrderBy(n => n.Name, StringComparer.OrdinalIgnoreCase);
         foreach (var node in objects)
         {
+            bool isPrimaryObject = node.DatabaseObjectType is DatabaseObjectType.Table or DatabaseObjectType.View;
+            bool isSecondaryObject = !context.ExpectsTable && !context.AfterDot
+                && node.DatabaseObjectType is DatabaseObjectType.Procedure or DatabaseObjectType.Function or DatabaseObjectType.Sequence;
+            if (!isPrimaryObject && !isSecondaryObject) continue;
+            if (context.AfterDot && !mysqlDatabase && !SqlCompletion.IdentifierEquals(node.Schema, context.Qualifiers[^1], databaseType)) continue;
+
             string? qualifier = context.AfterDot || databaseType is DatabaseType.Sqlite or DatabaseType.DuckDB ? null : node.Schema;
             string kind = node.DatabaseObjectType switch
             {
@@ -432,7 +450,7 @@ public partial class SqlEditor : UserControl
         }
     }
 
-    private IEnumerable<string> GetColumnCandidates(DbObjectTreeNode table, SqlCompletionContext context)
+    private IEnumerable<string> GetColumnCandidates(DbObjectTreeNode table, SqlCompletionContext context, SqlCompletionCatalog? catalog = null)
     {
         var cacheKey = GetColumnCacheKey(table);
         if (_columnCompletionCache.TryGetValue(cacheKey, out var cached)) return cached;
@@ -469,10 +487,11 @@ public partial class SqlEditor : UserControl
             var current = _editor is null ? null : SqlCompletion.Analyze(_editor.Text, _editor.CaretOffset);
             if (!_completionRequested || current is null || current.StartOffset != request.StartOffset
                 || !current.Qualifiers.SequenceEqual(request.Qualifiers, StringComparer.Ordinal)) return;
-            var target = SqlCompletion.TableAtDot(ObjectTreeRoots, ConnectionName, DatabaseName, current);
+            var catalog = GetCompletionCatalog();
+            var target = SqlCompletion.TableAtDot(ObjectTreeRoots, ConnectionName, DatabaseName, current, catalog);
             bool stillReferenced = target is not null && GetColumnCacheKey(target) == cacheKey;
             if (!current.AfterDot && current.ExpectsColumn)
-                stillReferenced = current.Tables.Any(t => SqlCompletion.ResolveTable(ObjectTreeRoots, ConnectionName, DatabaseName, t) is { } resolved
+                stillReferenced = current.Tables.Any(t => SqlCompletion.ResolveTable(ObjectTreeRoots, ConnectionName, DatabaseName, t, catalog) is { } resolved
                     && GetColumnCacheKey(resolved) == cacheKey);
             if (stillReferenced) ShowCompletion(autoTriggered: true, refresh: true);
         }

@@ -2759,8 +2759,10 @@ https://github.com/liu4113231988/DatabaseManager
             : string.IsNullOrEmpty(tab.EditableTable.Schema)
                 ? tab.EditableTable.Name
                 : $"{tab.EditableTable.Schema}.{tab.EditableTable.Name}";
+        var columns = tab.Columns.ToList();
 
-        var text = ResultCopyFormatter.Format(format, tab.Columns.ToList(), rows, tableName);
+        // 大结果集格式化可能耗时较长，移出 UI 线程，保持输入与滚动响应。
+        var text = await Task.Run(() => ResultCopyFormatter.Format(format, columns, rows, tableName));
         await CopyToClipboardAsync(text);
         tab.StatusMessage = $"已复制 {rows.Count} 行为 {format}。";
     }

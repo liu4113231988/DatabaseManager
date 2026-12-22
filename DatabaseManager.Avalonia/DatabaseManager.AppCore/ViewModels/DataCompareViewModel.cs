@@ -45,16 +45,16 @@ public partial class DataCompareViewModel : ToolViewModelBase
     public ObservableCollection<TableItem> Tables { get; } = new();
 
     /// <summary>数据对比结果（按表概览）。</summary>
-    public ObservableCollection<DataCompareResultItem> Results { get; } = new();
+    public RangeObservableCollection<DataCompareResultItem> Results { get; } = new();
 
     /// <summary>展示模式选项。</summary>
     public IReadOnlyList<DataCompareModeOption> Modes { get; }
 
     /// <summary>同步脚本。</summary>
-    public ObservableCollection<string> Scripts { get; } = new();
+    public RangeObservableCollection<string> Scripts { get; } = new();
 
     /// <summary>当前选中表的数据明细行（动态列）。</summary>
-    public ObservableCollection<DataRowItem> DetailRows { get; } = new();
+    public RangeObservableCollection<DataRowItem> DetailRows { get; } = new();
 
     [ObservableProperty]
     private ConnectionItem? _sourceConnection;
@@ -309,9 +309,9 @@ public partial class DataCompareViewModel : ToolViewModelBase
             bool isComplete = results.Count == expectedCount && failedCount == 0;
             _lastComparison = new CompareExecutionContext(source, target, results, isComplete);
 
+            Results.ReplaceRange(results);
             foreach (var result in results)
             {
-                Results.Add(result);
                 if (!result.IsComparable)
                     AppendLog($"表 {result.TableName} 未完成比较：{result.ComparisonError}");
             }
@@ -417,18 +417,17 @@ public partial class DataCompareViewModel : ToolViewModelBase
             .Select(c => DataCompare.GetDifferentDataColumnDisplayText(c.ColumnName))
             .ToList();
 
-        DetailRows.Clear();
-
+        var detailRows = new List<DataRowItem>(data.Rows.Count);
         foreach (DataRow row in data.Rows)
         {
-            var values = new List<string>();
+            var values = new List<string>(data.Columns.Count);
             for (int i = 0; i < data.Columns.Count; i++)
             {
-                var value = row[i];
-                values.Add(FormatCellValue(value));
+                values.Add(FormatCellValue(row[i]));
             }
-            DetailRows.Add(new DataRowItem(values));
+            detailRows.Add(new DataRowItem(values));
         }
+        DetailRows.ReplaceRange(detailRows);
     }
 
     /// <summary>格式化单元格值：区分 DBNull / 空串 / 二进制字节数组 / 普通值。</summary>
@@ -516,16 +515,18 @@ public partial class DataCompareViewModel : ToolViewModelBase
             if (revision != _revision)
                 return;
 
-            // 同步脚本页仍保留合并文本，便于快速查看。
+            // 同步脚本页仍保留合并文本，便于快速查看；一次性批量替换，避免逐行触发列表刷新。
+            var lines = new List<string>();
             foreach (var script in scripts)
             {
-                Scripts.Add($"-- ===== {script.Title} =====");
+                lines.Add($"-- ===== {script.Title} =====");
                 foreach (var line in script.SqlText.Split('\n'))
                 {
-                    Scripts.Add(line.TrimEnd('\r'));
+                    lines.Add(line.TrimEnd('\r'));
                 }
-                Scripts.Add(string.Empty);
+                lines.Add(string.Empty);
             }
+            Scripts.ReplaceRange(lines);
 
             if (scripts.Count == 0)
             {

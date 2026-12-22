@@ -21,10 +21,10 @@ public partial class DataEditorViewModel : ViewModelBase
     private readonly IDataEditService _editService;
 
     /// <summary>当前编辑表的列定义。</summary>
-    public ObservableCollection<DataColumnInfo> Columns { get; } = new();
+    public RangeObservableCollection<DataColumnInfo> Columns { get; } = new();
 
     /// <summary>可编辑数据行。</summary>
-    public ObservableCollection<DataEditRow> Rows { get; } = new();
+    public RangeObservableCollection<DataEditRow> Rows { get; } = new();
 
     /// <summary>已标记删除的行（保存时统一删除，展示时从网格移除）。</summary>
     private readonly List<DataEditRow> _deletedRows = new();
@@ -233,18 +233,12 @@ public partial class DataEditorViewModel : ViewModelBase
                 _isLargeTable = result.TotalCount > LargeTableRowThreshold;
             }
 
-            Columns.Clear();
-            foreach (var col in result.TableInfo.Columns)
-            {
-                Columns.Add(col);
-            }
-
-            Rows.Clear();
+            Columns.ReplaceRange(result.TableInfo.Columns);
             foreach (var row in result.Rows)
             {
-                Rows.Add(row);
                 SubscribeRow(row);
             }
+            Rows.ReplaceRange(result.Rows);
 
             TotalCount = result.TotalCount;
 

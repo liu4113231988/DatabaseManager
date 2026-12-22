@@ -222,6 +222,7 @@ static class Program
         QueryExecutionChecks.RunAsync().GetAwaiter().GetResult();
         ResultGridPerformanceChecks.RunAsync().GetAwaiter().GetResult();
         ObjectTreeFilterPerformanceChecks.Run();
+        SecondaryPerformanceChecks.RunAsync().GetAwaiter().GetResult();
         P0FeatureChecks.RunAsync().GetAwaiter().GetResult();
         TransferOutcomeChecks.RunAsync().GetAwaiter().GetResult();
         ImportMappingChecks.RunAsync().GetAwaiter().GetResult();

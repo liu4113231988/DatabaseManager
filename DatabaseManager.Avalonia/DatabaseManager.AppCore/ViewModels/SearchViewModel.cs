@@ -49,7 +49,7 @@ public partial class SearchViewModel : ViewModelBase
     private string _keyword = string.Empty;
 
     /// <summary>结果集合。</summary>
-    public ObservableCollection<SearchResultItem> Results { get; } = new();
+    public RangeObservableCollection<SearchResultItem> Results { get; } = new();
 
     [ObservableProperty]
     private SearchResultItem? _selectedResult;
@@ -148,10 +148,7 @@ public partial class SearchViewModel : ViewModelBase
                 databaseName: DatabaseName,
                 schema: Schema);
 
-            foreach (var item in items)
-            {
-                Results.Add(item);
-            }
+            Results.ReplaceRange(items);
 
             StatusMessage = Results.Count == 0
                 ? $"未找到与「{keyword}」匹配的对象。"

@@ -138,6 +138,10 @@ public partial class QueryTabViewModel : ViewModelBase
     private readonly List<GridFilterCondition> _activeFilters = new();
     private int _sortColumnIndex = -1;
     private bool _sortDescending;
+    private CancellationTokenSource? _viewRefreshCts;
+    private int _viewRefreshVersion;
+    /// <summary>超过该行数时，筛选/排序视图在后台线程计算，避免大结果集阻塞 UI。</summary>
+    private const int AsyncViewThreshold = 2000;
     private int _serverSortColumnIndex = -1;
     private bool _serverSortDescending;
 
@@ -225,9 +229,10 @@ public partial class QueryTabViewModel : ViewModelBase
     }
 
     private ResultSnapshot? _displayedSnapshot;
+    private int _snapshotApplyVersion;
 
     [RelayCommand]
-    private void PinResult()
+    private async Task PinResultAsync()
     {
         if (!HasResult || HasPendingChanges || IsSavingChanges || IsExecuting) return;
         if (ResultSnapshots.Count(s => s.IsPinned) >= 3)
@@ -235,14 +240,34 @@ public partial class QueryTabViewModel : ViewModelBase
             StatusMessage = "最多固定 3 个结果快照，请先移除一个。";
             return;
         }
+        string[] columns = Columns.ToArray();
+        var rows = _allRows.ToArray();
+        // 小结果集同步完成（保持命令即时性），大结果集深拷贝到线程池。
+        var snapshotRows = rows.Length > AsyncViewThreshold
+            ? await Task.Run(() => BuildPinnedRows(rows, columns.Length))
+            : BuildPinnedRows(rows, columns.Length);
         var result = new QueryResult
         {
-            Columns = Columns.ToArray(),
-            Rows = _allRows.Select(r => (IReadOnlyList<string>)Enumerable.Range(0, Columns.Count).Select(i => r[i] ?? string.Empty).ToArray()).ToArray(),
-            RowCount = _allRows.Count,
+            Columns = columns,
+            Rows = snapshotRows,
+            RowCount = rows.Length,
         };
         ResultSnapshots.Add(new ResultSnapshot($"固定 {DateTime.Now:HH:mm:ss}", result, true));
         StatusMessage = "已固定独立快照，可切换结果或浮动窗口进行对照。";
+    }
+
+    private static IReadOnlyList<IReadOnlyList<string>> BuildPinnedRows(QueryResultRow[] rows, int columnCount)
+    {
+        var result = new IReadOnlyList<string>[rows.Length];
+        for (int r = 0; r < rows.Length; r++)
+        {
+            var row = rows[r];
+            var values = new string[columnCount];
+            for (int c = 0; c < columnCount; c++)
+                values[c] = row[c] ?? string.Empty;
+            result[r] = values;
+        }
+        return result;
     }
 
     [RelayCommand]
@@ -836,10 +861,15 @@ public partial class QueryTabViewModel : ViewModelBase
 
         try
         {
-            // 导出文本可能很大，构建过程放到线程池，避免阻塞 UI。
-            var text = await Task.Run(() => BuildResultExportText(format));
-            await File.WriteAllTextAsync(filePath, text);
-            StatusMessage = $"结果已导出：{filePath}（{_allRows.Count} 行）";
+            // 流式写出到文件，避免一次性生成完整字符串造成双倍内存峰值。
+            var columns = Columns.ToArray();
+            var rows = _allRows.ToArray();
+            await Task.Run(() =>
+            {
+                using var writer = new StreamWriter(filePath, false, new System.Text.UTF8Encoding(false), 64 * 1024);
+                WriteResultExport(writer, columns, rows, format);
+            });
+            StatusMessage = $"结果已导出：{filePath}（{rows.Length} 行）";
         }
         catch (Exception ex)
         {
@@ -849,57 +879,64 @@ public partial class QueryTabViewModel : ViewModelBase
 
     internal string BuildResultExportText(string format)
     {
-        var isJson = string.Equals(format, "JSON", StringComparison.OrdinalIgnoreCase);
-
         var sb = new System.Text.StringBuilder();
+        using (var writer = new StringWriter(sb))
+        {
+            WriteResultExport(writer, Columns.ToArray(), _allRows.ToArray(), format);
+        }
+        return sb.ToString();
+    }
+
+    /// <summary>把结果集按 CSV / JSON 流式写入目标 TextWriter，逐行格式化且无每行临时列表。</summary>
+    private static void WriteResultExport(TextWriter writer, IReadOnlyList<string> columns,
+        IReadOnlyList<QueryResultRow> rows, string format)
+    {
+        var isJson = string.Equals(format, "JSON", StringComparison.OrdinalIgnoreCase);
+        var escapedColumnNames = isJson
+            ? columns.Select(EscapeJsonString).ToArray()
+            : columns.Select(EscapeCsvValue).ToArray();
 
         if (isJson)
         {
-            sb.Append('[');
+            writer.Write('[');
         }
         else
         {
-            sb.AppendLine(string.Join(",", Columns.Select(EscapeCsvValue)));
+            writer.WriteLine(string.Join(",", escapedColumnNames));
         }
 
-        for (int rowIndex = 0; rowIndex < _allRows.Count; rowIndex++)
+        for (int rowIndex = 0; rowIndex < rows.Count; rowIndex++)
         {
-            var row = _allRows[rowIndex];
-            var values = new List<string>();
-            for (int i = 0; i < Columns.Count; i++)
-            {
-                var raw = row[i];
-                values.Add(isJson ? FormatJsonValue(raw) : EscapeCsvValue(raw));
-            }
-
+            var row = rows[rowIndex];
             if (isJson)
             {
-                sb.Append(rowIndex > 0 ? "," : string.Empty);
-                sb.Append("{\"");
-                sb.Append(EscapeJsonString(Columns[0]));
-                sb.Append("\":");
-                sb.Append(values[0]);
-                for (int i = 1; i < Columns.Count; i++)
+                if (rowIndex > 0) writer.Write(',');
+                writer.Write('{');
+                for (int i = 0; i < columns.Count; i++)
                 {
-                    sb.Append(",\"");
-                    sb.Append(EscapeJsonString(Columns[i]));
-                    sb.Append("\":");
-                    sb.Append(values[i]);
+                    if (i > 0) writer.Write(',');
+                    writer.Write('"');
+                    writer.Write(escapedColumnNames[i]);
+                    writer.Write("\":");
+                    writer.Write(FormatJsonValue(row[i]));
                 }
-                sb.Append('}');
+                writer.Write('}');
             }
             else
             {
-                sb.AppendLine(string.Join(",", values));
+                for (int i = 0; i < columns.Count; i++)
+                {
+                    if (i > 0) writer.Write(',');
+                    writer.Write(EscapeCsvValue(row[i]));
+                }
+                writer.WriteLine();
             }
         }
 
         if (isJson)
         {
-            sb.Append(']');
+            writer.Write(']');
         }
-
-        return sb.ToString();
     }
 
     private static string EscapeCsvValue(object? value)
@@ -939,13 +976,59 @@ public partial class QueryTabViewModel : ViewModelBase
     #endregion
 
     private void ApplyResult(QueryResult result)
-        => ApplyResultCore(result, BuildResultRows(result));
+    {
+        int version = ++_snapshotApplyVersion;
+        if (result.Rows.Count <= AsyncViewThreshold)
+        {
+            ApplyResultCore(result, BuildResultRows(result));
+            return;
+        }
+        _ = ApplySnapshotAsync(result, version);
+    }
+
+    private async Task ApplySnapshotAsync(QueryResult result, int version)
+    {
+        var rows = await Task.Run(() => BuildResultRows(result));
+        if (version != _snapshotApplyVersion) return;
+        ApplyResultCore(result, rows);
+    }
 
     /// <summary>大结果集的行对象构建放到线程池，避免阻塞 UI。</summary>
     private async Task ApplyResultAsync(QueryResult result)
     {
+        _snapshotApplyVersion++;
+        if (CanReuseExistingRows(result))
+        {
+            ApplyResultCore(result, new List<QueryResultRow>());
+            return;
+        }
         var rows = await Task.Run(() => BuildResultRows(result));
         ApplyResultCore(result, rows);
+    }
+
+    /// <summary>判断新结果是否与当前展示结果逐格一致（含 NULL 与空串区分），可复用行对象。</summary>
+    private bool CanReuseExistingRows(QueryResult result)
+    {
+        if (!result.IsSuccess || result.IsNonQuery || result.IsCancelled || result.Rows.Count == 0
+            || _activeFilters.Count > 0 || _sortColumnIndex != -1
+            || _allRows.Count != result.Rows.Count || Columns.Count != result.Columns.Count)
+            return false;
+
+        for (int r = 0; r < result.Rows.Count; r++)
+        {
+            var existing = _allRows[r];
+            var incoming = result.Rows[r];
+            if (existing.State != DataRowState.Unchanged || existing.Values.Count != incoming.Count)
+                return false;
+            var nulls = result.NullCellsByRow?[r];
+            for (int c = 0; c < incoming.Count; c++)
+            {
+                object? expected = nulls is not null && c < nulls.Count && nulls[c] ? null : incoming[c];
+                if (!Equals(existing.ValueAt(c), expected))
+                    return false;
+            }
+        }
+        return true;
     }
 
     private static List<QueryResultRow> BuildResultRows(QueryResult result)
@@ -962,6 +1045,19 @@ public partial class QueryTabViewModel : ViewModelBase
     private void ApplyResultCore(QueryResult result, List<QueryResultRow> rows)
     {
         ReplaceColumns(result.Columns);
+
+        // 重复执行得到完全相同的结果时复用现有行对象，避免重建 10 万行与 DataGrid 行容器。
+        if (CanReuseExistingRows(result))
+        {
+            LastErrorLine = null;
+            StatusMessage = $"查询完成，返回 {result.RowCount} 行，耗时 {result.ElapsedMilliseconds} ms。" + (result.IsTruncated ? " 结果已达到容量限制，仅显示部分数据。" : "");
+            HasResult = true;
+            ShowNoResult = false;
+            SetCurrentPageSilently(1);
+            RefreshPage();
+            return;
+        }
+
         _allRows.Clear();
 
         // 新结果集重置视图层（筛选/排序针对的是上一次的结果集）。
@@ -1559,7 +1655,7 @@ public partial class QueryTabViewModel : ViewModelBase
         OnPropertyChanged(nameof(FilterSummary));
 
         SetCurrentPageSilently(1);
-        RefreshPage();
+        RefreshView();
     }
 
     /// <summary>清除全部筛选（保留排序）。</summary>
@@ -1572,7 +1668,7 @@ public partial class QueryTabViewModel : ViewModelBase
         OnPropertyChanged(nameof(HasActiveViewFilters));
         OnPropertyChanged(nameof(FilterSummary));
         SetCurrentPageSilently(1);
-        RefreshPage();
+        RefreshView();
     }
 
     /// <summary>设置排序（descending：true=降序 false=升序 null=清除排序）。</summary>
@@ -1593,7 +1689,7 @@ public partial class QueryTabViewModel : ViewModelBase
         }
 
         OnPropertyChanged(nameof(FilterSummary));
-        RefreshPage();
+        RefreshView();
     }
 
     /// <summary>按结果列序号重新执行当前 SELECT，实现跨方言的服务端排序。</summary>
@@ -1634,6 +1730,7 @@ public partial class QueryTabViewModel : ViewModelBase
     /// <summary>重置视图层（新结果集时调用）。</summary>
     private void ResetView()
     {
+        CancelPendingViewRefresh();
         _activeFilters.Clear();
         _sortColumnIndex = -1;
         _sortDescending = false;
@@ -1642,69 +1739,172 @@ public partial class QueryTabViewModel : ViewModelBase
         OnPropertyChanged(nameof(FilterSummary));
     }
 
-    /// <summary>重建视图行：过滤（新增行始终可见）+ 排序。</summary>
-    private void RebuildViewRows()
+    private readonly record struct CompiledFilter(int ColumnIndex, string Operator, string Value,
+        double NumericValue, bool HasNumericValue);
+
+    private readonly record struct SortEntry(int Index, QueryResultRow Row, bool IsNumeric, double Number, string Text);
+
+    /// <summary>视图刷新入口：小结果集同步完成，大结果集在后台计算并支持取消。</summary>
+    private void RefreshView()
     {
-        IEnumerable<QueryResultRow> rows = _allRows;
-
-        if (_activeFilters.Count > 0)
+        CancelPendingViewRefresh();
+        if (_allRows.Count <= AsyncViewThreshold)
         {
-            // 新增行（尚未保存）始终显示，避免填写中被筛选吞掉。
-            rows = rows.Where(r => r.State == DataRowState.Added || MatchesAllFilters(r));
+            RefreshPage();
+            return;
         }
-
-        if (_sortColumnIndex >= 0 && _sortColumnIndex < Columns.Count)
-        {
-            int idx = _sortColumnIndex;
-            var sorted = rows.OrderBy(r => (object?)r[idx], Comparer<object?>.Create(CompareSortValues)).ToList();
-            if (_sortDescending)
-            {
-                sorted.Reverse();
-            }
-
-            rows = sorted;
-        }
-
-        _viewRows.Clear();
-        _viewRows.AddRange(rows);
+        _ = RefreshViewAsync();
     }
 
-    private bool MatchesAllFilters(QueryResultRow row)
-        => _activeFilters.All(f => MatchesFilter(row, f));
+    private void CancelPendingViewRefresh()
+    {
+        _viewRefreshVersion++;
+        _viewRefreshCts?.Cancel();
+        _viewRefreshCts?.Dispose();
+        _viewRefreshCts = null;
+    }
 
-    private static bool MatchesFilter(QueryResultRow row, GridFilterCondition f)
+    private async Task RefreshViewAsync()
+    {
+        int version = _viewRefreshVersion;
+        var cts = new CancellationTokenSource();
+        _viewRefreshCts = cts;
+        var source = _allRows.ToArray();
+        var columns = Columns.ToArray();
+        var filters = CompileFilters(_activeFilters);
+        int sortColumn = _sortColumnIndex;
+        bool descending = _sortDescending;
+        var token = cts.Token;
+
+        try
+        {
+            var rebuilt = await Task.Run(
+                () => BuildViewRows(source, columns, filters, sortColumn, descending, null), token);
+            if (version != _viewRefreshVersion || token.IsCancellationRequested)
+                return;
+            _viewRows.Clear();
+            _viewRows.AddRange(rebuilt);
+            RefreshPage(rebuildViewRows: false);
+        }
+        catch (OperationCanceledException)
+        {
+            // 被更新的筛选/排序请求取代。
+        }
+        finally
+        {
+            if (ReferenceEquals(_viewRefreshCts, cts))
+            {
+                cts.Dispose();
+                _viewRefreshCts = null;
+            }
+        }
+    }
+
+    private static CompiledFilter[] CompileFilters(IReadOnlyList<GridFilterCondition> filters)
+    {
+        if (filters.Count == 0) return Array.Empty<CompiledFilter>();
+        var compiled = new CompiledFilter[filters.Count];
+        for (int i = 0; i < filters.Count; i++)
+        {
+            var filter = filters[i];
+            bool numericOp = filter.Operator is ">" or ">=" or "<" or "<=";
+            double numericValue = 0;
+            bool hasNumeric = numericOp && double.TryParse(filter.Value ?? string.Empty, out numericValue);
+            compiled[i] = new CompiledFilter(filter.ColumnIndex, filter.Operator, filter.Value ?? string.Empty,
+                hasNumeric ? numericValue : 0d, hasNumeric);
+        }
+        return compiled;
+    }
+
+    /// <summary>重建视图行：过滤（新增行始终可见）+ 排序；排序键每行只解析一次。</summary>
+    private void RebuildViewRows()
+        => BuildViewRows(_allRows, Columns, CompileFilters(_activeFilters), _sortColumnIndex, _sortDescending, _viewRows);
+
+    private static List<QueryResultRow> BuildViewRows(
+        IReadOnlyList<QueryResultRow> source,
+        IReadOnlyList<string> columns,
+        CompiledFilter[] filters,
+        int sortColumnIndex,
+        bool sortDescending,
+        List<QueryResultRow>? target)
+    {
+        var result = target ?? new List<QueryResultRow>(source.Count);
+        result.Clear();
+
+        if (filters.Length == 0)
+        {
+            for (int i = 0; i < source.Count; i++)
+                result.Add(source[i]);
+        }
+        else
+        {
+            for (int i = 0; i < source.Count; i++)
+            {
+                var row = source[i];
+                // 新增行（尚未保存）始终显示，避免填写中被筛选吞掉。
+                if (row.State == DataRowState.Added || MatchesAllFilters(row, filters))
+                    result.Add(row);
+            }
+        }
+
+        if (sortColumnIndex >= 0 && sortColumnIndex < columns.Count && result.Count > 1)
+        {
+            var entries = new SortEntry[result.Count];
+            for (int i = 0; i < result.Count; i++)
+            {
+                var row = result[i];
+                string text = sortColumnIndex < row.Values.Count ? (row[sortColumnIndex] ?? string.Empty) : string.Empty;
+                bool isNumeric = double.TryParse(text, out double number);
+                entries[i] = new SortEntry(i, row, isNumeric, number, text);
+            }
+            Array.Sort(entries, (a, b) => CompareSortEntries(a, b, sortDescending));
+            for (int i = 0; i < entries.Length; i++)
+                result[i] = entries[i].Row;
+        }
+
+        return result;
+    }
+
+    private static bool MatchesAllFilters(QueryResultRow row, CompiledFilter[] filters)
+    {
+        for (int i = 0; i < filters.Length; i++)
+        {
+            if (!MatchesFilter(row, filters[i])) return false;
+        }
+        return true;
+    }
+
+    private static bool MatchesFilter(QueryResultRow row, CompiledFilter f)
     {
         if (f.ColumnIndex < 0 || row.Values.Count <= f.ColumnIndex)
             return true;
 
         var cell = row[f.ColumnIndex] ?? string.Empty;
-        var value = f.Value ?? string.Empty;
-
         switch (f.Operator)
         {
-            case "包含": return cell.Contains(value, StringComparison.OrdinalIgnoreCase);
-            case "等于": return string.Equals(cell, value, StringComparison.OrdinalIgnoreCase);
-            case "不等于": return !string.Equals(cell, value, StringComparison.OrdinalIgnoreCase);
-            case "开头为": return cell.StartsWith(value, StringComparison.OrdinalIgnoreCase);
-            case "结尾为": return cell.EndsWith(value, StringComparison.OrdinalIgnoreCase);
+            case "包含": return cell.Contains(f.Value, StringComparison.OrdinalIgnoreCase);
+            case "等于": return string.Equals(cell, f.Value, StringComparison.OrdinalIgnoreCase);
+            case "不等于": return !string.Equals(cell, f.Value, StringComparison.OrdinalIgnoreCase);
+            case "开头为": return cell.StartsWith(f.Value, StringComparison.OrdinalIgnoreCase);
+            case "结尾为": return cell.EndsWith(f.Value, StringComparison.OrdinalIgnoreCase);
             case "为空": return string.IsNullOrEmpty(cell);
             case "非空": return !string.IsNullOrEmpty(cell);
             case ">":
             case ">=":
             case "<":
             case "<=":
-                if (double.TryParse(cell, out double a) && double.TryParse(value, out double b))
+                if (f.HasNumericValue && double.TryParse(cell, out double a))
                 {
                     return f.Operator switch
                     {
-                        ">" => a > b,
-                        ">=" => a >= b,
-                        "<" => a < b,
-                        _ => a <= b,
+                        ">" => a > f.NumericValue,
+                        ">=" => a >= f.NumericValue,
+                        "<" => a < f.NumericValue,
+                        _ => a <= f.NumericValue,
                     };
                 }
 
-                int ordinal = string.CompareOrdinal(cell, value);
+                int ordinal = string.CompareOrdinal(cell, f.Value);
                 return f.Operator switch
                 {
                     ">" => ordinal > 0,
@@ -1717,23 +1917,21 @@ public partial class QueryTabViewModel : ViewModelBase
         }
     }
 
-    /// <summary>排序比较：数值优先（两侧都可解析为数值按数值比较），否则按字符串序。</summary>
-    private static int CompareSortValues(object? x, object? y)
+    /// <summary>排序比较：数值优先（两侧都可解析为数值按数值比较），否则按字符串序；相同键保持原顺序。</summary>
+    private static int CompareSortEntries(SortEntry x, SortEntry y, bool descending)
     {
-        string xs = x?.ToString() ?? string.Empty;
-        string ys = y?.ToString() ?? string.Empty;
+        int cmp;
+        if (x.IsNumeric && y.IsNumeric)
+            cmp = x.Number.CompareTo(y.Number);
+        else if (x.IsNumeric)
+            cmp = -1; // 数值排在字符串前
+        else if (y.IsNumeric)
+            cmp = 1;
+        else
+            cmp = string.CompareOrdinal(x.Text, y.Text);
 
-        bool xNum = double.TryParse(xs, out double xn);
-        bool yNum = double.TryParse(ys, out double yn);
-
-        if (xNum && yNum)
-            return xn.CompareTo(yn);
-        if (xNum)
-            return -1; // 数值排在字符串前
-        if (yNum)
-            return 1;
-
-        return string.CompareOrdinal(xs, ys);
+        if (cmp == 0) return x.Index.CompareTo(y.Index);
+        return descending ? -cmp : cmp;
     }
 
     #endregion

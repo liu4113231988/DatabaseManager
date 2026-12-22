@@ -32,8 +32,10 @@ public class RangeObservableCollection<T> : ObservableCollection<T>
 
     public void ReplaceRange(IEnumerable<T> items)
     {
-        // 始终复制快照，避免传入自身集合时迭代被修改。
-        var snapshot = items.ToList();
+        var snapshot = items as IList<T> ?? items.ToList();
+        if (ReferenceEquals(snapshot, Items))
+            snapshot = new List<T>(Items);
+
         using (BlockReentrancy())
         {
             Items.Clear();
@@ -44,5 +46,30 @@ public class RangeObservableCollection<T> : ObservableCollection<T>
         OnPropertyChanged(new PropertyChangedEventArgs(nameof(Count)));
         OnPropertyChanged(new PropertyChangedEventArgs("Item[]"));
         OnCollectionChanged(new NotifyCollectionChangedEventArgs(NotifyCollectionChangedAction.Reset));
+    }
+
+    /// <summary>内容（按引用的顺序）未变化时不触发任何通知，避免无谓的 UI 重建。</summary>
+    public bool ReplaceRangeIfChanged(IEnumerable<T> items)
+    {
+        var snapshot = items as IList<T> ?? items.ToList();
+        if (ReferenceEquals(snapshot, Items))
+            return false;
+
+        if (Items.Count == snapshot.Count)
+        {
+            bool unchanged = true;
+            for (int i = 0; i < snapshot.Count; i++)
+            {
+                if (!EqualityComparer<T>.Default.Equals(Items[i], snapshot[i]))
+                {
+                    unchanged = false;
+                    break;
+                }
+            }
+            if (unchanged) return false;
+        }
+
+        ReplaceRange(snapshot);
+        return true;
     }
 }

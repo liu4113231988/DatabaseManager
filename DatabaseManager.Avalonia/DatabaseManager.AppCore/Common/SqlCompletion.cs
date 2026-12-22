@@ -243,9 +243,14 @@ public static class SqlCompletion
             .FirstOrDefault(n => n.NodeType == DbObjectTreeNodeType.Connection && n.Name.Equals(connectionName, StringComparison.OrdinalIgnoreCase));
 
     public static DbObjectTreeNode? ResolveTable(IEnumerable<DbObjectTreeNode>? roots, string connection, string? database,
-        SqlCompletionTable table)
+        SqlCompletionTable table, SqlCompletionCatalog? catalog = null)
     {
         if (string.IsNullOrEmpty(table.Name)) return null;
+        if (catalog is not null)
+        {
+            Enum.TryParse<DatabaseType>(catalog.Connection.Connection?.DatabaseType, true, out var cachedDatabaseType);
+            return catalog.ResolveTable(database, table, cachedDatabaseType);
+        }
         Enum.TryParse<DatabaseType>(Connection(roots, connection)?.Connection?.DatabaseType, true, out var databaseType);
         string? targetDatabase = table.Database is null ? database : Unquote(table.Database);
         string? schema = table.Schema;
@@ -267,8 +272,14 @@ public static class SqlCompletion
         return matches.Length == 1 ? matches[0] : null;
     }
 
-    public static DbObjectTreeNode? TableAtDot(IEnumerable<DbObjectTreeNode>? roots, string connection, string? database, SqlCompletionContext context)
+    public static DbObjectTreeNode? TableAtDot(IEnumerable<DbObjectTreeNode>? roots, string connection, string? database,
+        SqlCompletionContext context, SqlCompletionCatalog? catalog = null)
     {
+        if (catalog is not null)
+        {
+            Enum.TryParse<DatabaseType>(catalog.Connection.Connection?.DatabaseType, true, out var cachedDatabaseType);
+            return catalog.TableAtDot(database, context, cachedDatabaseType);
+        }
         var parts = context.Qualifiers;
         if (!context.AfterDot || parts.Count is 0 or > 3 || context.ExpectsTable) return null;
         if (parts.Count == 1)

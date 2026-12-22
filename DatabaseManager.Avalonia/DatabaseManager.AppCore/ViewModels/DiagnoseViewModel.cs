@@ -24,10 +24,10 @@ public partial class DiagnoseViewModel : ToolViewModelBase
     public ObservableCollection<DiagnoseTypeOption> DiagnoseTypes { get; } = new();
 
     /// <summary>表诊断结果。</summary>
-    public ObservableCollection<TableDiagnoseResultItem> TableResults { get; } = new();
+    public RangeObservableCollection<TableDiagnoseResultItem> TableResults { get; } = new();
 
     /// <summary>脚本诊断结果。</summary>
-    public ObservableCollection<ScriptDiagnoseResultItem> ScriptResults { get; } = new();
+    public RangeObservableCollection<ScriptDiagnoseResultItem> ScriptResults { get; } = new();
 
     [ObservableProperty]
     private ConnectionItem? _selectedConnection;
@@ -104,10 +104,7 @@ public partial class DiagnoseViewModel : ToolViewModelBase
                 var results = await _diagnoseService.DiagnoseTableAsync(
                     SelectedConnection, tableType, null, progress, BusyToken);
 
-                foreach (var result in results)
-                {
-                    TableResults.Add(result);
-                }
+                TableResults.ReplaceRange(results);
 
                 StatusMessage = $"表诊断完成，共检出 {results.Count} 处问题。";
             }
@@ -117,10 +114,7 @@ public partial class DiagnoseViewModel : ToolViewModelBase
                 var results = await _diagnoseService.DiagnoseScriptAsync(
                     SelectedConnection, scriptType, null, progress, BusyToken);
 
-                foreach (var result in results)
-                {
-                    ScriptResults.Add(result);
-                }
+                ScriptResults.ReplaceRange(results);
 
                 StatusMessage = $"脚本诊断完成，共检出 {results.Count} 处对象异常。";
             }

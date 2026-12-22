@@ -37,13 +37,13 @@ public partial class ImportViewModel : ToolViewModelBase
     public ObservableCollection<string> TableColumns { get; } = new();
 
     /// <summary>文件预览列名（窗口据此重建预览 DataGrid 列）。</summary>
-    public ObservableCollection<string> PreviewColumns { get; } = new();
+    public RangeObservableCollection<string> PreviewColumns { get; } = new();
 
     /// <summary>文件预览样例行（最多 5 行）。</summary>
-    public ObservableCollection<DataRowItem> PreviewRows { get; } = new();
+    public RangeObservableCollection<DataRowItem> PreviewRows { get; } = new();
 
     /// <summary>导入错误行报告（校验失败或跳过错误行时有值）。</summary>
-    public ObservableCollection<ImportErrorRowItem> ErrorRows { get; } = new();
+    public RangeObservableCollection<ImportErrorRowItem> ErrorRows { get; } = new();
 
     /// <summary>文本编码选项。</summary>
     public IReadOnlyList<string> EncodingOptions { get; } = DatabaseManager.FileUtility.TextEncoding.CommonNames;
@@ -242,15 +242,8 @@ public partial class ImportViewModel : ToolViewModelBase
                 return;
             }
 
-            foreach (var column in preview.Columns)
-            {
-                PreviewColumns.Add(column);
-            }
-
-            foreach (var row in preview.SampleRows)
-            {
-                PreviewRows.Add(new DataRowItem(row));
-            }
+            PreviewColumns.ReplaceRange(preview.Columns);
+            PreviewRows.ReplaceRange(preview.SampleRows.Select(row => new DataRowItem(row)).ToList());
 
             HasPreview = PreviewColumns.Count > 0;
 
@@ -461,6 +454,7 @@ public partial class ImportViewModel : ToolViewModelBase
             return;
         }
 
+        var errorRows = new List<ImportErrorRowItem>();
         foreach (var row in detail.Rows.Where(r => !r.IsValid))
         {
             var messages = new List<string>();
@@ -481,13 +475,14 @@ public partial class ImportViewModel : ToolViewModelBase
                 messages.Add(invalid.Message);
             }
 
-            ErrorRows.Add(new ImportErrorRowItem
+            errorRows.Add(new ImportErrorRowItem
             {
                 RowNumber = row.RowIndex + 1,
                 Message = messages.Count > 0 ? string.Join("；", messages) : "校验失败。",
             });
         }
 
+        ErrorRows.ReplaceRange(errorRows);
         HasErrors = ErrorRows.Count > 0;
     }
 }
