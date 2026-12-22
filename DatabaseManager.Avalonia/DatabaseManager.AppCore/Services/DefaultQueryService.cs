@@ -192,6 +192,11 @@ public class DefaultQueryService : IQueryService
         command.CommandTimeout = timeoutSeconds > 0 ? timeoutSeconds : DbInterpreter.Setting.CommandTimeout;
         using var reader = await command.ExecuteReaderAsync(cancellationToken);
         var sets = new List<QueryResult>();
+        // SQLite 驱动（Microsoft.Data.Sqlite/System.Data.SQLite）的 GetBytes 在表达式 BLOB 列上会触发
+        // 原生层访问冲突，不进行长度探测，回退到 GetValue 后再按配额判定。
+        string? connectionTypeName = connection.GetType().FullName;
+        bool allowBlobLengthProbe = connectionTypeName is not (
+            "Microsoft.Data.Sqlite.SqliteConnection" or "System.Data.SQLite.SQLiteConnection");
         long retainedCharacters = 0;
         int retainedRows = 0;
         bool truncated = false;
@@ -204,6 +209,13 @@ public class DefaultQueryService : IQueryService
             var rows = new List<IReadOnlyList<string>>();
             var nullsByRow = new List<BitArray?>();
             bool setTruncated = reader.FieldCount > 0 && !capture;
+            int fieldCount = capture ? reader.FieldCount : 0;
+            var binaryFields = new bool[fieldCount];
+            for (int i = 0; i < fieldCount; i++)
+            {
+                try { binaryFields[i] = reader.GetFieldType(i) == typeof(byte[]); }
+                catch { binaryFields[i] = false; }
+            }
             // 已在线程池执行（ExecuteAsync / ExecuteStandaloneAsync 均通过 Task.Run 调度），
             // 同步 Read 避免每行创建异步状态机；逐行检查取消令牌以保持可取消性。
             while (reader.Read())
@@ -215,7 +227,6 @@ public class DefaultQueryService : IQueryService
                     setTruncated = true;
                     continue;
                 }
-                int fieldCount = reader.FieldCount;
                 var values = new string[fieldCount];
                 BitArray? nulls = null;
                 long remaining = maxCharacters - retainedCharacters;
@@ -223,34 +234,10 @@ public class DefaultQueryService : IQueryService
                 bool rowOverflow = false;
                 for (int i = 0; i < fieldCount; i++)
                 {
-                    // 单次 GetValue 同时完成取值与 NULL 判定，避免每列两次驱动调用。
-                    var value = reader.GetValue(i);
-                    string text;
-                    if (value is null or DBNull)
-                    {
-                        (nulls ??= new BitArray(fieldCount))[i] = true;
-                        text = string.Empty;
-                    }
-                    else if (value is byte[] bytes)
-                    {
-                        // 大 BLOB 在生成十六进制文本前先按剩余配额判定，避免无谓的 MB 级分配。
-                        long hexLength = 2L + (long)bytes.Length * 2;
-                        if (size + hexLength > remaining)
-                        {
-                            rowOverflow = true;
-                            break;
-                        }
-                        text = "0x" + Convert.ToHexString(bytes);
-                    }
-                    else
-                    {
-                        text = value.ToString() ?? string.Empty;
-                        if (size + text.Length > remaining)
-                        {
-                            rowOverflow = true;
-                            break;
-                        }
-                    }
+                    if (!TryReadCellText(reader, i, binaryFields[i], allowBlobLengthProbe, remaining - size,
+                            out var text, out bool isNull, out rowOverflow))
+                        break;
+                    if (isNull) (nulls ??= new BitArray(fieldCount))[i] = true;
                     size += text.Length;
                     values[i] = text;
                 }
@@ -281,6 +268,84 @@ public class DefaultQueryService : IQueryService
             RowCount = sets.Count == 0 ? Math.Max(0, reader.RecordsAffected) : sets[0].RowCount,
             ElapsedMilliseconds = stopwatch.ElapsedMilliseconds,
         };
+    }
+
+    /// <summary>
+    /// 读取单个单元格文本：支持安全长度探测的驱动会先用 GetBytes 获取 BLOB 长度并按剩余配额判定，
+    /// 避免大 BLOB 在超限前被完整读入内存；其余驱动回退到 GetValue 并在取得值后按配额判定。
+    /// </summary>
+    private static bool TryReadCellText(DbDataReader reader, int ordinal, bool binaryField,
+        bool allowBlobLengthProbe, long budget, out string text, out bool isNull, out bool overflow)
+    {
+        isNull = false;
+        overflow = false;
+        text = string.Empty;
+        if (binaryField && allowBlobLengthProbe)
+        {
+            if (reader.IsDBNull(ordinal))
+            {
+                isNull = true;
+                return true;
+            }
+
+            long blobLength = -1;
+            try { blobLength = reader.GetBytes(ordinal, 0, null, 0, 0); }
+            catch { blobLength = -1; }
+
+            if (blobLength >= 0)
+            {
+                long hexLength = 2L + blobLength * 2L;
+                if (hexLength > budget || blobLength > int.MaxValue - 4)
+                {
+                    overflow = true;
+                    return false;
+                }
+                try
+                {
+                    var bytes = new byte[(int)blobLength];
+                    int total = 0;
+                    while (total < bytes.Length)
+                    {
+                        int read = (int)reader.GetBytes(ordinal, total, bytes, total, bytes.Length - total);
+                        if (read <= 0) break;
+                        total += read;
+                    }
+                    if (total < bytes.Length) Array.Resize(ref bytes, total);
+                    text = "0x" + Convert.ToHexString(bytes);
+                    return true;
+                }
+                catch (Exception ex) when (ex is not OutOfMemoryException)
+                {
+                    // 驱动不支持通过 GetBytes 读取时回退到 GetValue。
+                }
+            }
+        }
+
+        // 单次 GetValue 同时完成取值与 NULL 判定，避免每列两次驱动调用。
+        var value = reader.GetValue(ordinal);
+        if (value is null or DBNull)
+        {
+            isNull = true;
+            return true;
+        }
+        if (value is byte[] bytesValue)
+        {
+            long hexLength = 2L + bytesValue.Length * 2L;
+            if (hexLength > budget)
+            {
+                overflow = true;
+                return false;
+            }
+            text = "0x" + Convert.ToHexString(bytesValue);
+            return true;
+        }
+        text = value.ToString() ?? string.Empty;
+        if (text.Length > budget)
+        {
+            overflow = true;
+            return false;
+        }
+        return true;
     }
 
     public Task<bool> BeginTransactionAsync(string connectionName, CancellationToken cancellationToken = default, string? databaseName = null)

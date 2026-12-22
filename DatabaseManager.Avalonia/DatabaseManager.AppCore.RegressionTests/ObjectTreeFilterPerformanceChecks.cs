@@ -117,6 +117,17 @@ internal static class ObjectTreeFilterPerformanceChecks
         Check(tables.DisplayChildren.Count == 1 && ReferenceEquals(tables.DisplayChildren[0], matchedTable),
             "Re-filtering must preserve the active filter on other opened branches.");
 
+        // 用户折叠已参与筛选的分支：该分支必须立即移出当前筛选范围。
+        views.IsExpanded = false;
+        vm.NotifyNodeCollapsed(views);
+        Check(!vm.IsFiltering && schema.DisplayChildren.Count == 1 && ReferenceEquals(schema.DisplayChildren[0], tables)
+              && tables.DisplayChildren.Count == 1 && ReferenceEquals(tables.DisplayChildren[0], matchedTable),
+            "Collapsing an opened branch must remove it from the active filter scope.");
+        views.IsExpanded = true;
+        vm.NotifyNodeExpanded(views);
+        Check(schema.DisplayChildren.Count == 2 && views.DisplayChildren.Count == 1,
+            "Re-expanding a branch must restore it to the active filter scope.");
+
         vm.ClearTreeFilter();
         Check(!vm.IsFiltering, "IsFiltering must be restored after clearing the filter.");
         Check(views.IsExpanded && unloadedFolder.IsExpanded && connection.IsExpanded

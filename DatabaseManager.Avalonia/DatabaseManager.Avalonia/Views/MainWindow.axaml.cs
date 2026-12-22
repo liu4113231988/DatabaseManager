@@ -151,6 +151,7 @@ public partial class MainWindow : Window
 
             // 通过路由事件监听 TreeViewItem 展开，实现点击展开箭头时的按需懒加载（对齐 dbeaver）。
             ObjectsTree.AddHandler(TreeViewItem.ExpandedEvent, ObjectsTree_Item_Expanded);
+            ObjectsTree.AddHandler(TreeViewItem.CollapsedEvent, ObjectsTree_Item_Collapsed);
 
             // 监听对象树选中变化，更新 Schema 选择器上下文。
             ObjectsTree.SelectionChanged += ObjectsTree_SelectionChanged;
@@ -580,6 +581,7 @@ public partial class MainWindow : Window
     protected override void OnClosed(EventArgs e)
     {
         _scheduleTimer?.Stop();
+        _treeFilterDebounceTimer?.Stop();
         _connectionLoading.Cancel();
         _connectionLoading.Dispose();
         try
@@ -844,6 +846,19 @@ public partial class MainWindow : Window
         // 任意节点展开后通知所有打开的 SQL 编辑器重建对象名缓存，
         // 让 DbObjectColorizingTransformer 立刻把新加载的表/视图/列高亮。
         NotifyAllSqlEditorsObjectTreeChanged();
+    }
+
+    /// <summary>对象树节点折叠时刷新过滤范围，将已折叠的分支移出当前筛选。</summary>
+    private void ObjectsTree_Item_Collapsed(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is not MainWindowViewModel vm)
+            return;
+        if (vm.ObjectsExplorer.IsFiltering)
+            return;
+        if (e.Source is not TreeViewItem item || item.DataContext is not DbObjectTreeNode node)
+            return;
+
+        vm.ObjectsExplorer.NotifyNodeCollapsed(node);
     }
 
     private void NotifyAllSqlEditorsObjectTreeChanged()

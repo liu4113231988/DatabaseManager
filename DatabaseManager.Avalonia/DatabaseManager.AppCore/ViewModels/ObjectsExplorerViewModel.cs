@@ -647,6 +647,16 @@ public partial class ObjectsExplorerViewModel : ViewModelBase
         RunFilter();
     }
 
+    /// <summary>用户折叠节点后刷新过滤范围，将已折叠的分支移出当前筛选范围。</summary>
+    public void NotifyNodeCollapsed(DbObjectTreeNode node)
+    {
+        if (_filterKeyword is null || node is null)
+            return;
+
+        node.IsExpanded = false;
+        RunFilter();
+    }
+
     /// <summary>
     /// 计算单个过滤范围内的节点：容器必须已展开且子级已物化才参与匹配并向下递归；
     /// 具体对象在父级已打开的前提下即可参与匹配。未加载/未打开的节点保持原视图、不递归。

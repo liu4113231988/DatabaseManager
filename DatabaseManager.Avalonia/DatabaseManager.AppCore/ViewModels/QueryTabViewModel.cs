@@ -1770,17 +1770,18 @@ public partial class QueryTabViewModel : ViewModelBase
         int version = _viewRefreshVersion;
         var cts = new CancellationTokenSource();
         _viewRefreshCts = cts;
-        var source = _allRows.ToArray();
-        var columns = Columns.ToArray();
-        var filters = CompileFilters(_activeFilters);
-        int sortColumn = _sortColumnIndex;
-        bool descending = _sortDescending;
         var token = cts.Token;
 
         try
         {
+            var source = _allRows.ToArray();
+            var columns = Columns.ToArray();
+            var filters = CompileFilters(_activeFilters);
+            int sortColumn = _sortColumnIndex;
+            bool descending = _sortDescending;
+
             var rebuilt = await Task.Run(
-                () => BuildViewRows(source, columns, filters, sortColumn, descending, null), token);
+                () => BuildViewRows(source, columns, filters, sortColumn, descending, null, token), token);
             if (version != _viewRefreshVersion || token.IsCancellationRequested)
                 return;
             _viewRows.Clear();
@@ -1790,6 +1791,12 @@ public partial class QueryTabViewModel : ViewModelBase
         catch (OperationCanceledException)
         {
             // 被更新的筛选/排序请求取代。
+        }
+        catch (Exception ex)
+        {
+            // 后台视图计算异常必须在此观察并反馈，避免未观察任务异常。
+            if (version == _viewRefreshVersion)
+                StatusMessage = $"筛选/排序失败：{ex.Message}";
         }
         finally
         {
@@ -1827,7 +1834,8 @@ public partial class QueryTabViewModel : ViewModelBase
         CompiledFilter[] filters,
         int sortColumnIndex,
         bool sortDescending,
-        List<QueryResultRow>? target)
+        List<QueryResultRow>? target,
+        CancellationToken cancellationToken = default)
     {
         var result = target ?? new List<QueryResultRow>(source.Count);
         result.Clear();
@@ -1835,12 +1843,16 @@ public partial class QueryTabViewModel : ViewModelBase
         if (filters.Length == 0)
         {
             for (int i = 0; i < source.Count; i++)
+            {
+                if ((i & 0x3FF) == 0) cancellationToken.ThrowIfCancellationRequested();
                 result.Add(source[i]);
+            }
         }
         else
         {
             for (int i = 0; i < source.Count; i++)
             {
+                if ((i & 0x3FF) == 0) cancellationToken.ThrowIfCancellationRequested();
                 var row = source[i];
                 // 新增行（尚未保存）始终显示，避免填写中被筛选吞掉。
                 if (row.State == DataRowState.Added || MatchesAllFilters(row, filters))
@@ -1853,12 +1865,15 @@ public partial class QueryTabViewModel : ViewModelBase
             var entries = new SortEntry[result.Count];
             for (int i = 0; i < result.Count; i++)
             {
+                if ((i & 0x3FF) == 0) cancellationToken.ThrowIfCancellationRequested();
                 var row = result[i];
                 string text = sortColumnIndex < row.Values.Count ? (row[sortColumnIndex] ?? string.Empty) : string.Empty;
                 bool isNumeric = double.TryParse(text, out double number);
                 entries[i] = new SortEntry(i, row, isNumeric, number, text);
             }
+            cancellationToken.ThrowIfCancellationRequested();
             Array.Sort(entries, (a, b) => CompareSortEntries(a, b, sortDescending));
+            cancellationToken.ThrowIfCancellationRequested();
             for (int i = 0; i < entries.Length; i++)
                 result[i] = entries[i].Row;
         }
