@@ -217,6 +217,8 @@ public partial class SqlEditor : UserControl
 
         _editor.TextArea.TextEntered += OnTextEntered;
         _editor.TextArea.TextEntering += OnTextEntering;
+        _editor.TextArea.AddHandler(InputElement.KeyDownEvent, OnDocumentShortcut, RoutingStrategies.Tunnel);
+        _editor.TextArea.LostFocus += (_, _) => _chordUntil = 0;
         _editor.TextArea.KeyDown += OnKeyDown;
         _editor.ContextRequested += OnEditorContextRequested;
 
@@ -251,6 +253,32 @@ public partial class SqlEditor : UserControl
         {
             ShowCompletion(autoTriggered: true);
         }
+    }
+
+    private long _chordUntil;
+    private void OnDocumentShortcut(object? sender, KeyEventArgs e)
+    {
+        if (IsFromSearchPanel(e) || e.Handled) { _chordUntil = 0; return; }
+        bool primary = e.KeyModifiers == KeyModifiers.Control ||
+            (OperatingSystem.IsMacOS() && e.KeyModifiers == KeyModifiers.Meta);
+        bool pending = _chordUntil > Environment.TickCount64;
+        if (e.Key is Key.LeftCtrl or Key.RightCtrl or Key.LWin or Key.RWin) return;
+        _chordUntil = 0;
+        if (primary && e.Key == Key.K)
+        {
+            _completionRequested = false; _completionWindow?.Close();
+            _chordUntil = Environment.TickCount64 + 2500;
+        }
+        else if (primary && e.Key is Key.OemQuestion or Key.Divide) ChangeLineComments(null);
+        else if (pending && primary && e.Key == Key.C) ChangeLineComments(true);
+        else if (pending && primary && e.Key == Key.U) ChangeLineComments(false);
+        else if (pending && primary && e.Key == Key.D) FormatCore(documentOnly: true);
+        else if (pending && primary && e.Key == Key.F)
+        {
+            if (_editor?.TextArea.Selection.IsEmpty == false) Format();
+        }
+        else if (!(pending && e.Key == Key.Escape)) return;
+        e.Handled = true;
     }
 
     private void OnKeyDown(object? sender, KeyEventArgs e)
@@ -319,7 +347,7 @@ public partial class SqlEditor : UserControl
                 OpenSearchPanel(replaceMode: true);
                 return true;
             case Key.C when ctrl && shift:       // Ctrl+Shift+C：注释 / 取消注释行
-                ToggleLineComment();
+                ChangeLineComments(null);
                 return true;
             case Key.U when ctrl && shift:       // Ctrl+Shift+U：转大写（SSMS）
                 ChangeSelectionCase(upper: true);
@@ -837,16 +865,19 @@ public partial class SqlEditor : UserControl
     }
 
     /// <summary>美化当前选中 SQL（无选区则美化全文）。</summary>
-    public void Format()
+    public void Format() => FormatCore(documentOnly: false);
+
+    private void FormatCore(bool documentOnly)
     {
-        if (_editor?.Document is null) return;
+        if (_editor?.Document is null || _editor.IsReadOnly) return;
 
         var selection = _editor.TextArea.Selection;
         string original;
         int offset;
         int length;
 
-        if (!selection.IsEmpty)
+        bool useSelection = !documentOnly && !selection.IsEmpty;
+        if (useSelection)
         {
             var seg = selection.SurroundingSegment;
             if (seg is null) return;
@@ -865,11 +896,26 @@ public partial class SqlEditor : UserControl
 
         var connection = SqlCompletion.Connection(ObjectTreeRoots, ConnectionName);
         Enum.TryParse<DatabaseType>(connection?.Connection?.DatabaseType, true, out var databaseType);
-        var formatted = DatabaseManager.AppCore.Common.SqlFormatter.Format(original, databaseType);
+        // Keep the exact selection boundaries: a formatter may strip the separating
+        // space or newline between this fragment and the SQL outside it.
+        int lead = useSelection ? original.Length - original.TrimStart().Length : 0;
+        int tail = useSelection ? original.Length - original.TrimEnd().Length : 0;
+        string fragment = original.Substring(lead, original.Length - lead - tail);
+        var formatted = original[..lead] + DatabaseManager.AppCore.Common.SqlFormatter.Format(fragment, databaseType)
+            + original[(original.Length - tail)..];
         if (formatted == original) return;
 
+        if (useSelection)
+        {
+            // A standalone selection may be inside a literal or a comment in the full document.
+            var before = _editor.Document.Text;
+            var candidate = before[..offset] + formatted + before[(offset + length)..];
+            if (!DatabaseConverter.Core.SqlFormattingHelper.HasSameTokens(before, candidate, databaseType)) return;
+        }
+        int caret = _editor.CaretOffset;
         _editor.Document.Replace(offset, length, formatted);
-        _editor.Select(offset, formatted.Length);
+        if (useSelection) _editor.Select(offset, formatted.Length);
+        else _editor.Select(Math.Min(caret, formatted.Length), 0);
     }
 
     #region 选中文本：右键菜单与编辑辅助
@@ -1048,6 +1094,8 @@ public partial class SqlEditor : UserControl
         menu.Items.Add(new Separator());
 
         AddItem("美化 SQL（选区优先）", Format, Gesture(Key.F, control: true, shift: true));
+        AddItem("格式化全文  (Ctrl+K, Ctrl+D)", () => FormatCore(documentOnly: true));
+        AddItem("仅格式化选区  (Ctrl+K, Ctrl+F)", Format, enabled: hasSelection);
         AddItem("查找 / 替换…", () => OpenSearchPanel(replaceMode: true), Gesture(Key.F, control: true));
 
         menu.Items.Add(new Separator());
@@ -1064,7 +1112,9 @@ public partial class SqlEditor : UserControl
 
         menu.Items.Add(new Separator());
 
-        AddItem("注释 / 取消注释行", ToggleLineComment, Gesture(Key.C, control: true, shift: true));
+        AddItem("切换行注释", () => ChangeLineComments(null), Gesture(Key.OemQuestion, control: true));
+        AddItem("注释行  (Ctrl+K, Ctrl+C)", () => ChangeLineComments(true));
+        AddItem("取消注释行  (Ctrl+K, Ctrl+U)", () => ChangeLineComments(false));
         AddItem("选中内容转大写", () => ChangeSelectionCase(upper: true), Gesture(Key.U, control: true, shift: true), hasSelection);
         AddItem("选中内容转小写", () => ChangeSelectionCase(upper: false), Gesture(Key.L, control: true, shift: true), hasSelection);
         AddItem("增加缩进", () => IndentSelection(indent: true));
@@ -1136,54 +1186,41 @@ public partial class SqlEditor : UserControl
     }
 
     /// <summary>注释或取消注释选区覆盖的行（无选区则为光标所在行）。</summary>
-    private void ToggleLineComment()
+    private void ChangeLineComments(bool? comment)
     {
-        if (_editor?.Document is null)
-        {
-            return;
-        }
-
+        if (_editor?.Document is not { } doc || _editor.IsReadOnly) return;
         var (first, last) = GetSelectedLineRange();
-        bool allCommented = true;
-        for (int i = first; i <= last; i++)
+        bool mysql = string.Equals(SqlCompletion.Connection(ObjectTreeRoots, ConnectionName)?.Connection?.DatabaseType,
+            "MySql", StringComparison.OrdinalIgnoreCase);
+        var lines = new List<(int Offset, int Prefix)>();
+        for (int n = first; n <= last; n++)
         {
-            var line = _editor.Document.GetLineByNumber(i);
-            var text = _editor.Document.GetText(line);
-            if (string.IsNullOrWhiteSpace(text))
+            var line = doc.GetLineByNumber(n); string text = doc.GetText(line);
+            int indent = 0; while (indent < text.Length && text[indent] is ' ' or '\t') indent++;
+            if (indent == text.Length) continue;
+            string body = text[indent..];
+            lines.Add((line.Offset + indent, body.StartsWith("-- ", StringComparison.Ordinal) ? 3 :
+                body.StartsWith("--", StringComparison.Ordinal) && (!mysql || body.Length == 2 || char.IsWhiteSpace(body[2]) || char.IsControl(body[2])) ? 2 : 0));
+        }
+        bool add = comment ?? lines.Any(l => l.Prefix == 0);
+        var selection = _editor.TextArea.Selection.SurroundingSegment;
+        int start = selection?.Offset ?? _editor.CaretOffset, end = selection?.EndOffset ?? start;
+        bool backwards = start != end && _editor.CaretOffset == start;
+        static int Move(int position, int at, int remove, int insert) =>
+            position < at ? position : Math.Max(at, position - remove) + insert;
+        using (doc.RunUpdate())
+        {
+            for (int i = lines.Count - 1; i >= 0; i--)
             {
-                continue;
-            }
-
-            if (!text.TrimStart().StartsWith("--", StringComparison.Ordinal))
-            {
-                allCommented = false;
-                break;
+                var (offset, prefix) = lines[i];
+                if (add != (prefix == 0)) continue;
+                doc.Replace(offset, prefix, add ? "-- " : "");
+                start = Move(start, offset, prefix, add ? 3 : 0);
+                end = Move(end, offset, prefix, add ? 3 : 0);
             }
         }
-
-        ModifyLines(first, last, text =>
-        {
-            if (string.IsNullOrWhiteSpace(text))
-            {
-                return text;
-            }
-
-            if (!allCommented)
-            {
-                return InsertAfterIndent(text, "-- ");
-            }
-
-            // 取消注释：去掉标识符后的一个可选空格，保留原有缩进
-            var trimmed = text.TrimStart();
-            var indent = text[..(text.Length - trimmed.Length)];
-            var rest = trimmed.Length >= 2 ? trimmed[2..] : trimmed;
-            if (rest.StartsWith(' '))
-            {
-                rest = rest[1..];
-            }
-
-            return indent + rest;
-        });
+        _editor.TextArea.Selection = Selection.Create(_editor.TextArea, backwards ? end : start, backwards ? start : end);
+        _editor.CaretOffset = backwards ? start : end;
     }
 
     /// <summary>选区或光标处标识符的大小写转换。</summary>
