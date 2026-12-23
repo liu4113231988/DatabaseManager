@@ -30,6 +30,26 @@ internal static class QueryConnectionContextChecks
             await vm.ConnectConnectionNodeAsync(explorer.FindConnectionNode(a.Name)!);
             Check(draft.ConnectionName == a.Name && draft.DatabaseName == a.Database,
                 "First successful connection must bind the unbound draft.");
+            // The user may close a tab while its execution confirmation is still open.
+            var closingDraft = vm.OpenSqlInNewTab(a.Name, "UPDATE marker SET value='must not run'", a.Database);
+            closingDraft.SqlText += ";";
+            closingDraft.DangerousSqlConfirmationEnabled = true;
+            var consent = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            closingDraft.RequestDangerousExecution = (_,_,_) => consent.Task;
+            var pendingWrite = closingDraft.ExecuteAsync();
+            var closeDecision = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            int prompts = 0;
+            vm.RequestCloseTab = _ => { prompts++; return closeDecision.Task; };
+            var firstClose = vm.CloseQueryTabAsync(closingDraft);
+            Check(!await vm.CloseQueryTabAsync(closingDraft) && prompts == 1, "Concurrent closes must not duplicate the prompt.");
+            closeDecision.SetResult(false);
+            Check(!await firstClose && vm.QueryTabs.Contains(closingDraft), "Declining close must retain the draft.");
+            vm.RequestCloseTab = _ => Task.FromResult(true);
+            Check(await vm.CloseQueryTabAsync(closingDraft), "Confirmed close must remove the tab.");
+            consent.SetResult(true);
+            await pendingWrite;
+            Check((await query.ExecuteStandaloneAsync(a,"SELECT value FROM marker")).Rows.Single()[0] == a.Name,
+                "Late confirmation on a closed tab must never execute SQL.");
             var tabA = vm.OpenSqlInNewTab(a.Name, "SELECT value FROM marker", a.Database);
             await vm.ConnectConnectionNodeAsync(explorer.FindConnectionNode(b.Name)!);
             Check(draft.ConnectionName == a.Name && tabA.ConnectionName == a.Name && tabA.DatabaseName == a.Database,
@@ -113,6 +133,23 @@ internal static class QueryConnectionContextChecks
             var gateEntry = acquireGate.Invoke(query, new object[] { a.Name })!;
             var gate = (SemaphoreSlim)gateEntry.GetType()
                 .GetProperty("Semaphore")!.GetValue(gateEntry)!;
+            var runningTab = vm.OpenSqlInNewTab(a.Name, "SELECT value FROM marker", a.Database);
+            await gate.WaitAsync();
+            Task activeQuery;
+            try
+            {
+                activeQuery = runningTab.ExecuteAsync();
+                vm.RequestCloseTab = _ => Task.FromResult(false);
+                Check(!await vm.CloseQueryTabAsync(runningTab) && runningTab.IsExecuting &&
+                    !activeQuery.IsCompleted, "Declining close must not cancel an active query.");
+            }
+            finally { gate.Release(); }
+            await activeQuery;
+            Check(runningTab.Rows.Single()[0] == "manual", "Retained tab must still receive the original successful result.");
+            vm.RequestCloseTab = _ => Task.FromResult(true);
+            await vm.CloseQueryTabAsync(runningTab);
+            vm.SelectedQueryTab = tabA;
+
             await gate.WaitAsync();
             Task modeChange;
             try

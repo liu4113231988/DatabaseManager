@@ -11,14 +11,14 @@
         WindowStartupLocation="CenterOwner">
 
     <ctrl:DialogFrame Title="查询历史"
-                      Subtitle="查看 SQL 执行历史，可重新执行或插入编辑器"
-                      StatusMessage="查询历史">
+                      Subtitle="查看或收藏 SQL 历史，将选中 SQL 插入编辑器（不自动执行）"
+                      StatusMessage="{Binding StatusMessage}">
         <ctrl:DialogFrame.Body>
             <DockPanel>
                 <!-- 顶部：过滤 -->
                 <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Spacing="8" Margin="0,0,0,8">
                     <TextBlock Text="过滤：" VerticalAlignment="Center" />
-                    <TextBox Text="{Binding FilterText}" Width="280"
+                    <TextBox KeyDown="Filter_KeyDown" Text="{Binding FilterText}" Width="280"
                              PlaceholderText="按连接名或 SQL 内容过滤"
                              VerticalContentAlignment="Center" />
                     <Button Content="搜索" Command="{Binding RefreshCommand}" />
@@ -68,7 +68,9 @@
                              ToolTip.Tip="把选中记录的 SQL 插入到当前查询编辑器光标处" />
                 <Button Content="收藏" Command="{Binding ToggleFavoriteCommand}"
                              ToolTip.Tip="收藏/取消收藏选中记录（收藏项不会被自动清理）" />
-                <Button Content="清空历史" Command="{Binding ClearCommand}" />
+                <Button Content="加载更多" IsVisible="{Binding HasMore}" Command="{Binding LoadMoreCommand}" />
+                <Button Content="清理未收藏…" Command="{Binding ClearCommand}" />
+                <Button Content="清空全部…" Command="{Binding ClearAllCommand}" />
                 <Button Content="关闭" Click="BtnClose_Click" />
             </StackPanel>
         </ctrl:DialogFrame.Footer>

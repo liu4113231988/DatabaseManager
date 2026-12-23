@@ -632,19 +632,23 @@ public partial class MainWindow : Window
             return;
         }
         if (taskCenter?.HasRunning != true && !vm.QueryTabs.Any(t => t.HasPendingChanges || t.IsModified || t.IsSavingChanges || t.IsExecuting))
+        {
+            foreach (var tab in vm.QueryTabs) tab.MarkClosed();
             return;
+        }
 
         e.Cancel = true;
         _closingCheckInProgress = true;
         _scheduleTimer?.Stop();
-        // 进入退出确认流程前先取消所有执行中的查询。
-        foreach (var tab in vm.QueryTabs.Where(t => t.IsExecuting).ToArray()) tab.CancelExecutionForClose();
         try
         {
             if (taskCenter is { HasRunning: true } && !await ConfirmTasksStoppedAsync(taskCenter)) return;
             if (!await ConfirmPendingEditsAsync(vm)) return;
             if (taskCenter is { HasRunning: true } && !await ConfirmTasksStoppedAsync(taskCenter)) return;
 
+            if (vm.QueryTabs.Any(t => t.IsExecuting) && !await ConfirmDialog.ShowAsync(this,
+                "仍有查询正在运行", "退出会请求取消运行中的查询。已经提交的数据库修改不会撤销。是否退出？")) return;
+            foreach (var tab in vm.QueryTabs) tab.MarkClosed();
             _closingConfirmed = true;
             Close();
         }
@@ -3042,8 +3046,9 @@ https://github.com/liu4113231988/DatabaseManager
             return false;
         }
 
-        if (tab.IsExecuting)
-            tab.CancelExecutionForClose();
+        if (tab.IsExecuting && !await ConfirmDialog.ShowAsync(this, "查询正在运行",
+            "关闭此页会请求取消当前查询。已经提交的数据库修改不会撤销。是否继续关闭？"))
+            return false;
 
         if (tab.HasPendingChanges)
         {

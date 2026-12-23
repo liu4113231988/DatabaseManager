@@ -40,7 +40,7 @@ public class QueryHistoryEntry
 }
 
 /// <summary>
-/// 查询历史服务：记录每次 SQL 执行（成功与失败），按 JSON 文件持久化（上限 500 条）。
+/// 查询历史服务：记录每次 SQL 执行（成功与失败），按 SQLite 持久化（最近 500 条普通记录，收藏单独保留）。
 /// </summary>
 public interface IQueryHistoryService
 {
@@ -53,6 +53,8 @@ public interface IQueryHistoryService
     /// <summary>按时间倒序获取最近的历史记录。</summary>
     IReadOnlyList<QueryHistoryEntry> GetRecent(int maxCount = 200);
 
-    /// <summary>清空全部历史。</summary>
-    void Clear();
+    /// <summary>Filter before paging by descending, immutable storage ID.</summary>
+    IReadOnlyList<QueryHistoryEntry> ReadPage(string filter, bool favoritesOnly, long? beforeId, int limit, CancellationToken token);
+
+    void Clear(bool includeFavorites = true);
 }

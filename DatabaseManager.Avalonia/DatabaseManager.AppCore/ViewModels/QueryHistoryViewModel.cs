@@ -1,4 +1,3 @@
-using System.Collections.ObjectModel;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using DatabaseManager.AppCore.Common;
@@ -6,108 +5,154 @@ using DatabaseManager.AppCore.Services;
 
 namespace DatabaseManager.AppCore.ViewModels;
 
-/// <summary>
-/// 查询历史 ViewModel：浏览/搜索历史执行记录，复制或插入到当前编辑器。
-/// </summary>
-public partial class QueryHistoryViewModel : ViewModelBase
+public partial class QueryHistoryViewModel(IQueryHistoryService historyService) : ViewModelBase
 {
-    private readonly IQueryHistoryService _historyService;
+    internal const int PageSize = 100;
+    private readonly SemaphoreSlim _reads = new(1);
+    private CancellationTokenSource? _request;
+    private bool _closed;
+    public RangeObservableCollection<QueryHistoryEntry> Entries { get; } = new();
 
-    public ObservableCollection<QueryHistoryEntry> Entries { get; } = new();
-
-    [ObservableProperty]
-    private QueryHistoryEntry? _selectedEntry;
-
-    /// <summary>按连接名或 SQL 内容过滤。</summary>
-    [ObservableProperty]
-    private string _filterText = string.Empty;
-
-    /// <summary>是否只显示收藏的历史记录。</summary>
-    [ObservableProperty]
-    private bool _showFavoritesOnly;
-
-    /// <summary>由窗口注入：把 SQL 插入到当前编辑器。</summary>
+    [ObservableProperty] private QueryHistoryEntry? _selectedEntry;
+    [ObservableProperty] private string _filterText = string.Empty;
+    [ObservableProperty] private bool _showFavoritesOnly;
+    [ObservableProperty] private bool _hasMore;
+    [ObservableProperty] private bool _isLoading;
+    [ObservableProperty] private bool _isChanging;
+    [ObservableProperty] private string _statusMessage = "查询历史";
     public Action<string>? InsertToEditorRequested { get; set; }
-
-    /// <summary>当前选中记录的 SQL 全文。</summary>
+    public Func<bool, Task<bool>>? ConfirmClear { get; set; }
     public string SelectedSqlText => SelectedEntry?.SqlText ?? string.Empty;
-
-    public QueryHistoryViewModel(IQueryHistoryService historyService)
-    {
-        _historyService = historyService;
-    }
 
     partial void OnSelectedEntryChanged(QueryHistoryEntry? value)
     {
         OnPropertyChanged(nameof(SelectedSqlText));
+        NotifyActions();
+    }
+    partial void OnHasMoreChanged(bool value) => LoadMoreCommand.NotifyCanExecuteChanged();
+    partial void OnIsLoadingChanged(bool value) => NotifyActions();
+    partial void OnIsChangingChanged(bool value) => NotifyActions();
+    private void NotifyActions()
+    {
         ToggleFavoriteCommand.NotifyCanExecuteChanged();
+        InsertToEditorCommand.NotifyCanExecuteChanged();
+        LoadMoreCommand.NotifyCanExecuteChanged();
+        ClearCommand.NotifyCanExecuteChanged();
+        ClearAllCommand.NotifyCanExecuteChanged();
     }
 
-    [RelayCommand]
-    private void Refresh()
+    partial void OnFilterTextChanged(string value)
     {
-        Entries.Clear();
+        Invalidate();
+        StatusMessage = "按回车或点击搜索。";
+    }
 
-        var filter = FilterText?.Trim() ?? string.Empty;
-        var items = _historyService.GetRecent(500);
+    partial void OnShowFavoritesOnlyChanged(bool value)
+    {
+        Invalidate();
+        _ = RefreshAsync();
+    }
 
-        foreach (var entry in items)
+    private void Invalidate()
+    {
+        _request?.Cancel();
+        IsLoading = false;
+        HasMore = false;
+        SelectedEntry = null;
+        if (Entries.Count != 0) Entries.Clear();
+    }
+
+    public void Close()
+    {
+        _closed = true;
+        _request?.Cancel();
+    }
+
+    [RelayCommand(AllowConcurrentExecutions = true)]
+    public Task RefreshAsync() => LoadAsync(false);
+
+    private bool CanLoadMore() => !_closed && !IsChanging && !IsLoading && HasMore;
+    [RelayCommand(CanExecute = nameof(CanLoadMore))]
+    private Task LoadMoreAsync() => CanLoadMore() ? LoadAsync(true) : Task.CompletedTask;
+
+    private async Task LoadAsync(bool append)
+    {
+        if (_closed || IsChanging) return;
+        _request?.Cancel();
+        using var request = new CancellationTokenSource();
+        _request = request;
+        var token = request.Token;
+        var filter = FilterText.Trim();
+        bool favorites = ShowFavoritesOnly;
+        long? before = append ? Entries.LastOrDefault()?.Id : null;
+        long? selected = SelectedEntry?.Id;
+        IsLoading = true;
+        StatusMessage = "正在读取历史…";
+        try
         {
-            if (ShowFavoritesOnly && !entry.IsFavorite)
+            await _reads.WaitAsync(token);
+            IReadOnlyList<QueryHistoryEntry> rows;
+            try { rows = await Task.Run(() => historyService.ReadPage(filter, favorites, before, PageSize + 1, token), token); }
+            finally { _reads.Release(); }
+            if (token.IsCancellationRequested) return;
+            if (append) Entries.AddRange(rows.Take(PageSize));
+            else Entries.ReplaceRange(rows.Take(PageSize));
+            SelectedEntry = Entries.FirstOrDefault(x => x.Id == selected);
+            HasMore = rows.Count > PageSize;
+            StatusMessage = $"已显示 {Entries.Count} 条查询历史" + (HasMore ? "，可加载更多。" : "。");
+        }
+        catch (Exception) when (token.IsCancellationRequested) { }
+        catch (Exception ex) { StatusMessage = $"读取历史失败：{ex.Message}"; }
+        finally
+        {
+            if (ReferenceEquals(_request, request))
             {
-                continue;
+                _request = null;
+                IsLoading = false;
             }
-
-            if (filter.Length > 0
-                && !(entry.ConnectionName?.Contains(filter, StringComparison.OrdinalIgnoreCase) ?? false)
-                && !(entry.SqlText?.Contains(filter, StringComparison.OrdinalIgnoreCase) ?? false))
-            {
-                continue;
-            }
-
-            Entries.Add(entry);
         }
     }
 
-    partial void OnShowFavoritesOnlyChanged(bool value) => Refresh();
+    private bool CanUseSelection() => !_closed && !IsChanging && !IsLoading && SelectedEntry is not null && Entries.Contains(SelectedEntry);
 
-    /// <summary>收藏/取消收藏选中的历史记录（收藏项不参与 500 条裁剪）。</summary>
-    [RelayCommand(CanExecute = nameof(CanToggleFavorite))]
-    private void ToggleFavorite()
+    [RelayCommand(CanExecute = nameof(CanUseSelection))]
+    private async Task ToggleFavoriteAsync()
     {
-        if (SelectedEntry is null)
+        if (!CanUseSelection() || SelectedEntry is not { } item) return;
+        IsChanging = true;
+        try
         {
-            return;
+            await Task.Run(() => historyService.Update(new() { Id = item.Id, IsFavorite = !item.IsFavorite }));
         }
-
-        long id = SelectedEntry.Id;
-        SelectedEntry.IsFavorite = !SelectedEntry.IsFavorite;
-        _historyService.Update(SelectedEntry);
-
-        // QueryHistoryEntry 无 INPC：重新拉取列表以刷新"收藏"列，并按主键恢复原选中行
-        //（取消收藏且启用"仅收藏"时该项会从列表消失，此时选中自动清空）。
-        Refresh();
-        if (id > 0)
-        {
-            SelectedEntry = Entries.FirstOrDefault(e => e.Id == id);
-        }
+        catch (Exception ex) { StatusMessage = $"修改收藏失败：{ex.Message}"; return; }
+        finally { IsChanging = false; }
+        await RefreshAsync();
     }
 
-    private bool CanToggleFavorite() => SelectedEntry is not null;
+    private bool CanClear() => !_closed && !IsChanging;
+    [RelayCommand(CanExecute = nameof(CanClear))]
+    private Task ClearAsync() => ClearHistoryAsync(false);
+    [RelayCommand(CanExecute = nameof(CanClear))]
+    private Task ClearAllAsync() => ClearHistoryAsync(true);
 
-    [RelayCommand]
-    private void Clear()
+    private async Task ClearHistoryAsync(bool all)
     {
-        _historyService.Clear();
-        Refresh();
+        if (!CanClear() || ConfirmClear is null) return;
+        IsChanging = true;
+        try
+        {
+            if (!await ConfirmClear(all) || _closed) return;
+            Invalidate();
+            await Task.Run(() => historyService.Clear(all));
+        }
+        catch (Exception ex) { StatusMessage = $"清理历史失败：{ex.Message}"; return; }
+        finally { IsChanging = false; }
+        await RefreshAsync();
     }
 
-    [RelayCommand]
+    [RelayCommand(CanExecute = nameof(CanUseSelection))]
     private void InsertToEditor()
     {
-        if (SelectedEntry is not null && InsertToEditorRequested is not null)
-        {
-            InsertToEditorRequested(SelectedEntry.SqlText);
-        }
+        if (CanUseSelection()) InsertToEditorRequested?.Invoke(SelectedEntry!.SqlText);
     }
 }

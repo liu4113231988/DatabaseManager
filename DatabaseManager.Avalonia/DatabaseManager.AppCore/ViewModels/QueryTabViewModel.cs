@@ -59,7 +59,17 @@ public partial class QueryTabViewModel : ViewModelBase
     [ObservableProperty]
     private int? _lastErrorLine;
 
+    private bool _closed;
     private CancellationTokenSource? _executionCts;
+
+    // A confirmation dialog or an uncooperative driver may finish after the tab is gone.
+    public void MarkClosed()
+    {
+        _closed = true;
+        _resultVersion++;
+        _snapshotApplyVersion++;
+        CancelExecutionForClose();
+    }
     private bool _isConfirmingExecution;
     internal bool RequiresTargetReselection { get; private set; }
 
@@ -460,7 +470,7 @@ public partial class QueryTabViewModel : ViewModelBase
 
     private async Task ExecuteWithSqlAsync(string? sqlOverride, bool refreshingAfterSave, string? sortSourceSql = null)
     {
-        if (IsExecuting || (IsSavingChanges && !refreshingAfterSave) || _isConfirmingExecution)
+        if (_closed || IsExecuting || (IsSavingChanges && !refreshingAfterSave) || _isConfirmingExecution)
             return;
 
         if (RequiresTargetReselection)
@@ -508,6 +518,7 @@ public partial class QueryTabViewModel : ViewModelBase
                     StatusMessage = "已取消执行危险 SQL。";
                     return;
                 }
+                if (_closed) return;
                 if (RequiresTargetReselection || ConnectionName != connectionName || DatabaseName != databaseName)
                 {
                     StatusMessage = "执行目标已变更，请重新执行并确认。";

@@ -178,6 +178,7 @@ static class Program
             "Shared configuration must resolve from an absolute assembly path on every platform.");
         SqlCompletionChecks.Run();
         TemplateManagerChecks.Run();
+        QueryHistoryChecks.RunAsync().GetAwaiter().GetResult();
         TemplateExternalizationChecks.Run();
         KingbaseStageEFChecks.RunAsync().GetAwaiter().GetResult();
         DbPrincipalChecks.Run();
