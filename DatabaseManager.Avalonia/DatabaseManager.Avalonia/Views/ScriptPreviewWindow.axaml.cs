@@ -30,13 +30,19 @@ public partial class ScriptPreviewWindow : Window
         if (_vm is null) return;
 
         // 执行前确认（列出脚本数与目标库）。
-        _vm.RequestExecuteConfirm = async () =>
+        _vm.RequestExecuteConfirm = async (target, count) =>
         {
             return await ConfirmDialog.ShowAsync(
                 this,
                 "确认执行脚本",
-                $"将在目标库「{_vm.TargetConnection?.Description}」上执行 {_vm.Scripts.Count(s => s.IsSelected)} 项脚本。\n结构脚本在单事务内执行（失败整体回滚），数据脚本按条目提交。是否继续？");
+                $"将在目标库「{target}」上执行 {count} 项脚本。\n结构脚本按批执行，DDL 能否回滚取决于目标数据库；数据脚本按条目提交，后续失败或取消不会撤销已提交项。是否继续？");
         };
+    }
+
+    protected override void OnClosed(EventArgs e)
+    {
+        _vm?.Close(); // an already-started background task remains in the task center
+        base.OnClosed(e);
     }
 
     private async void BtnSaveScripts_Click(object? sender, RoutedEventArgs e)

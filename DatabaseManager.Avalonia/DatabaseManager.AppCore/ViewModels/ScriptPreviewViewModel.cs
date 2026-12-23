@@ -23,7 +23,13 @@ public partial class ScriptPreviewViewModel : ViewModelBase
     public ObservableCollection<string> Logs { get; } = new();
 
     /// <summary>目标连接（执行目标）。</summary>
-    public ConnectionItem? TargetConnection { get; set; }
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(TargetDescription))]
+    [NotifyCanExecuteChangedFor(nameof(ExecuteSelectedCommand))]
+    private ConnectionItem? _targetConnection;
+    private bool _closed;
+    public Func<bool>? IsOriginCurrent { get; init; }
+    public void Close() => _closed = true;
 
     /// <summary>目标连接显示名。</summary>
     public string TargetDescription => TargetConnection?.Description ?? string.Empty;
@@ -42,7 +48,7 @@ public partial class ScriptPreviewViewModel : ViewModelBase
     private string _statusMessage = string.Empty;
 
     /// <summary>由 UI 注入的执行前确认回调（返回 true 表示确认执行）。</summary>
-    public Func<Task<bool>>? RequestExecuteConfirm { get; set; }
+    public Func<string, int, Task<bool>>? RequestExecuteConfirm { get; set; }
 
     /// <summary>当前选中的脚本 SQL 文本（预览区显示；无选中时为空）。</summary>
     public string SelectedScriptText => SelectedScript?.SqlText ?? string.Empty;
@@ -83,30 +89,41 @@ public partial class ScriptPreviewViewModel : ViewModelBase
     [RelayCommand(CanExecute = nameof(CanExecuteScripts))]
     private async Task ExecuteSelectedAsync()
     {
+        if (IsBusy || _closed) return;
         if (_syncScriptService is null || TargetConnection is null)
         {
             StatusMessage = "缺少执行服务或目标连接。";
             return;
         }
 
-        var selected = Scripts.Where(s => s.IsSelected).ToList();
+        if (IsOriginCurrent?.Invoke() == false) { StatusMessage = "原对比范围或勾选已变化，请重新生成脚本。"; return; }
+        var target = TargetConnection.Clone();
+        static ScriptItem Snapshot(ScriptItem s) => new(s.Title, s.SqlText, s.Kind, s.Description);
+        var selected = Scripts.Where(s => s.IsSelected && !string.IsNullOrWhiteSpace(s.SqlText)).Select(Snapshot).ToList();
         if (selected.Count == 0)
         {
             StatusMessage = "请勾选要执行的脚本。";
             return;
         }
 
-        if (RequestExecuteConfirm is not null && !await RequestExecuteConfirm())
+        if (RequestExecuteConfirm is null || !await RequestExecuteConfirm(target.Description, selected.Count))
         {
             StatusMessage = "已取消执行。";
             return;
         }
 
+        if (_closed || IsOriginCurrent?.Invoke() == false || TargetConnection?.HasSameExecutionTarget(target) != true ||
+            !selected.Select(s => (s.Title, s.SqlText, s.Kind)).SequenceEqual(
+                Scripts.Where(s => s.IsSelected && !string.IsNullOrWhiteSpace(s.SqlText)).Select(s => (s.Title, s.SqlText, s.Kind))))
+        {
+            StatusMessage = "目标或所选脚本已变更，未执行；请重新审阅确认。";
+            return;
+        }
         IsBusy = true;
         StatusMessage = "正在执行脚本...";
 
         // 经任务中心登记：预览窗口中途关闭后脚本仍在执行且可从任务中心取消/观测。
-        _taskCenter?.Run($"执行同步脚本（{selected.Count} 项）→ {TargetConnection?.Description}", "脚本执行", async (run, ct) =>
+        _taskCenter?.Run($"执行同步脚本（{selected.Count} 项）→ {target.Description}", "脚本执行", async (run, ct) =>
         {
             // 反馈来自后台线程，经 Progress 切回 UI 线程更新日志集合并同步到任务中心。
             IProgress<string> logProgress = new Progress<string>(message =>
@@ -117,10 +134,11 @@ public partial class ScriptPreviewViewModel : ViewModelBase
 
             try
             {
-                var result = await _syncScriptService!.ExecuteScriptsAsync(TargetConnection!, selected, logProgress, ct);
+                var result = await _syncScriptService!.ExecuteScriptsAsync(target, selected, logProgress, ct);
                 if (!result.IsSuccess)
                     throw new InvalidOperationException(result.Message);
 
+                run.HasCommittedResult = true;
                 StatusMessage = result.Message;
                 AppendLog(StatusMessage);
                 run.ResultSummary = StatusMessage;
@@ -149,7 +167,7 @@ public partial class ScriptPreviewViewModel : ViewModelBase
             try
             {
                 IProgress<string> logProgress = new Progress<string>(AppendLog);
-                var result = await _syncScriptService!.ExecuteScriptsAsync(TargetConnection!, selected, logProgress, CancellationToken.None);
+                var result = await _syncScriptService!.ExecuteScriptsAsync(target, selected, logProgress, CancellationToken.None);
                 StatusMessage = result.IsSuccess ? result.Message : $"执行失败：{result.Message}";
             }
             catch (Exception ex)

@@ -228,6 +228,7 @@ static class Program
         TransferOutcomeChecks.RunAsync().GetAwaiter().GetResult();
         ImportMappingChecks.RunAsync().GetAwaiter().GetResult();
         RowEditConcurrencyChecks.RunAsync().GetAwaiter().GetResult();
+        WriteSafetyChecks.RunStructuralPreviewAsync().GetAwaiter().GetResult();
         DataCompareContextChecks.RunAsync().GetAwaiter().GetResult();
         DataCompareSqlChecks.RunAsync().GetAwaiter().GetResult();
         TaskOutcomeChecks.RunAsync().GetAwaiter().GetResult();

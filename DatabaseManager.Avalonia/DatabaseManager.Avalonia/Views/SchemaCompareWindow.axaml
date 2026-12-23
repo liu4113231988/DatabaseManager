@@ -52,7 +52,7 @@
                     <!-- 差异树 -->
                     <Border Grid.Column="0" Grid.Row="0"
                             BorderBrush="{DynamicResource AppDividerBrush}" BorderThickness="1" Margin="0,0,0,6">
-                        <TreeView ItemsSource="{Binding DifferenceRoots}"
+                        <TreeView IsEnabled="{Binding !IsBusy}" ItemsSource="{Binding DifferenceRoots}"
                                   SelectedItem="{Binding SelectedDifference}"
                                   ScrollViewer.HorizontalScrollBarVisibility="Auto"
                                   ScrollViewer.VerticalScrollBarVisibility="Auto">
@@ -65,7 +65,7 @@
                                 <TreeDataTemplate x:DataType="models:SchemaCompareItem"
                                                   ItemsSource="{Binding Children}">
                                     <StackPanel Orientation="Horizontal" Spacing="4">
-                                        <CheckBox IsChecked="{Binding IsSelected, Mode=TwoWay}"
+                                        <CheckBox IsChecked="{Binding SelectionState, Mode=TwoWay}"
                                                   MinWidth="0" Margin="0,0,2,0"
                                                   ToolTip.Tip="勾选后参与变更/回滚脚本生成" />
                                         <TextBlock Text="{Binding Text}" FontWeight="SemiBold" />

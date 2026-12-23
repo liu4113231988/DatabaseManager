@@ -90,11 +90,107 @@ internal static class WriteSafetyChecks
         var finished = new TaskCompletionSource<TaskRun>(TaskCreationOptions.RunContinuationsAsynchronously);
         tasks.TaskFinished += run => finished.TrySetResult(run);
         var preview = new ScriptPreviewViewModel(service, tasks) { TargetConnection = target };
+        preview.RequestExecuteConfirm = (_, _) => Task.FromResult(true);
         preview.Scripts.Add(failed);
         await preview.ExecuteSelectedCommand.ExecuteAsync(null);
         var task = await finished.Task.WaitAsync(TimeSpan.FromSeconds(10));
         Check(task.State == TaskRunState.Failed && preview.StatusMessage.Contains("执行失败"),
             "Manual sync failure must propagate to the task center.");
+    }
+
+    public static async Task RunStructuralPreviewAsync()
+    {
+        var folder = Directory.CreateTempSubdirectory("schema-preview-");
+        try { await VerifyStructuralPreviewAsync(folder.FullName); }
+        finally { SqliteConnection.ClearAllPools(); folder.Delete(true); }
+    }
+
+    private static async Task VerifyStructuralPreviewAsync(string folder)
+    {
+        var source = await CreateAsync(folder, "ddl-source", "source");
+        var target = await CreateAsync(folder, "ddl-target", "target");
+        var other = await CreateAsync(folder, "ddl-other", "other");
+        var profiles = new QueryExecutionChecks.Connections(source, target, other);
+        var query = new DefaultQueryService(profiles);
+        var compare = new SchemaCompareViewModel(profiles, new DefaultCompareService(), new DefaultSyncScriptService());
+        await compare.RefreshConnectionsAsync();
+        Check(compare.SourceConnection == source && compare.TargetConnection == target,
+            "Different default connections must be chosen, including profiles without persistent IDs.");
+        async Task<string> Scalar(ConnectionItem db, string sql) => (await query.ExecuteStandaloneAsync(db, sql)).Rows.Single()[0]!;
+        async Task<string> Indexes(ConnectionItem db) => await Scalar(db,
+            "SELECT coalesce(group_concat(name, ','),'') FROM (SELECT name FROM sqlite_master WHERE type='index' AND name LIKE 'ix_%' ORDER BY name)");
+        Check((await query.ExecuteStandaloneAsync(source, "CREATE INDEX ix_keep ON sample(value); CREATE INDEX ix_skip ON sample(id);")).IsSuccess,
+            "The fixture must create two distinct source-only indexes.");
+        await compare.ExecuteCommand.ExecuteAsync(null);
+        var group = compare.DifferenceRoots.Single();
+        var table = group.Children.Single();
+        var children = table.Children.SelectMany(f => f.Children).ToList();
+        var skip = children.Single(x => x.Text == "ix_skip");
+        skip.IsSelected = false;
+        Check(group.SelectionState == null && table.SelectionState == null && !table.IsSelected, "An unchecked leaf must mark all groups mixed.");
+        var previews = new List<ScriptPreviewViewModel>();
+        compare.RequestScriptPreview = previews.Add;
+        await compare.GenerateScriptsCommand.ExecuteAsync(null);
+        Check(previews.Count == 1, compare.StatusMessage);
+        var preview = previews.Single();
+        var sql = preview.Scripts.Single().SqlText;
+        Check(sql.Contains("ix_keep") && !sql.Contains("ix_skip") && !sql.Contains("DROP TABLE", StringComparison.OrdinalIgnoreCase),
+            "Partial SQL must mention the chosen index only.");
+        await preview.ExecuteSelectedCommand.ExecuteAsync(null);
+        Check(await Indexes(target) == "", "Missing confirmation must not write.");
+
+        preview.RequestExecuteConfirm = (_, _) => { preview.TargetConnection = other; return Task.FromResult(true); };
+        await preview.ExecuteSelectedCommand.ExecuteAsync(null);
+        Check(await Indexes(other) == "" && await Indexes(target) == "", "Changed confirmation destination must not write either database.");
+        preview.TargetConnection = target.Clone();
+        preview.RequestExecuteConfirm = (_, _) => { preview.Scripts[0].SqlText = "DROP TABLE sample;"; return Task.FromResult(true); };
+        await preview.ExecuteSelectedCommand.ExecuteAsync(null);
+        Check(await Scalar(target, "SELECT value FROM sample") == "target", "Changed SQL must not execute.");
+        preview.Scripts[0].SqlText = sql;
+        preview.RequestExecuteConfirm = (_, _) => { skip.IsSelected = true; return Task.FromResult(true); };
+        await preview.ExecuteSelectedCommand.ExecuteAsync(null);
+        Check(await Indexes(target) == "", "Changing the original comparison selection must reject its preview.");
+        skip.IsSelected = false;
+        await compare.GenerateScriptsCommand.ExecuteAsync(null);
+        preview = previews.Last();
+        preview.RequestExecuteConfirm = (_, count) => Task.FromResult(count == 1);
+        await preview.ExecuteSelectedCommand.ExecuteAsync(null);
+        Check(await Indexes(target) == "ix_keep" && await Indexes(source) == "ix_keep,ix_skip",
+            "Only the selected source index may be created, and only on the target.");
+        await compare.GenerateRollbackCommand.ExecuteAsync(null);
+        var undo = previews.Last();
+        Check(undo != preview && undo.Scripts.Count == 1 && undo.Scripts[0].SqlText.Contains("ix_keep")
+            && !undo.Scripts[0].SqlText.Contains("ix_skip"), compare.StatusMessage);
+        undo.RequestExecuteConfirm = (_, _) => Task.FromResult(true);
+        await undo.ExecuteSelectedCommand.ExecuteAsync(null);
+        Check(await Indexes(target) == "" && await Scalar(target, "SELECT value FROM sample") == "target",
+            "Partial rollback must only drop the selected index and retain table data.");
+        compare.SelectedObjectType = compare.ObjectTypes[1];
+        Check(compare.DifferenceRoots.Count == 0 && !compare.GenerateScriptsCommand.CanExecute(null),
+            "Object type change must clear stale differences and disable generation.");
+        await preview.ExecuteSelectedCommand.ExecuteAsync(null);
+        Check(await Indexes(target) == "", "Preview belonging to an invalidated comparison must reject execution.");
+        await compare.ExecuteCommand.ExecuteAsync(null);
+        Check(compare.DifferenceRoots.Count == 0, "Unchanged objects must not appear as actionable differences.");
+
+        // A partial rollback of this new column would drop a column and could also drop another index.
+        Check((await query.ExecuteStandaloneAsync(source, "ALTER TABLE sample ADD extra_col TEXT;")).IsSuccess, "Column fixture setup failed.");
+        compare.SelectedObjectType = compare.ObjectTypes[0];
+        await compare.ExecuteCommand.ExecuteAsync(null);
+        table = compare.DifferenceRoots.Single().Children.Single();
+        table.IsSelected = false;
+        table.Children.SelectMany(f => f.Children).Single(c => c.Text == "extra_col").IsSelected = true;
+        var countBefore = previews.Count;
+        await compare.GenerateRollbackCommand.ExecuteAsync(null);
+        Check(previews.Count == countBefore && compare.StatusMessage.Contains("未选约束或索引"), compare.StatusMessage);
+        Check((await query.ExecuteStandaloneAsync(source, "ALTER TABLE sample RENAME TO old_sample; CREATE TABLE sample(id INTEGER PRIMARY KEY,value INTEGER); DROP TABLE old_sample;")).IsSuccess,
+            "SQLite rebuild fixture setup failed.");
+        await compare.ExecuteCommand.ExecuteAsync(null);
+        countBefore = previews.Count;
+        await compare.GenerateScriptsCommand.ExecuteAsync(null);
+        Check(previews.Count == countBefore && compare.StatusMessage.Contains("重建整表")
+            && await Scalar(target, "SELECT value FROM sample") == "target", "Unsafe positional table rebuild must not be offered: " + compare.StatusMessage);
+        Console.WriteLine("Structural compare/preview: SQLite partial index apply + rollback and destination/SQL/selection invalidation passed.");
     }
 
     private static async Task VerifyQueryConfirmationsAsync(string folder)

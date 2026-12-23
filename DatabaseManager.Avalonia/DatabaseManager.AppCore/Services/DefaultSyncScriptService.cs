@@ -24,15 +24,18 @@ public class DefaultSyncScriptService : ISyncScriptService
         IProgress<string>? onFeedback = null,
         CancellationToken cancellationToken = default)
         // 解释器与脚本生成含同步阻塞调用，放到线程池避免占用 UI 线程。
-        => Task.Run(() => GenerateStructuralScriptsCoreAsync(context, roots, onFeedback, cancellationToken), cancellationToken);
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var selected = CollectSelectedDifferences(roots);
+        return Task.Run(() => GenerateStructuralScriptsCoreAsync(context, selected, onFeedback, cancellationToken), cancellationToken);
+    }
 
     private async Task<IReadOnlyList<ScriptItem>> GenerateStructuralScriptsCoreAsync(
         SchemaCompareContext context,
-        IReadOnlyList<SchemaCompareItem> roots,
+        IReadOnlyList<SchemaCompareItem> selected,
         IProgress<string>? onFeedback,
         CancellationToken cancellationToken)
     {
-        var selected = CollectSelectedDifferences(roots);
         var items = new List<ScriptItem>();
         if (selected.Count == 0)
         {
@@ -41,7 +44,7 @@ public class DefaultSyncScriptService : ISyncScriptService
 
         var sourceInterpreter = CreateInterpreter(context.Source);
         var targetInterpreter = CreateInterpreter(context.Target);
-        var synchro = new DbSynchro(sourceInterpreter, targetInterpreter);
+        var synchro = new DbSynchro(sourceInterpreter, targetInterpreter) { AllowSqliteTableRebuild = false };
         synchro.Subscribe(new FeedbackObserver(onFeedback));
         var targetDbSchema = GetTargetDbSchema(targetInterpreter);
 
@@ -54,15 +57,18 @@ public class DefaultSyncScriptService : ISyncScriptService
 
             onFeedback?.Report($"正在生成 [{item.DifferenceTypeText}] {objectName} 的变更脚本...");
 
+            RequireIndependentPartialChange(diff);
             List<Script> scripts = diff.DatabaseObjectType switch
             {
                 DatabaseObjectType.Table => await synchro.GenerateTableChangedScripts(context.SourceSchemaInfo, diff, targetDbSchema),
-                DatabaseObjectType.View or DatabaseObjectType.Function or DatabaseObjectType.Procedure
+                DatabaseObjectType.View or DatabaseObjectType.Function or DatabaseObjectType.Procedure or DatabaseObjectType.Trigger
                     => synchro.GenereateScriptDbObjectChangedScripts(diff, targetDbSchema),
                 DatabaseObjectType.Type => synchro.GenereateUserDefinedTypeChangedScripts(diff, targetDbSchema),
                 _ => await synchro.GenerateTableChildChangedScripts(diff),
             };
 
+            if (item.Difference.Parent != null && (scripts is not { Count: > 0 } || scripts.Any(x => string.IsNullOrWhiteSpace(x.Content))))
+                throw new NotSupportedException($"不能独立生成「{objectName}」的有效脚本；不会改为整表操作。");
             if (scripts is { Count: > 0 })
             {
                 items.Add(new ScriptItem(
@@ -81,15 +87,18 @@ public class DefaultSyncScriptService : ISyncScriptService
         IReadOnlyList<SchemaCompareItem> roots,
         IProgress<string>? onFeedback = null,
         CancellationToken cancellationToken = default)
-        => Task.Run(() => GenerateStructuralRollbackScriptsCoreAsync(context, roots, onFeedback, cancellationToken), cancellationToken);
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var selected = CollectSelectedDifferences(roots);
+        return Task.Run(() => GenerateStructuralRollbackScriptsCoreAsync(context, selected, onFeedback, cancellationToken), cancellationToken);
+    }
 
     private async Task<IReadOnlyList<ScriptItem>> GenerateStructuralRollbackScriptsCoreAsync(
         SchemaCompareContext context,
-        IReadOnlyList<SchemaCompareItem> roots,
+        IReadOnlyList<SchemaCompareItem> selected,
         IProgress<string>? onFeedback,
         CancellationToken cancellationToken)
     {
-        var selected = CollectSelectedDifferences(roots);
         var items = new List<ScriptItem>();
         if (selected.Count == 0)
         {
@@ -98,7 +107,7 @@ public class DefaultSyncScriptService : ISyncScriptService
 
         // 回滚方向：以对比时捕获的目标库结构为"期望状态"，在目标库上反向应用差异。
         var targetInterpreter = CreateInterpreter(context.Target);
-        var synchro = new DbSynchro(targetInterpreter, targetInterpreter);
+        var synchro = new DbSynchro(targetInterpreter, targetInterpreter) { AllowSqliteTableRebuild = false };
         synchro.Subscribe(new FeedbackObserver(onFeedback));
         var targetDbSchema = GetTargetDbSchema(targetInterpreter);
 
@@ -111,15 +120,18 @@ public class DefaultSyncScriptService : ISyncScriptService
 
             onFeedback?.Report($"正在生成 [{reversed.DifferenceType}] {objectName} 的回滚脚本...");
 
+            RequireIndependentPartialChange(reversed);
             List<Script> scripts = reversed.DatabaseObjectType switch
             {
                 DatabaseObjectType.Table => await synchro.GenerateTableChangedScripts(context.TargetSchemaInfo, reversed, targetDbSchema),
-                DatabaseObjectType.View or DatabaseObjectType.Function or DatabaseObjectType.Procedure
+                DatabaseObjectType.View or DatabaseObjectType.Function or DatabaseObjectType.Procedure or DatabaseObjectType.Trigger
                     => synchro.GenereateScriptDbObjectChangedScripts(reversed, targetDbSchema),
                 DatabaseObjectType.Type => synchro.GenereateUserDefinedTypeChangedScripts(reversed, targetDbSchema),
                 _ => await synchro.GenerateTableChildChangedScripts(reversed),
             };
 
+            if (item.Difference.Parent != null && (scripts is not { Count: > 0 } || scripts.Any(x => string.IsNullOrWhiteSpace(x.Content))))
+                throw new NotSupportedException($"不能独立生成「{objectName}」的有效脚本；不会改为整表操作。");
             if (scripts is { Count: > 0 })
             {
                 items.Add(new ScriptItem(
@@ -551,6 +563,9 @@ public class DefaultSyncScriptService : ISyncScriptService
 
             if (item.Children.Count > 0)
             {
+                if (item.SelectionState == false) continue;
+                if (item.SelectionState is null && item.DifferenceType is SchemaCompareDifferenceType.Added or SchemaCompareDifferenceType.Deleted)
+                    throw new NotSupportedException($"整表创建或删除不能只选择部分子项：「{item.Text}」。");
                 if (item.IsSelected)
                 {
                     result.Add(item);
@@ -569,13 +584,24 @@ public class DefaultSyncScriptService : ISyncScriptService
         return result;
     }
 
+    // A column drop/alter or primary-key replacement can implicitly remove constraints/indexes
+    // outside the selection. Do not let the generic table synchronizer expand partial consent.
+    private static void RequireIndependentPartialChange(SchemaCompareDifference diff)
+    {
+        if (diff.Parent != null && diff.DifferenceType != SchemaCompareDifferenceType.Added &&
+            diff.DatabaseObjectType is DatabaseObjectType.Column or DatabaseObjectType.PrimaryKey)
+            throw new NotSupportedException("部分勾选时不能安全删除或修改列或主键，可能影响未选约束或索引；未生成脚本。");
+    }
+
     /// <summary>反转差异方向（Added↔Deleted、Modified 交换源/目标），用于生成回滚脚本。</summary>
-    private static SchemaCompareDifference ReverseDifference(SchemaCompareDifference difference)
+    private static SchemaCompareDifference ReverseDifference(SchemaCompareDifference difference, SchemaCompareDifference? reversedParent = null)
     {
         var reversed = new SchemaCompareDifference
         {
             Type = difference.Type,
-            Parent = difference.Parent,
+            Parent = reversedParent ?? (difference.Parent is { } parent
+                ? new SchemaCompareDifference { Type = parent.Type, DatabaseObjectType = parent.DatabaseObjectType,
+                    Source = parent.Target, Target = parent.Source, DifferenceType = parent.DifferenceType } : null),
             ParentType = difference.ParentType,
             ParentName = difference.ParentName,
             DatabaseObjectType = difference.DatabaseObjectType,
@@ -591,7 +617,7 @@ public class DefaultSyncScriptService : ISyncScriptService
 
         foreach (var sub in difference.SubDifferences)
         {
-            reversed.SubDifferences.Add(ReverseDifference(sub));
+            reversed.SubDifferences.Add(ReverseDifference(sub, reversed));
         }
 
         return reversed;
@@ -621,6 +647,7 @@ public class DefaultSyncScriptService : ISyncScriptService
             GetTableAllObjects = true,
             ThrowExceptionWhenErrorOccurs = true,
             QuoteAndQualifyExportIdentifiers = true,
+            RestrictSchemaSyncDrops = true,
             TreatBytesAsHexStringForFile = true,
         };
 

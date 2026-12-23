@@ -53,14 +53,17 @@ public class DefaultCompareService : ICompareService
             var sourceInterpreter = CreateInterpreter(source, sourceDbType, databaseObjectType);
             var targetInterpreter = CreateInterpreter(target, targetDbType, databaseObjectType);
 
+            cancellationToken.ThrowIfCancellationRequested();
             onFeedback?.Report("正在读取源库对象信息...");
-            var sourceFilter = new SchemaInfoFilter { DatabaseObjectType = databaseObjectType };
+            var sourceFilter = new SchemaInfoFilter { DatabaseObjectType = databaseObjectType, UseStableRoutineIdentity = sourceDbType == DatabaseType.Postgres };
             var sourceSchemaInfo = await sourceInterpreter.GetSchemaInfoAsync(sourceFilter);
 
+            cancellationToken.ThrowIfCancellationRequested();
             onFeedback?.Report("正在读取目标库对象信息...");
-            var targetFilter = new SchemaInfoFilter { DatabaseObjectType = databaseObjectType };
+            var targetFilter = new SchemaInfoFilter { DatabaseObjectType = databaseObjectType, UseStableRoutineIdentity = sourceDbType == DatabaseType.Postgres };
             var targetSchemaInfo = await targetInterpreter.GetSchemaInfoAsync(targetFilter);
 
+            cancellationToken.ThrowIfCancellationRequested();
             onFeedback?.Report("开始对比结构差异...");
 
             var schemaCompare = new SchemaCompare(
@@ -72,9 +75,11 @@ public class DefaultCompareService : ICompareService
 
             var differences = await schemaCompare.Compare();
 
+            cancellationToken.ThrowIfCancellationRequested();
             onFeedback?.Report("对比完成，正在整理结果...");
 
             var roots = BuildTree(differences);
+            cancellationToken.ThrowIfCancellationRequested();
             onFeedback?.Report($"对比完成，共发现 {CountDifferences(roots)} 处差异。");
 
             return new SchemaCompareContext
@@ -107,7 +112,7 @@ public class DefaultCompareService : ICompareService
         var roots = new List<SchemaCompareItem>();
 
         // 顶层分组：按 DatabaseObjectType 分组，仅保留有实际差异的对象类型。
-        foreach (var group in differences.GroupBy(d => d.DatabaseObjectType))
+        foreach (var group in differences.Where(d => d.DifferenceType != SchemaCompareDifferenceType.None).GroupBy(d => d.DatabaseObjectType))
         {
             var typeFolder = new SchemaCompareItem(new SchemaCompareDifference
             {
@@ -121,7 +126,7 @@ public class DefaultCompareService : ICompareService
             {
                 var item = new SchemaCompareItem(diff)
                 {
-                    Text = diff.Target?.Name ?? diff.Source?.Name ?? string.Empty,
+                    Text = FormatObject(diff.Target ?? diff.Source!),
                     Description = BuildDescription(diff),
                 };
 
@@ -131,7 +136,7 @@ public class DefaultCompareService : ICompareService
                     AppendTableChildren(item, diff);
                 }
 
-                typeFolder.Children.Add(item);
+                typeFolder.AddChild(item);
             }
 
             if (typeFolder.Children.Count > 0)
@@ -169,14 +174,14 @@ public class DefaultCompareService : ICompareService
 
             foreach (var child in subGroup.OrderBy(d => d.Target?.Name ?? d.Source?.Name))
             {
-                folder.Children.Add(new SchemaCompareItem(child)
+                folder.AddChild(new SchemaCompareItem(child)
                 {
                     Text = child.Target?.Name ?? child.Source?.Name ?? string.Empty,
                     Description = BuildDescription(child),
                 });
             }
 
-            tableItem.Children.Add(folder);
+            tableItem.AddChild(folder);
         }
     }
 
@@ -188,6 +193,13 @@ public class DefaultCompareService : ICompareService
             item.Text += " (－)";
         else if (diffs.Any(d => d.DifferenceType == SchemaCompareDifferenceType.Modified))
             item.Text += " (△)";
+    }
+
+    private static string FormatObject(DatabaseObject obj)
+    {
+        var name = string.IsNullOrEmpty(obj.Schema) ? obj.Name : $"{obj.Schema}.{obj.Name}";
+        return obj is Function or Procedure && ((ScriptDbObject)obj).IdentitySignature is { } signature
+            ? $"{name}({signature})" : name;
     }
 
     private static string BuildDescription(SchemaCompareDifference diff)

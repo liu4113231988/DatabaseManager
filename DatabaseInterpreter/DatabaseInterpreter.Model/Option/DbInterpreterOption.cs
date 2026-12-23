@@ -10,6 +10,8 @@ namespace DatabaseInterpreter.Model
         public bool RemoveEmoji { get; set; }
         public bool TreatBytesAsNullForReading { get; set; }
         public bool TreatBytesAsNullForExecuting { get; set; }
+        // Diff-based sync authorizes selected objects only, not cascading dependent drops.
+        public bool RestrictSchemaSyncDrops { get; set; }
         public bool QuoteAndQualifyExportIdentifiers { get; set; }
         public bool TreatBytesAsHexStringForFile { get; set; }     
         public bool ExcludeGeometryForData { get; set; }
