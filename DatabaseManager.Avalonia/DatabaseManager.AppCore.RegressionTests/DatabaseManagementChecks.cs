@@ -78,7 +78,8 @@ internal static class DatabaseManagementChecks
         Check(target.Database == "report_db" && saved.Database == "default_db" && !ReferenceEquals(target, saved), "Node tools must use a cloned target rather than the saved default database.");
         var connections = new QueryExecutionChecks.Connections(saved);
         var backup = new BackupFixture();
-        var vm = new BackupViewModel(connections, backup, new DefaultTaskCenterService());
+        var center = new DefaultTaskCenterService();
+        var vm = new BackupViewModel(connections, backup, center);
         vm.SetTargetConnection(target);
         target.Database = "mutated";
         Check(await vm.RefreshConnectionsAsync() && vm.SelectedConnection!.Database == "report_db"
@@ -91,6 +92,23 @@ internal static class DatabaseManagementChecks
         {
             vm.RestoreFilePath = file;
             await vm.RestoreCommand.ExecuteAsync(null);
+            Check(backup.RestoreTarget == null, "Missing confirmation must not write.");
+            vm.ConfirmRestore = (description, source, directory) =>
+            {
+                Check(description.Contains("report_db") && source == file && !directory, "Prompt must identify both source and target.");
+                File.AppendAllText(file, "new source");
+                return Task.FromResult(true);
+            };
+            await vm.RestoreCommand.ExecuteAsync(null);
+            Check(backup.RestoreTarget == null && !vm.IsBusy, "File changed during confirmation must not restore.");
+            vm.ConfirmRestore = (_, _, _) => { vm.SelectedConnection!.Database = "elsewhere"; return Task.FromResult(true); };
+            await vm.RestoreCommand.ExecuteAsync(null);
+            Check(backup.RestoreTarget == null, "Connection modified in place during confirmation must not restore.");
+            vm.SelectedConnection!.Database = "report_db";
+            backup.BeforeRestoreReturns = () => center.Cancel(center.Runs.First().Id);
+            vm.ConfirmRestore = (_, _, _) => Task.FromResult(true);
+            await vm.RestoreCommand.ExecuteAsync(null);
+            Check(center.Runs.First().State == TaskRunState.Completed, "A late cancellation cannot undo a completed restore.");
             Check(backup.RestoreTarget?.Database == "report_db" && saved.Database == "default_db", "Restore must target the selected node without modifying saved profiles.");
         }
         finally { File.Delete(file); }
@@ -129,6 +147,7 @@ internal static class DatabaseManagementChecks
 
     private sealed class BackupFixture : IBackupService
     {
+        public Action? BeforeRestoreReturns { get; set; }
         public ConnectionItem? BackupTarget { get; private set; }
         public ConnectionItem? RestoreTarget { get; private set; }
         public Task<BackupResultItem> BackupAsync(ConnectionItem c, string folder, string? tool, bool zip, Action<string>? feedback = null, CancellationToken ct = default)
@@ -139,6 +158,7 @@ internal static class DatabaseManagementChecks
         public Task<BackupResultItem> RestoreAsync(ConnectionItem c, string path, string? tool, Action<string>? feedback = null, CancellationToken ct = default)
         {
             RestoreTarget = c.Clone();
+            BeforeRestoreReturns?.Invoke();
             return Task.FromResult(new BackupResultItem(true, "", path));
         }
     }

@@ -19,6 +19,14 @@ public partial class BackupViewModel : ToolViewModelBase
     private readonly IBackupService _backupService;
     private readonly ITaskCenterService _taskCenter;
     private TaskRun? _currentRun;
+    private bool _closed;
+    public Func<string, string, bool, Task<bool>>? ConfirmRestore { get; set; }
+    public void Close()
+    {
+        _closed = true;
+        CancelConnectionRefresh();
+        ConfirmRestore = null;
+    }
     private ConnectionItem? _targetConnection;
 
     /// <summary>全部已保存连接。</summary>
@@ -138,25 +146,25 @@ public partial class BackupViewModel : ToolViewModelBase
         StatusMessage = string.Empty;
         Logs.Clear();
 
-        var connection = SelectedConnection;
+        var connection = SelectedConnection.Clone();
         var saveFolder = SaveFolder;
-        var clientTool = ClientToolFilePath;
+        var clientTool = NeedsClientTool ? ClientToolFilePath : null;
         var zip = ZipFile;
-
-        var feedbackBuffer = new List<string>();
-        void CollectFeedback(string message)
-        {
-            lock (feedbackBuffer) feedbackBuffer.Add(message);
-            _currentRun?.Report(message);
-        }
 
         AppendLog($"连接：{connection.Description}");
         AppendLog($"保存文件夹：{saveFolder}");
         AppendLog("开始备份...");
 
         // 经任务中心登记：窗口中途关闭后备份仍可观测/取消。
-        _currentRun = _taskCenter.Run($"备份 {connection.Description}", "备份", async (run, ct) =>
+        var task = _taskCenter.Run($"备份 {connection.Description}", "备份", async (run, ct) =>
         {
+            var feedbackBuffer = new List<string>();
+            void CollectFeedback(string message)
+            {
+                lock (feedbackBuffer) feedbackBuffer.Add(message);
+                run.Report(message);
+            }
+
             try
             {
                 var result = await _backupService.BackupAsync(connection, saveFolder, clientTool, zip, CollectFeedback, ct);
@@ -191,32 +199,59 @@ public partial class BackupViewModel : ToolViewModelBase
                 IsBusy = false;
             }
         });
+        _currentRun = task.State == TaskRunState.Running ? task : null;
     }
 
     [RelayCommand(CanExecute = nameof(CanRestore))]
     private async Task RestoreAsync()
     {
-        if (SelectedConnection is null)
+        if (!CanRestore || _closed || SelectedConnection == null) return;
+        var connection = SelectedConnection.Clone();
+        var pathText = RestoreFilePath;
+        var clientTool = NeedsClientTool ? ClientToolFilePath : null;
+        var directory = RestoreFromDirectory;
+        string restoreFile;
+        static (long, DateTime) FileStamp(string path)
         {
-            StatusMessage = "请选择连接。";
+            var info = new FileInfo(path);
+            return info.Exists ? (info.Length, info.LastWriteTimeUtc) : (-1, default);
+        }
+        var sourceStamp = (string path) => directory
+            ? (Directory.GetLastWriteTimeUtc(path), FileStamp(Path.Combine(path, "schema.sql")), FileStamp(Path.Combine(path, "load.sql")))
+            : (default(DateTime), FileStamp(path), default((long, DateTime)));
+        try
+        {
+            if (string.IsNullOrWhiteSpace(pathText) || !(directory ? Directory.Exists(pathText) : File.Exists(pathText)))
+            {
+                StatusMessage = directory ? "请选择有效的备份目录。" : "请选择有效的备份文件。";
+                return;
+            }
+            restoreFile = Path.GetFullPath(pathText);
+            var stamp = sourceStamp(restoreFile);
+            IsBusy = true;
+            if (ConfirmRestore == null || !await ConfirmRestore(connection.Description, restoreFile, directory))
+            {
+                StatusMessage = "已取消恢复，目标库未修改。";
+                IsBusy = false;
+                return;
+            }
+            if (_closed || SelectedConnection?.HasSameExecutionTarget(connection) != true || RestoreFilePath != pathText
+                || clientTool != (NeedsClientTool ? ClientToolFilePath : null)
+                || !(directory ? Directory.Exists(restoreFile) : File.Exists(restoreFile)) || stamp != sourceStamp(restoreFile))
+            {
+                StatusMessage = "恢复目标或备份来源已变化，未执行；请重新确认。";
+                IsBusy = false;
+                return;
+            }
+        }
+        catch (Exception ex)
+        {
+            StatusMessage = $"无法确认备份来源，未执行：{ex.Message}";
+            IsBusy = false;
             return;
         }
-        // DuckDB 的备份产物是目录，其余类型是文件。
-        if (string.IsNullOrWhiteSpace(RestoreFilePath)
-            || (!File.Exists(RestoreFilePath) && !Directory.Exists(RestoreFilePath)))
-        {
-            StatusMessage = "请选择有效的备份文件或备份目录。";
-            return;
-        }
-
-        IsBusy = true;
         StatusMessage = string.Empty;
         Logs.Clear();
-
-        var connection = SelectedConnection;
-        var restoreFile = RestoreFilePath;
-        var clientTool = ClientToolFilePath;
-
         AppendLog($"连接：{connection.Description}");
         AppendLog($"恢复文件：{restoreFile}");
         AppendLog("开始恢复...");
@@ -239,6 +274,7 @@ public partial class BackupViewModel : ToolViewModelBase
                 if (!result.IsOK)
                     throw new InvalidOperationException(result.Message);
 
+                run.HasCommittedResult = true;
                 StatusMessage = "恢复成功。请重新连接并验证数据库对象。";
                 AppendLog(StatusMessage);
                 run.ResultSummary = StatusMessage;

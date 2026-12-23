@@ -131,3 +131,7 @@ dotnet run --project DatabaseManager.Avalonia/DatabaseManager.Avalonia -c Releas
 - [docs/kingbasees-support-plan.md](./docs/kingbasees-support-plan.md)：KingbaseES 支持计划、能力矩阵与兼容性边界。
 - [docs/testing/](./docs/testing/)：KingbaseES 各阶段测试证据（TDD）。
 - 根目录 [Roadmap.md](../Roadmap.md)：产品功能取舍与优先级决策。
+
+### SQLite 备份与恢复
+
+文件型 SQLite 备份通过在线备份 API 读取一致快照，不截断源库 WAL。快照通过检查后才发布为独立文件或 ZIP；每次使用独立文件名，不覆盖旧备份。密码库的快照仍使用原密码。恢复前请核对弹窗中的备份路径、目标连接及数据库，停止目标库写入；ZIP 请先解压。

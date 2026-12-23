@@ -1,73 +1,77 @@
-using DatabaseInterpreter.Core;
 using DatabaseInterpreter.Model;
 using DatabaseManager.Core.Model;
+using Microsoft.Data.Sqlite;
 using System;
 using System.IO;
+using System.IO.Compression;
+using System.Threading;
 
 namespace DatabaseManager.Core
 {
-    /// <summary>
-    /// SQLite 备份：复制数据库文件。加密库复制后仍为加密文件；内存库（:memory:）不支持文件备份。
-    /// </summary>
+    /// <summary>通过 SQLite 在线备份 API 创建一致的独立快照，不要求截断源 WAL。</summary>
     public class SqliteBackup : DbBackup
     {
-        public SqliteBackup() : base() { }
-
+        public SqliteBackup() { }
         public SqliteBackup(BackupSetting setting, ConnectionInfo connectionInfo) : base(setting, connectionInfo) { }
+        public override string Backup() => Backup(CancellationToken.None);
 
-        public override string Backup()
+        public string Backup(CancellationToken token)
         {
-            string sourceFile = this.ConnectionInfo.Database?.Trim();
+            var source = ConnectionInfo.Database?.Trim();
+            if (string.IsNullOrEmpty(source) || source == ":memory:" || !File.Exists(source))
+                throw new ArgumentException("SQLite 备份需要存在的数据库文件。");
 
-            if (string.IsNullOrEmpty(sourceFile) || sourceFile == ":memory:")
+            var folder = Path.GetFullPath(CheckSaveFolder());
+            var id = $"{DateTime.Now:yyyyMMddHHmmss}-{Guid.NewGuid():N}";
+            var name = $"{Path.GetFileNameWithoutExtension(source)}_{id}";
+            var extension = Path.GetExtension(source);
+            var entry = name + (string.IsNullOrEmpty(extension) ? ".db" : extension);
+            var stage = Path.Combine(folder, "." + id + ".tmp");
+            var archive = stage + ".zip";
+            var zip = Setting.ZipFile;
+            var output = Path.Combine(folder, zip ? name + ".zip" : entry);
+            SqliteConnection Open(string path, SqliteOpenMode mode)
             {
-                throw new ArgumentException("SQLite 内存数据库（:memory:）无法备份到文件，请使用文件型数据库。");
+                var info = new ConnectionInfo { Database = path, Password = ConnectionInfo.Password };
+                var cs = new SqliteConnectionStringBuilder(new DatabaseInterpreter.Core.SqliteConnectionStringBuilder().BuildConntionString(info))
+                    { Mode = mode, Pooling = false };
+                var connection = new SqliteConnection(cs.ConnectionString);
+                try { connection.Open(); return connection; }
+                catch { connection.Dispose(); throw; }
             }
 
-            if (!File.Exists(sourceFile))
+            try
             {
-                throw new ArgumentException($"SQLite 数据库文件不存在：{sourceFile}");
+                token.ThrowIfCancellationRequested();
+                using (var src = Open(source, SqliteOpenMode.ReadOnly))
+                using (var dst = Open(stage, SqliteOpenMode.ReadWriteCreate))
+                    src.BackupDatabase(dst);
+
+                token.ThrowIfCancellationRequested();
+                using (var verify = Open(stage, SqliteOpenMode.ReadWrite))
+                using (var cmd = verify.CreateCommand())
+                {
+                    cmd.CommandText = "PRAGMA journal_mode=DELETE";
+                    if (!string.Equals(cmd.ExecuteScalar()?.ToString(), "delete", StringComparison.OrdinalIgnoreCase))
+                        throw new InvalidDataException("SQLite 快照无法转换为独立文件。");
+                    cmd.CommandText = "PRAGMA quick_check";
+                    using var rows = cmd.ExecuteReader();
+                    if (!rows.Read() || rows.GetString(0) != "ok" || rows.Read())
+                        throw new InvalidDataException("SQLite 快照未通过完整性检查。");
+                }
+                if (zip)
+                {
+                    using var z = System.IO.Compression.ZipFile.Open(archive, ZipArchiveMode.Create);
+                    z.CreateEntryFromFile(stage, entry, CompressionLevel.Optimal);
+                }
+                token.ThrowIfCancellationRequested();
+                File.Move(zip ? archive : stage, output, overwrite: false);
+                return output;
             }
-
-            // WAL 模式下最新已提交事务可能还在 -wal 中，直接复制主文件会丢失数据，先做检查点。
-            if (File.Exists(sourceFile + "-wal"))
+            finally
             {
-                CheckpointWal();
-            }
-
-            string fileNameWithoutExt = Path.GetFileNameWithoutExtension(sourceFile) + "_" + DateTime.Now.ToString("yyyyMMddHHmmss");
-            string ext = Path.GetExtension(sourceFile);
-            if (string.IsNullOrEmpty(ext))
-            {
-                ext = ".db";
-            }
-
-            string saveFolder = this.CheckSaveFolder();
-            string saveFilePath = Path.Combine(saveFolder, fileNameWithoutExt + ext);
-
-            File.Copy(sourceFile, saveFilePath, overwrite: true);
-
-            if (this.Setting != null && this.Setting.ZipFile)
-            {
-                saveFilePath = this.ZipFile(saveFilePath, Path.Combine(saveFolder, fileNameWithoutExt + ".zip"));
-            }
-
-            return saveFilePath;
-        }
-
-        /// <summary>把 WAL 中的已提交事务合并进主文件；被其他写入阻塞时拒绝生成不一致的备份。</summary>
-        private void CheckpointWal()
-        {
-            var interpreter = DbInterpreterHelper.GetDbInterpreter(DatabaseType.Sqlite, this.ConnectionInfo);
-            using var connection = interpreter.CreateConnection();
-            connection.Open();
-
-            using var command = connection.CreateCommand();
-            command.CommandText = "PRAGMA wal_checkpoint(TRUNCATE);";
-            using var reader = command.ExecuteReader();
-            if (reader.Read() && Convert.ToInt32(reader.GetValue(0)) != 0)
-            {
-                throw new InvalidOperationException("SQLite 正在被其他连接写入，WAL 检查点未完成；请停止写入后重试备份。");
+                foreach (var temp in new[] { stage, stage + "-journal", stage + "-shm", stage + "-wal", archive })
+                    File.Delete(temp);
             }
         }
     }

@@ -11,6 +11,7 @@ internal static class WriteSafetyChecks
         try
         {
             await VerifyRestoreAsync(folder.FullName);
+            await VerifyOnlineBackupAsync(folder.FullName);
             await VerifySyncAsync(folder.FullName);
             await VerifyQueryConfirmationsAsync(folder.FullName);
         }
@@ -38,6 +39,7 @@ internal static class WriteSafetyChecks
         backupWindow.SetTargetConnection(target);
         Check(await backupWindow.RefreshConnectionsAsync(), "The restore fixture must select its target.");
         backupWindow.RestoreFilePath = invalid;
+        backupWindow.ConfirmRestore = (_, _, _) => Task.FromResult(true);
         await backupWindow.RestoreCommand.ExecuteAsync(null);
         Check((await finished.Task.WaitAsync(TimeSpan.FromSeconds(10))).State == TaskRunState.Failed,
             "An invalid restore must also be marked as failed by the task center.");
@@ -68,6 +70,56 @@ internal static class WriteSafetyChecks
         Check(original.SequenceEqual(File.ReadAllBytes(safetyCopy)), "The safety copy must preserve the previous database.");
         Check((await query.ExecuteStandaloneAsync(target, "SELECT value FROM sample")).Rows.Single()[0] == "restored",
             "The restored file must open with the configured key and contain the backup data.");
+    }
+
+    private static async Task VerifyOnlineBackupAsync(string folder)
+    {
+        foreach (var key in new string?[] { null, "fixture-key" })
+        {
+            var source = await CreateAsync(folder, key == null ? "plain-wal" : "keyed-wal", "baseline", key);
+            var info = ConnectionHelper.ToConnectionInfo(source);
+            var cs = new SqliteConnectionStringBuilder(new DatabaseInterpreter.Core.SqliteConnectionStringBuilder().BuildConntionString(info)) { Pooling = false };
+            using var writer = new SqliteConnection(cs.ConnectionString);
+            writer.Open();
+            using var cmd = writer.CreateCommand();
+            cmd.CommandText = "PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;";
+            cmd.ExecuteNonQuery();
+            using var reader = new SqliteConnection(cs.ConnectionString);
+            reader.Open();
+            using var oldRead = reader.BeginTransaction(deferred: true);
+            using var snapshot = reader.CreateCommand();
+            snapshot.Transaction = oldRead;
+            snapshot.CommandText = "SELECT value FROM sample";
+            Check((string?)snapshot.ExecuteScalar() == "baseline", "The old reader needs a pinned snapshot.");
+            cmd.CommandText = "UPDATE sample SET value='new WAL commit';";
+            cmd.ExecuteNonQuery();
+            var service = new DefaultBackupService();
+            var first = await service.BackupAsync(source, folder, null, false);
+            Check(first.IsOK && File.Exists(first.FilePath), "Active WAL backup: " + first.Message);
+            var zipped = await service.BackupAsync(source, folder, null, true);
+            Check(zipped.IsOK, "ZIP backup: " + zipped.Message);
+            using var archive = System.IO.Compression.ZipFile.OpenRead(zipped.FilePath);
+            var extracted = Path.Combine(folder, "extract-" + Path.GetFileName(first.FilePath));
+            using (var entry = archive.Entries.Single().Open())
+            using (var file = File.Create(extracted)) await entry.CopyToAsync(file);
+            foreach (var path in new[] { first.FilePath, extracted })
+            {
+                var db = source.Clone();
+                db.Database = path;
+                var q = new DefaultQueryService(new QueryExecutionChecks.Connections(db));
+                var rows = await q.ExecuteStandaloneAsync(db, "SELECT value FROM sample");
+                Check(rows.IsSuccess && rows.Rows.Single()[0] == "new WAL commit", "Backup must include committed WAL content.");
+                if (key != null)
+                {
+                    db.Password = "incorrect";
+                    Check(!(await q.ExecuteStandaloneAsync(db, "SELECT value FROM sample")).IsSuccess, "A keyed backup must still require its key.");
+                }
+            }
+            Check((string?)snapshot.ExecuteScalar() == "baseline", "Backup must not displace the existing reader.");
+            var second = await service.BackupAsync(source, folder, null, false);
+            Check(second.IsOK && first.FilePath != second.FilePath && File.Exists(first.FilePath), "Repeated backups must not overwrite earlier artifacts.");
+        }
+        Console.WriteLine("SQLite WAL snapshots passed: pinned reader, latest committed data, keyed and unkeyed files, ZIP and independent outputs.");
     }
 
     private static async Task VerifySyncAsync(string folder)

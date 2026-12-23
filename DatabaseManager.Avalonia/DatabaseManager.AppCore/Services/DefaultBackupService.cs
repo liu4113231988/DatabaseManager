@@ -116,8 +116,8 @@ public class DefaultBackupService : IBackupService
 
             try
             {
-                var filePath = backup.Backup();
-                cancellationToken.ThrowIfCancellationRequested();
+                var filePath = backup is SqliteBackup sqlite ? sqlite.Backup(cancellationToken) : backup.Backup();
+                // A returned artifact has already been published; late cancellation cannot undo it.
                 onFeedback?.Invoke($"备份完成：{filePath}");
                 return new BackupResultItem(true, string.Empty, filePath);
             }
