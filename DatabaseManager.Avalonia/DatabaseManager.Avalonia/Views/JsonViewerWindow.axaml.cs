@@ -11,6 +11,8 @@ namespace DatabaseManager.Avalonia.Views;
 public partial class JsonViewerWindow : Window
 {
     private readonly JsonViewerViewModel? _vm;
+    private readonly CancellationTokenSource _lifetime = new();
+    private int _openVersion;
 
     public JsonViewerWindow()
     {
@@ -21,30 +23,43 @@ public partial class JsonViewerWindow : Window
     {
         DataContext = vm;
         _vm = vm;
+        Closed += (_,_) => { _lifetime.Cancel(); vm.CancelPending(); };
     }
 
     private async void BtnOpenFile_Click(object? sender, RoutedEventArgs e)
     {
         if (_vm is null) return;
-        var files = await StorageProvider.OpenFilePickerAsync(new global::Avalonia.Platform.Storage.FilePickerOpenOptions
+        int version = ++_openVersion, revision = _vm.Revision;
+        try
         {
-            Title = "打开 JSON 文件",
-            AllowMultiple = false,
-            FileTypeFilter = new[]
+            var files = await StorageProvider.OpenFilePickerAsync(new global::Avalonia.Platform.Storage.FilePickerOpenOptions
             {
-                new global::Avalonia.Platform.Storage.FilePickerFileType("JSON 文件") { Patterns = new[] { "*.json" } },
-                new global::Avalonia.Platform.Storage.FilePickerFileType("所有文件") { Patterns = new[] { "*" } },
-            },
-        });
-        if (files.Count > 0)
-        {
-            var path = files[0].Path?.LocalPath;
-            if (!string.IsNullOrEmpty(path) && File.Exists(path))
+                Title = "打开 JSON 文件",
+                AllowMultiple = false,
+                FileTypeFilter = new[]
+                {
+                    new global::Avalonia.Platform.Storage.FilePickerFileType("JSON 文件") { Patterns = new[] { "*.json" } },
+                    new global::Avalonia.Platform.Storage.FilePickerFileType("所有文件") { Patterns = new[] { "*" } },
+                },
+            });
+            if (files.Count > 0)
             {
-                _vm.JsonText = await File.ReadAllTextAsync(path);
-                _vm.BuildTreeCommand.Execute(null);
+                await using var stream = await files[0].OpenReadAsync();
+                using var reader = new StreamReader(stream, detectEncodingFromByteOrderMarks: true);
+                var text = new System.Text.StringBuilder();
+                char[] block = new char[8192]; int read;
+                while ((read = await reader.ReadAsync(block.AsMemory(), _lifetime.Token)) > 0)
+                {
+                    if (text.Length + read > JsonViewerViewModel.MaxInputCharacters) throw new IOException("JSON 文件超过 4 Mi 个字符。");
+                    text.Append(block, 0, read);
+                }
+                if (!IsVisible || version != _openVersion || revision != _vm.Revision) return;
+                _vm.JsonText = text.ToString();
+                await _vm.BuildTreeCommand.ExecuteAsync(null);
             }
         }
+        catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { }
+        catch (Exception ex) { if (IsVisible && version == _openVersion && revision == _vm.Revision) _vm.StatusMessage = $"打开失败：{ex.Message}"; }
     }
 
     private void BtnClose_Click(object? sender, RoutedEventArgs e) => Close();

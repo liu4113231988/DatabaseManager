@@ -17,7 +17,7 @@
             <Grid RowDefinitions="Auto,Auto,Auto,*,Auto">
 
                 <!-- 连接与参数 -->
-                <Grid Grid.Row="0" ColumnDefinitions="Auto,*,Auto,Auto,Auto" Margin="0,0,0,8">
+                <Grid Grid.Row="0" ColumnDefinitions="Auto,*,Auto,Auto,Auto" RowDefinitions="Auto,Auto" Margin="0,0,0,8">
                     <TextBlock Grid.Column="0" Text="连接:" VerticalAlignment="Center" Margin="0,0,6,0" />
                     <ComboBox Grid.Column="1" x:Name="CmbConnection" HorizontalAlignment="Stretch" Margin="0,0,10,0">
                         <ComboBox.ItemTemplate>
@@ -30,6 +30,8 @@
                     <TextBox Grid.Column="3" x:Name="TxtRuns" Text="5" Width="50" VerticalContentAlignment="Center" FontSize="11" Margin="0,0,10,0" />
                     <CheckBox Grid.Column="4" x:Name="ChkAnalyze" Content="服务端计划" VerticalAlignment="Center"
                               ToolTip.Tip="MySQL/PostgreSQL：EXPLAIN ANALYZE；SQL Server：STATISTICS XML；Oracle：DBMS_XPLAN 实际统计" />
+                    <TextBlock Grid.Row="1" Text="目标库:" VerticalAlignment="Center" Margin="0,4,6,0" />
+                    <TextBox Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="4" x:Name="TxtDatabase" IsReadOnly="True" Margin="0,4,0,0" />
                 </Grid>
 
                 <!-- SQL -->
@@ -68,6 +70,7 @@
         <ctrl:DialogFrame.Footer>
             <StackPanel Orientation="Horizontal" Spacing="8">
                 <Button x:Name="BtnRun" Content="剖析" Click="BtnRun_Click" />
+                <Button x:Name="BtnCancel" Content="取消剖析" IsEnabled="False" Click="BtnCancel_Click" />
                 <Button Content="关闭" Click="BtnClose_Click" />
             </StackPanel>
         </ctrl:DialogFrame.Footer>

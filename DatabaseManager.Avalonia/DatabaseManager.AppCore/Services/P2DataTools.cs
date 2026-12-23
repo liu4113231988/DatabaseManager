@@ -152,11 +152,11 @@ public static class DataMasker
         };
     }
     private static string Keep(string value, int left, int right) => value.Length <= left + right ? new string('*', value.Length) : value[..left] + new string('*', value.Length - left - right) + (right == 0 ? "" : value[^right..]);
-    public static QueryResult Apply(QueryResult result, IReadOnlyList<MaskRule> rules)
+    public static QueryResult Apply(QueryResult result, IReadOnlyList<MaskRule> rules, CancellationToken ct = default)
     {
         if (rules.GroupBy(r => r.Column, StringComparer.OrdinalIgnoreCase).Any(g => g.Count() > 1)) throw new ArgumentException("同一列不能配置多条脱敏规则。");
         foreach (var rule in rules) if (!result.Columns.Contains(rule.Column, StringComparer.OrdinalIgnoreCase)) throw new ArgumentException($"结果中没有列：{rule.Column}");
         var mapped = result.Columns.Select(c => rules.FirstOrDefault(r => r.Column.Equals(c, StringComparison.OrdinalIgnoreCase))).ToArray();
-        return new QueryResult { Columns = result.Columns.ToArray(), Rows = result.Rows.Select(row => (IReadOnlyList<string>)row.Select((v, i) => mapped[i] is null ? v : Mask(v, mapped[i]!)!).ToArray()).ToArray(), RowCount = result.RowCount, IsTruncated = result.IsTruncated, WarningMessage = result.WarningMessage };
+        return new QueryResult { Columns = result.Columns.ToArray(), Rows = result.Rows.Select(row => { ct.ThrowIfCancellationRequested(); return (IReadOnlyList<string>)row.Select((v, i) => mapped[i] is null ? v : Mask(v, mapped[i]!)!).ToArray(); }).ToArray(), NullCellsByRow = result.NullCellsByRow, RowCount = result.RowCount, IsTruncated = result.IsTruncated, WarningMessage = result.WarningMessage };
     }
 }

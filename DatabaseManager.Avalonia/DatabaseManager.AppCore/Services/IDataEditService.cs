@@ -45,6 +45,12 @@ public interface IDataEditService
         string? schema,
         CancellationToken cancellationToken = default);
 
+    // Use the concrete target checked at preview/confirmation; never silently fall back to a name lookup.
+    Task<TableMetadataResult> GetTableMetadataAsync(ConnectionItem target, string table, string? schema, CancellationToken ct)
+        => Task.FromResult(new TableMetadataResult { ErrorMessage = "当前服务不支持固定目标的字段读取。" });
+    Task<DataSaveResult> InsertGeneratedRowsAsync(ConnectionItem target, string table, string? schema, IReadOnlyList<DataEditRow> rows, CancellationToken ct)
+        => Task.FromResult(new DataSaveResult { ErrorMessage = "当前服务不支持固定目标的测试数据写入。" });
+
     /// <summary>
     /// 保存数据编辑结果（新增 / 修改 / 删除），在单个事务中执行并提交。
     /// </summary>

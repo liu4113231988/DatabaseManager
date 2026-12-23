@@ -120,7 +120,7 @@ public class DefaultCodeGenerateService : ICodeGenerateService
                 }
             }
 
-            if (option.Tables.Count == 0 && option.Views.Count == 0)
+            if (option.Tables.Count + option.Views.Count != selectedKeys.Count)
             {
                 throw new InvalidOperationException("未能加载所选对象的结构。");
             }
@@ -131,16 +131,55 @@ public class DefaultCodeGenerateService : ICodeGenerateService
 
             onFeedback?.Invoke($"开始生成代码（{targets.Count} 个对象，输出目录：{outputFolder}）...");
 
-            var result = await generator.Generate(cancellationToken);
-
-            if (result.IsOK)
+            Directory.CreateDirectory(outputFolder);
+            var stage = Directory.CreateDirectory(Path.Combine(outputFolder, ".dbm-code-" + Guid.NewGuid().ToString("N")));
+            var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            generator.OutputWriter = (name, content) =>
             {
-                onFeedback?.Invoke("代码生成完成。");
-                return new CodeGenerateResultItem(true, string.Empty);
+                cancellationToken.ThrowIfCancellationRequested();
+                if (string.IsNullOrWhiteSpace(name) || name.IndexOfAny(['/', '\\', ':']) >= 0 ||
+                    Path.GetFileName(name) != name || name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+                    throw new IOException("对象名不能用作输出文件名；请修改命名或分开生成。");
+                if (!names.Add(name)) throw new IOException($"多个对象生成同名文件 {name}，请分开生成。");
+                File.WriteAllText(Path.Combine(stage.FullName, name), content, System.Text.Encoding.UTF8);
+            };
+            try
+            {
+                var result = await generator.Generate(cancellationToken);
+                cancellationToken.ThrowIfCancellationRequested();
+                if (result.IsOK)
+                {
+                    // Never replace existing source files. Detect all known collisions before publishing any new one.
+                    foreach (var name in names)
+                        if (File.Exists(Path.Combine(outputFolder, name)) || Directory.Exists(Path.Combine(outputFolder, name)))
+                            throw new IOException($"输出已存在：{name}。未覆盖原文件，请选择新目录。");
+                    cancellationToken.ThrowIfCancellationRequested();
+                    int published = 0;
+                    try
+                    {
+                        foreach (var name in names)
+                        {
+                            File.Move(Path.Combine(stage.FullName, name), Path.Combine(outputFolder, name), overwrite: false);
+                            published++;
+                        }
+                    }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                    { throw new IOException($"发布失败，已新建 {published}/{names.Count} 个文件；未覆盖已有文件。{ex.Message}", ex); }
+                }
+                if (result.IsOK)
+                {
+                    onFeedback?.Invoke("代码生成完成。");
+                    return new CodeGenerateResultItem(true, string.Empty);
+                }
+                onFeedback?.Invoke($"代码生成失败：{result.Message}");
+                return new CodeGenerateResultItem(false, result.Message ?? string.Empty);
             }
-
-            onFeedback?.Invoke($"代码生成失败：{result.Message}");
-            return new CodeGenerateResultItem(false, result.Message ?? string.Empty);
+            finally
+            {
+                try { stage.Delete(recursive: true); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                { onFeedback?.Invoke($"临时目录未清理：{stage.FullName}（{ex.Message}）"); }
+            }
         }, cancellationToken);
     }
 

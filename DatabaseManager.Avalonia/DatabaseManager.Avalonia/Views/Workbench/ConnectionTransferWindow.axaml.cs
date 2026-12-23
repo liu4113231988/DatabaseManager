@@ -71,11 +71,12 @@ public sealed partial class ConnectionTransferWindow : Window
             if (selected.Length == 0) throw new InvalidOperationException("请至少勾选一个连接。");
             var json = ConnectionTransferService.Export(selected, IncludePasswordBox.IsChecked == true, PasswordBox.Text ?? "");
             var path = await _shell.SavePath("connections.dbm.json");
-            if (path is not null) await File.WriteAllTextAsync(path, json, ct);
+            if (path is not null) await WorkbenchFileOutput.PublishAsync(path, (temp, token) => File.WriteAllTextAsync(temp, json, token), ct);
         });
         _shell.Bind(OpenImportButton, async ct =>
         {
             var path = await _shell.OpenPath("选择连接配置文件"); if (path is null) return;
+            _isImport = false; ShowConnections([]); _shell.ClearPreview();
             if (new FileInfo(path).Length > 8 * 1024 * 1024) throw new InvalidOperationException("连接文件过大。");
             var imported = ConnectionTransferService.Preview(await File.ReadAllTextAsync(path, ct), PasswordBox.Text ?? "");
             ShowConnections(imported); _isImport = true;

@@ -2,7 +2,6 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Interactivity;
 using Avalonia.Threading;
-using DatabaseManager.AppCore.Common;
 using DatabaseManager.AppCore.Models;
 using DatabaseManager.AppCore.Services;
 using Ursa.Controls;
@@ -18,6 +17,12 @@ public partial class SessionMonitorWindow : Window
     private readonly IDbConnectionService _connectionService = null!;
     private readonly DispatcherTimer _autoRefreshTimer = null!;
 
+    private CancellationTokenSource? _reading;
+    private ConnectionItem? _snapshotProfile;
+    private ConnectionItem? _snapshotTarget;
+    private bool _confirming;
+    private readonly CancellationTokenSource _lifetime = new();
+
     public SessionMonitorWindow()
     {
         InitializeComponent();
@@ -30,6 +35,17 @@ public partial class SessionMonitorWindow : Window
         _connectionService = connectionService;
 
         _autoRefreshTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(10) };
+        CmbConnection.SelectionChanged += (_, _) =>
+        {
+            _reading?.Cancel();
+            _reading = null;
+            ClearSnapshot();
+            BtnRefresh.IsEnabled = CmbConnection.SelectedItem is ConnectionItem;
+            TxtSummary.Text = "请刷新当前连接的会话。";
+            UpdateAutoRefreshTimer();
+        };
+        SessionsGrid.SelectionChanged += (_, _) => UpdateKillButton();
+        UpdateKillButton();
         _autoRefreshTimer.Tick += async (_, _) => await RefreshAsync();
         ChkAutoRefresh.IsCheckedChanged += (_, _) => UpdateAutoRefreshTimer();
         TxtInterval.TextChanged += (_, _) => UpdateAutoRefreshTimer();
@@ -44,12 +60,12 @@ public partial class SessionMonitorWindow : Window
         TxtSummary.Text = "正在读取连接...";
         try
         {
-            var connections = await _connectionService.GetConnectionsAsync();
+            var connections = await _connectionService.GetConnectionsAsync(_lifetime.Token);
             if (!IsVisible) return;
 
             var supported = connections.Where(c => _sessionService.IsSupported(c.DatabaseType)).ToList();
             CmbConnection.ItemsSource = supported;
-            BtnRefresh.IsEnabled = supported.Count > 0;
+            BtnRefresh.IsEnabled = CmbConnection.SelectedItem is ConnectionItem;
             TxtSummary.Text = supported.Count == 0 ? "没有支持会话监控的连接（SQLite 不支持）。" : string.Empty;
         }
         catch (Exception ex)
@@ -78,6 +94,18 @@ public partial class SessionMonitorWindow : Window
 
     private async void BtnRefresh_Click(object? sender, RoutedEventArgs e) => await RefreshAsync();
 
+    private void UpdateKillButton() => BtnKill.IsEnabled = !_confirming && _snapshotProfile is not null &&
+        ReferenceEquals(_snapshotProfile, CmbConnection.SelectedItem) && SessionsGrid.SelectedItem is DbSessionInfo { SessionId.Length: > 0 };
+
+    private void ClearSnapshot()
+    {
+        _snapshotProfile = null; _snapshotTarget = null;
+        SessionsGrid.SelectedItem = null;
+        SessionsGrid.ItemsSource = null;
+        LocksGrid.ItemsSource = null;
+        UpdateKillButton();
+    }
+
     private async Task RefreshAsync()
     {
         if (CmbConnection.SelectedItem is not ConnectionItem connection)
@@ -86,12 +114,21 @@ public partial class SessionMonitorWindow : Window
             return;
         }
 
+        if (_reading is not null || _confirming || !IsVisible) return;
+        using var read = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
+        _reading = read;
         BtnRefresh.IsEnabled = false;
+        _snapshotProfile = null;
+        UpdateKillButton();
         TxtSummary.Text = "正在读取会话...";
 
         try
         {
-            var snapshot = await _sessionService.GetSnapshotAsync(connection);
+            var target = connection.Clone();
+            var snapshot = await _sessionService.GetSnapshotAsync(target, read.Token);
+            if (read.IsCancellationRequested || !ReferenceEquals(_reading, read)) return;
+            _snapshotProfile = connection; _snapshotTarget = target;
+            SessionsGrid.SelectedItem = null;
 
             SessionsGrid.ItemsSource = snapshot.Sessions;
             LocksGrid.ItemsSource = snapshot.Locks;
@@ -102,48 +139,50 @@ public partial class SessionMonitorWindow : Window
         }
         catch (Exception ex)
         {
-            TxtSummary.Text = $"读取失败：{ex.Message}";
+            if (!read.IsCancellationRequested && ReferenceEquals(_reading, read)) { ClearSnapshot(); TxtSummary.Text = $"读取失败：{ex.Message}"; }
         }
         finally
         {
-            BtnRefresh.IsEnabled = true;
+            if (ReferenceEquals(_reading, read)) { _reading = null; BtnRefresh.IsEnabled = true; UpdateKillButton(); }
         }
     }
 
     private async void BtnKill_Click(object? sender, RoutedEventArgs e)
     {
-        if (CmbConnection.SelectedItem is not ConnectionItem connection)
+        if (_confirming || !IsVisible || CmbConnection.SelectedItem is not ConnectionItem profile ||
+            !ReferenceEquals(profile, _snapshotProfile) || SessionsGrid.SelectedItem is not DbSessionInfo session ||
+            string.IsNullOrWhiteSpace(session.SessionId) || _reading is not null) return;
+        if (_snapshotTarget is not { } target || string.IsNullOrWhiteSpace(target.Id))
         {
-            await ShowErrorAsync("请先选择连接。");
+            TxtSummary.Text = "无法验证会话的连接，请重新选择连接并刷新。";
             return;
         }
-
-        if (SessionsGrid.SelectedItem is not DbSessionInfo session
-            || string.IsNullOrWhiteSpace(session.SessionId))
+        var snapshot = SessionsGrid.ItemsSource;
+        _confirming = true;
+        UpdateKillButton();
+        bool refresh = false;
+        try
         {
-            await ShowErrorAsync("请先在会话列表中选择要终止的会话。");
-            return;
+            if (!await ConfirmDialog.ShowAsync(this, "终止会话",
+                $"连接：{target.Name} / {target.Database}\n会话：{session.SessionId}（用户：{session.User}）\n终止会回滚未完成事务，不可撤销。是否继续？")) return;
+            if (!IsVisible || _lifetime.IsCancellationRequested || !ReferenceEquals(profile, _snapshotProfile) ||
+                !ReferenceEquals(snapshot, SessionsGrid.ItemsSource) || !ReferenceEquals(session, SessionsGrid.SelectedItem)) return;
+            var saved = await _connectionService.GetConnectionByIdAsync(target.Id!, _lifetime.Token);
+            if (!IsVisible || _lifetime.IsCancellationRequested || !ReferenceEquals(profile, _snapshotProfile) ||
+                !ReferenceEquals(snapshot, SessionsGrid.ItemsSource) || !ReferenceEquals(session, SessionsGrid.SelectedItem)) return;
+            if (saved is null || !ScheduleConnectionBinding.Matches(saved, target.Id, ScheduleConnectionBinding.Capture(target)))
+            {
+                ClearSnapshot(); TxtSummary.Text = "连接配置已变更，未终止会话；请重新加载连接并刷新。";
+                return;
+            }
+            var (success, error) = await _sessionService.KillSessionAsync(saved.Clone(), session.SessionId, _lifetime.Token);
+            if (!IsVisible || !ReferenceEquals(profile, _snapshotProfile)) return;
+            if (success) { await ShowInfoAsync($"已终止会话 {session.SessionId}。"); refresh = true; }
+            else await ShowErrorAsync($"终止失败：{error}");
         }
-
-        var confirm = await DialogHelper.ShowConfirmAsync(
-            "终止会话",
-            $"确定要终止会话 {session.SessionId}（用户：{session.User}）吗？该操作会回滚其未完成事务，不可撤销。");
-
-        if (confirm != true)
-        {
-            return;
-        }
-
-        var (success, error) = await _sessionService.KillSessionAsync(connection, session.SessionId);
-        if (success)
-        {
-            await ShowInfoAsync($"已终止会话 {session.SessionId}。");
-            await RefreshAsync();
-        }
-        else
-        {
-            await ShowErrorAsync($"终止失败：{error}");
-        }
+        catch (Exception ex) { if (IsVisible && !_lifetime.IsCancellationRequested) TxtSummary.Text = $"终止会话失败：{ex.Message}"; }
+        finally { _confirming = false; UpdateKillButton(); }
+        if (refresh) await RefreshAsync();
     }
 
     private void BtnClose_Click(object? sender, RoutedEventArgs e)
@@ -155,6 +194,8 @@ public partial class SessionMonitorWindow : Window
     protected override void OnClosed(EventArgs e)
     {
         _autoRefreshTimer?.Stop();
+        _lifetime.Cancel();
+        _reading = null;
         base.OnClosed(e);
     }
 

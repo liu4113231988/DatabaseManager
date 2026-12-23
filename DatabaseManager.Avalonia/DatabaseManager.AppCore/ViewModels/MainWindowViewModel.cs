@@ -193,8 +193,14 @@ public partial class MainWindowViewModel : ViewModelBase
             if (_appSettingsService is null
                 || _appSettingsService.Settings.RequireDeleteNameConfirmation == value)
                 return;
+            bool previous = _appSettingsService.Settings.RequireDeleteNameConfirmation;
             _appSettingsService.Settings.RequireDeleteNameConfirmation = value;
-            _appSettingsService.Save();
+            try { _appSettingsService.SaveExplicit(); }
+            catch (Exception ex)
+            {
+                _appSettingsService.Settings.RequireDeleteNameConfirmation = previous;
+                QueryEditor.StatusMessage = $"设置未保存，删除确认选项未更改：{ex.Message}";
+            }
             OnPropertyChanged();
         }
     }

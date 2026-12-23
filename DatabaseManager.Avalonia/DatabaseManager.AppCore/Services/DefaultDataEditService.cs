@@ -139,6 +139,16 @@ public class DefaultDataEditService : IDataEditService
             return new TableMetadataResult { ErrorMessage = $"未找到连接 '{connectionName}'。" };
         }
 
+        return await ReadMetadataAsync(connection, databaseName, tableName, schema, cancellationToken);
+    }
+
+    public Task<TableMetadataResult> GetTableMetadataAsync(ConnectionItem target, string table, string? schema, CancellationToken ct)
+        => ReadMetadataAsync(target, target.Database, table, schema, ct);
+
+    private async Task<TableMetadataResult> ReadMetadataAsync(ConnectionItem connection, string databaseName, string tableName,
+        string? schema, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
         try
         {
             var interpreter = CreateInterpreter(connection, databaseName);
@@ -253,6 +263,15 @@ public class DefaultDataEditService : IDataEditService
             return new DataSaveResult { ErrorMessage = $"未找到连接 '{connectionName}'。" };
         }
 
+        return await SaveToTargetAsync(connection, databaseName, tableName, schema, inserts, updates, deletes, cancellationToken);
+    }
+
+    public Task<DataSaveResult> InsertGeneratedRowsAsync(ConnectionItem target, string table, string? schema, IReadOnlyList<DataEditRow> rows, CancellationToken ct)
+        => SaveToTargetAsync(target, target.Database, table, schema, rows, [], [], ct);
+
+    private async Task<DataSaveResult> SaveToTargetAsync(ConnectionItem connection, string databaseName, string tableName, string? schema,
+        IReadOnlyList<DataEditRow> inserts, IReadOnlyList<DataEditRow> updates, IReadOnlyList<DataEditRow> deletes, CancellationToken cancellationToken)
+    {
         var interpreter = CreateInterpreter(connection, databaseName);
         var scriptGenerator = DbScriptGeneratorHelper.GetDbScriptGenerator(interpreter);
 
@@ -302,7 +321,7 @@ public class DefaultDataEditService : IDataEditService
 
             int affected = await ExecuteInTransactionAsync(
                 interpreter,
-                connectionName,
+                connection.Name,
                 insertScripts,
                 updateScripts,
                 deleteScripts,

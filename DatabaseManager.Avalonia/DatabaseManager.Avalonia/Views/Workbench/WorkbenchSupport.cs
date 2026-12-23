@@ -73,7 +73,7 @@ public sealed class WorkbenchSupport
         ConnectionBox.ItemTemplate = new FuncDataTemplate<ConnectionItem>((c, _) => new TextBlock { Text = c?.Description });
         TableBox.ItemTemplate = new FuncDataTemplate<ExportTableItem>((t, _) => new TextBlock { Text = t?.DisplayName });
         ConnectionBox.SelectionChanged += (_, _) => { DatabaseBox.Text = (ConnectionBox.SelectedItem as ConnectionItem)?.Database; ClearContext(); };
-        DatabaseBox.TextChanged += (_, _) => ClearContext();
+        WatchText(DatabaseBox, ClearContext);
         CancelButton.Click += (_, _) => _cts?.Cancel();
         Window.Closed += (_, _) => _cts?.Cancel();
         Bind(LoadButton, LoadTablesAsync);
@@ -82,10 +82,14 @@ public sealed class WorkbenchSupport
             var connections = await Connections.GetConnectionsAsync(ct);
             ct.ThrowIfCancellationRequested();
             ConnectionBox.ItemsSource = connections;
-            ConnectionBox.SelectedItem = connections.FirstOrDefault(c => c.Name == InitialConnection) ?? connections.FirstOrDefault();
-            if (!string.IsNullOrEmpty(InitialDatabase)) DatabaseBox.Text = InitialDatabase;
+            var requested = string.IsNullOrWhiteSpace(InitialConnection)
+                ? connections.Take(1).ToArray()
+                : connections.Where(c => string.Equals(c.Name, InitialConnection, StringComparison.OrdinalIgnoreCase)).Take(2).ToArray();
+            ConnectionBox.SelectedItem = requested.Length == 1 ? requested[0] : null;
+            if (requested.Length == 1 && !string.IsNullOrWhiteSpace(InitialConnection) && !string.IsNullOrEmpty(InitialDatabase))
+                DatabaseBox.Text = InitialDatabase;
             onConnectionsLoaded?.Invoke(connections);
-            SetStatus(connections.Count == 0 ? "没有已保存的连接。" : "");
+            SetStatus(connections.Count == 0 ? "没有已保存的连接。" : requested.Length != 1 ? "原连接已变更或无法唯一定位，请手动选择连接和目标库。" : "");
         }, "正在读取连接...");
         BodyGrid.SizeChanged += (_, _) => Dispatcher.UIThread.Post(UpdatePageRowHeight, DispatcherPriority.Loaded);
     }
@@ -102,6 +106,21 @@ public sealed class WorkbenchSupport
         catch (OperationCanceledException) { SetStatus("已取消。"); }
         catch (Exception ex) { SetStatus(ex.Message); }
         finally { _cts.Dispose(); _cts = null; button.IsEnabled = true; PageHost.IsEnabled = true; ConnectionBox.IsEnabled = true; DatabaseBox.IsEnabled = true; TableBox.IsEnabled = true; }
+    }
+
+    // TextChanged is queued in Avalonia. Invalidation must be synchronous with Text itself:
+    // a command may run before the queued routed event after a paste or binding update.
+    public static void WatchText(TextBox input, Action changed) =>
+        input.PropertyChanged += (_, e) => { if (e.Property == TextBox.TextProperty) changed(); };
+
+    public void BindAction(Button button, Action action)
+        => Bind(button, _ => { action(); return Task.CompletedTask; });
+
+    public void ClearPreview()
+    {
+        ResultGrid.ItemsSource = null;
+        ResultGrid.Columns.Clear();
+        OutputBox.Text = string.Empty;
     }
 
     public void SetOutput(string text) => OutputBox.Text = text;
@@ -121,7 +140,7 @@ public sealed class WorkbenchSupport
             });
         }
         ResultGrid.ItemsSource = result.Rows.Take(1000).Select(r => new PreviewRow(r)).ToArray();
-        SetStatus($"共 {result.Rows.Count} 行，表格预览最多 1000 行。{result.WarningMessage}");
+        SetStatus($"共 {result.RowCount} 行，表格预览最多 1000 行。{result.WarningMessage}");
     }
 
     /// <summary>让页面内的某个滚动区域随窗口高度自适应限高，避免页面总高超出上区而出现外层滚动条。</summary>
@@ -148,13 +167,15 @@ public sealed class WorkbenchSupport
     public async Task<string?> SavePath(string name)
     {
         var file = await Window.StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions { Title = "选择保存位置", SuggestedFileName = name, ShowOverwritePrompt = true });
-        return file?.TryGetLocalPath();
+        if (file is null) { SetStatus("已取消选择文件。"); return null; }
+        return file.TryGetLocalPath() ?? throw new IOException("请选择可写的本地文件。");
     }
 
     public async Task<string?> OpenPath(string title)
     {
         var files = await Window.StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions { Title = title, AllowMultiple = false });
-        return files.FirstOrDefault()?.TryGetLocalPath();
+        if (files.Count == 0) { SetStatus("已取消选择文件。"); return null; }
+        return files[0].TryGetLocalPath() ?? throw new IOException("请选择可读的本地文件。");
     }
 
     private void ClearContext()

@@ -30,6 +30,10 @@ public sealed partial class DictionaryWindow : Window
         ObjectTemplateBox.Text = templates?.Get("dictionary", "dictionary-object")?.Content ?? defaults.ObjectTemplate;
         ColumnTemplateBox.Text = templates?.Get("dictionary", "dictionary-column")?.Content ?? defaults.ColumnTemplate;
 
+        void Invalidate() { _document = null; _shell.ClearPreview(); }
+        _shell.ContextCleared += () => { ObjectsBox.Text = ""; Invalidate(); };
+        foreach (var input in new[] { TitleBox, IntroBox, ObjectTemplateBox, ColumnTemplateBox, ObjectsBox })
+            WorkbenchSupport.WatchText(input, Invalidate);
         _shell.Bind(AddObjectButton, _ =>
         {
             var names = Options().Objects;
@@ -39,6 +43,7 @@ public sealed partial class DictionaryWindow : Window
         });
         _shell.Bind(GenerateButton, async ct =>
         {
+            Invalidate();
             _document = await DataDictionaryService.ReadAsync(_shell.Connection, Options(), ct);
             _shell.SetOutput(string.Join("\n", _document.Lines));
         });

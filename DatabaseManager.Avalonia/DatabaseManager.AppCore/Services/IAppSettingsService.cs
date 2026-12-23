@@ -77,6 +77,16 @@ public class AppSettings
 
     public WorkspaceState Workspace { get; set; } = new();
 
+    public AppSettings Copy() => (AppSettings)MemberwiseClone();
+
+    public void CopyPreferencesFrom(AppSettings source)
+    {
+        ThemeMode = source.ThemeMode; FontScale = source.FontScale;
+        RequireDeleteNameConfirmation = source.RequireDeleteNameConfirmation;
+        AutoSaveSession = source.AutoSaveSession; ConfirmDangerousSql = source.ConfirmDangerousSql;
+        QueryResultMaxRows = source.QueryResultMaxRows; QueryCommandTimeoutSeconds = source.QueryCommandTimeoutSeconds;
+    }
+
     /// <summary>把数值/枚举设置夹取到合法范围，避免手工编辑配置文件导致异常。</summary>
     public void Normalize()
     {
@@ -100,4 +110,7 @@ public interface IAppSettingsService
 
     /// <summary>持久化当前设置。</summary>
     void Save();
+
+    /// <summary>Explicit user saves must report persistence errors.</summary>
+    void SaveExplicit() => Save();
 }

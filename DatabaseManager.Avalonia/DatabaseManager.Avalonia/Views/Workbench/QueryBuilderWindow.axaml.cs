@@ -31,38 +31,42 @@ public sealed partial class QueryBuilderWindow : Window
 
         AggregateBox.ItemsSource = new[] { "", "COUNT", "SUM", "AVG", "MIN", "MAX" }; AggregateBox.SelectedIndex = 0;
         AvailableTables.ItemTemplate = new FuncDataTemplate<ExportTableItem>((t, _) => new TextBlock { Text = t?.DisplayName });
-        _shell.ContextCleared += () => AvailableTables.ItemsSource = Array.Empty<ExportTableItem>();
+        _shell.ContextCleared += () =>
+        {
+            AvailableTables.ItemsSource = Array.Empty<ExportTableItem>(); ClearDesign();
+        };
         _shell.TablesLoaded += () => AvailableTables.ItemsSource = _shell.Tables;
 
         _shell.Bind(AddTableButton, AddTableAsync);
-        AddOutputButton.Click += (_, _) => { _design.Fields.Add(Selected() with { Aggregate = Chosen(AggregateBox), Alias = AliasBox.Text ?? "" }); Refresh(); };
-        AddOrderButton.Click += (_, _) => _design.OrderBy.Add(Selected() with { Aggregate = Chosen(AggregateBox) });
-        AddJoinButton.Click += (_, _) =>
+        _shell.BindAction(AddOutputButton, () => { _design.Fields.Add(Selected() with { Aggregate = Chosen(AggregateBox), Alias = AliasBox.Text ?? "" }); Refresh(); });
+        _shell.BindAction(AddOrderButton, () => { _design.OrderBy.Add(Selected() with { Aggregate = Chosen(AggregateBox) }); Refresh(); });
+        _shell.BindAction(AddJoinButton, () =>
         {
-            var left = _allFields[Chosen(LeftBox)]; var right = _allFields[Chosen(RightBox)];
+            if (!_allFields.TryGetValue(Chosen(LeftBox), out var left) || !_allFields.TryGetValue(Chosen(RightBox), out var right))
+                throw new InvalidOperationException("请先加入表并选择关联字段。");
             _design.Joins.Add(new(Chosen(JoinTypeBox), left.TableAlias, left.Column, right.TableAlias, right.Column)); Refresh();
-        };
-        AddConditionButton.Click += (_, _) =>
+        });
+        _shell.BindAction(AddConditionButton, () =>
         {
             var field = Selected(); string group = GroupIdBox.Text?.Trim() ?? "1";
             if (!_conditions.TryGetValue(group, out var condition)) _conditions[group] = condition = new BuilderCondition();
             condition.Logic = Chosen(GroupLogicBox);
             condition.Children.Add(new() { TableAlias = field.TableAlias, Column = field.Column, Operator = Chosen(OperatorBox), Value = ValueBox.Text ?? "" });
             Refresh();
-        };
+        });
         UndoOutputButton.Click += (_, _) => { if (_design.Fields.Count > 0) _design.Fields.RemoveAt(_design.Fields.Count - 1); Refresh(); };
         UndoJoinButton.Click += (_, _) => { if (_design.Joins.Count > 0) _design.Joins.RemoveAt(_design.Joins.Count - 1); Refresh(); };
         ClearConditionsButton.Click += (_, _) => { _conditions.Clear(); _design.Where = null; Refresh(); };
-        ClearOrderButton.Click += (_, _) => _design.OrderBy.Clear();
-        ClearDesignButton.Click += (_, _) => { _design.Tables.Clear(); _design.Fields.Clear(); _design.Joins.Clear(); _design.OrderBy.Clear(); _design.Where = null; _conditions.Clear(); _allFields.Clear(); Refresh(); };
-        PreviewSqlButton.Click += (_, _) => _shell.SetOutput(Build());
-        SendSqlButton.Click += (_, _) => { var connection = _shell.Connection; var sql = Build(); _openSql(connection, sql); _shell.SetStatus("已打开查询标签，尚未执行。"); };
+        ClearOrderButton.Click += (_, _) => { _design.OrderBy.Clear(); Refresh(); };
+        ClearDesignButton.Click += (_, _) => ClearDesign();
+        _shell.BindAction(PreviewSqlButton, () => _shell.SetOutput(Build()));
+        _shell.BindAction(SendSqlButton, () => { var connection = _shell.Connection; var sql = Build(); _openSql(connection, sql); _shell.SetStatus("已打开查询标签，尚未执行。"); });
 
         _shell.Bind(SaveDesignButton, async ct =>
         {
             _ = Build();
             var path = await _shell.SavePath("query-design.json");
-            if (path is not null) await File.WriteAllTextAsync(path, JsonSerializer.Serialize(_design, WorkbenchJsonContext.Default.QueryDesign), ct);
+            if (path is not null) await WorkbenchFileOutput.PublishAsync(path, (temp, token) => File.WriteAllTextAsync(temp, JsonSerializer.Serialize(_design, WorkbenchJsonContext.Default.QueryDesign), token), ct);
         });
         _shell.Bind(LoadDesignButton, async ct =>
         {
@@ -71,16 +75,19 @@ public sealed partial class QueryBuilderWindow : Window
             var loaded = JsonSerializer.Deserialize(await File.ReadAllTextAsync(path, ct), WorkbenchJsonContext.Default.QueryDesign) ?? throw new ArgumentException("设计无效。");
             _ = VisualQueryBuilder.Build(loaded, ConnectionHelper.ParseDatabaseType(_shell.Connection.DatabaseType));
             var connection = _shell.Connection;
+            var fields = new Dictionary<string, BuilderField>();
+            foreach (var t in loaded.Tables)
+                foreach (var col in await _shell.Files.GetTableColumnsAsync(connection, t.Name, t.Schema, ct))
+                    fields[t.Alias + "." + col] = new(t.Alias, col);
+            ct.ThrowIfCancellationRequested();
             _design.Tables.Clear(); _design.Tables.AddRange(loaded.Tables);
             _design.Fields.Clear(); _design.Fields.AddRange(loaded.Fields);
             _design.Joins.Clear(); _design.Joins.AddRange(loaded.Joins);
             _design.OrderBy.Clear(); _design.OrderBy.AddRange(loaded.OrderBy);
             _design.Where = loaded.Where; _design.Descending = loaded.Descending;
             _conditions.Clear(); if (loaded.Where is not null) _conditions["加载的条件"] = loaded.Where;
-            _allFields.Clear();
-            foreach (var t in _design.Tables)
-                foreach (var col in await _shell.Files.GetTableColumnsAsync(connection, t.Name, t.Schema, ct))
-                    _allFields[t.Alias + "." + col] = new(t.Alias, col);
+            _allFields.Clear(); foreach (var pair in fields) _allFields.Add(pair.Key, pair.Value);
+            DescendingBox.IsChecked = loaded.Descending;
             Refresh();
         });
 
@@ -108,8 +115,15 @@ public sealed partial class QueryBuilderWindow : Window
     private BuilderField Selected() => FieldBox.SelectedItem is string name && _allFields.TryGetValue(name, out var field)
         ? field : throw new InvalidOperationException("请选择字段。");
 
+    private void ClearDesign()
+    {
+        _design.Tables.Clear(); _design.Fields.Clear(); _design.Joins.Clear(); _design.OrderBy.Clear();
+        _design.Where = null; _conditions.Clear(); _allFields.Clear(); _shell.ClearPreview(); Refresh();
+    }
+
     private void Refresh()
     {
+        _shell.SetOutput("");
         SelectedTables.ItemsSource = _design.Tables.Select(t => (string.IsNullOrEmpty(t.Schema) ? "" : t.Schema + ".") + $"{t.Name} AS {t.Alias}").ToArray();
         FieldBox.ItemsSource = _allFields.Keys.ToArray(); LeftBox.ItemsSource = _allFields.Keys.ToArray(); RightBox.ItemsSource = _allFields.Keys.ToArray();
         FieldBox.SelectedIndex = _allFields.Count > 0 ? 0 : -1; LeftBox.SelectedIndex = FieldBox.SelectedIndex; RightBox.SelectedIndex = FieldBox.SelectedIndex;
@@ -129,6 +143,7 @@ public sealed partial class QueryBuilderWindow : Window
     {
         var table = AvailableTables.SelectedItem as ExportTableItem ?? _shell.Table;
         var columns = await _shell.Files.GetTableColumnsAsync(_shell.Connection, table.Name, table.Schema, ct);
+        ct.ThrowIfCancellationRequested();
         string alias = "t" + (_design.Tables.Count + 1);
         _design.Tables.Add(new BuilderTable(table.Name, table.Schema, alias));
         foreach (var column in columns) _allFields[alias + "." + column] = new BuilderField(alias, column);

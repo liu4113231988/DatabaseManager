@@ -356,8 +356,8 @@ public static class P0SmokeHarness
             {
                 JsonText = "{\"name\":\"orders\",\"columns\":[{\"id\":1,\"nullable\":false}]}",
             };
-            jsonVm.FormatCommand.Execute(null);
-            jsonVm.BuildTreeCommand.Execute(null);
+            await jsonVm.FormatCommand.ExecuteAsync(null);
+            await jsonVm.BuildTreeCommand.ExecuteAsync(null);
             if (jsonVm.TreeNodes.Count != 1 || jsonVm.TreeNodes[0].Children.Count != 2
                 || jsonVm.TreeNodes[0].Children[1].Children.Count != 1
                 || jsonVm.TreeNodes[0].Children[1].Children[0].Children.Count != 2

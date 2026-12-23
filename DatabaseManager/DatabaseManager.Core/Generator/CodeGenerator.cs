@@ -17,6 +17,7 @@ namespace DatabaseManager.Core
 {
     public class CodeGenerator
     {
+        public Action<string, string> OutputWriter { get; set; }
         private DbInterpreter dbInterpreter;
         private CodeGenerateOption option;
         private IObserver<FeedbackInfo> observer;
@@ -100,10 +101,7 @@ namespace DatabaseManager.Core
 
                 foreach (var dbObject in dbObjects)
                 {
-                    if (cancellationToken.IsCancellationRequested)
-                    {
-                        break;
-                    }
+                    cancellationToken.ThrowIfCancellationRequested();
 
                     count++;
 
@@ -138,7 +136,8 @@ namespace DatabaseManager.Core
 
                     if (!string.IsNullOrEmpty(res.FileName))
                     {
-                        this.WriteToFile(res.FileName, res.FileContent);
+                        if (OutputWriter != null) OutputWriter(res.FileName, res.FileContent);
+                        else this.WriteToFile(res.FileName, res.FileContent);
                     }
 
                     this.Feedback($@"({count}/{total})End generate {objectType} ""{dbObject.Name}"".");

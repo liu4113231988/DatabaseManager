@@ -21,64 +21,90 @@ public partial class JsonViewerViewModel : ViewModelBase
 
     public ObservableCollection<JsonTreeNode> TreeNodes { get; } = new();
 
-    [RelayCommand]
-    private void Format()
+    public const int MaxInputCharacters = 4 * 1024 * 1024;
+    private const int MaxTreeNodes = 3000;
+    private CancellationTokenSource? _current;
+    private int _revision;
+    public int Revision => _revision;
+
+    public void CancelPending()
     {
-        if (string.IsNullOrWhiteSpace(JsonText))
-        {
-            StatusMessage = "请输入 JSON 内容。";
-            return;
-        }
-        try
-        {
-            using var document = JsonDocument.Parse(JsonText);
-            using var buffer = new MemoryStream();
-            using (var writer = new Utf8JsonWriter(buffer, new JsonWriterOptions { Indented = true }))
-            {
-                document.RootElement.WriteTo(writer);
-            }
-            JsonText = Encoding.UTF8.GetString(buffer.ToArray());
-            StatusMessage = "格式化完成。";
-            BuildTree();
-        }
-        catch (JsonException ex)
-        {
-            StatusMessage = $"格式化失败：{ex.Message}";
-        }
+        _revision++;
+        _current?.Cancel();
+    }
+
+    partial void OnJsonTextChanged(string value)
+    {
+        CancelPending(); TreeNodes.Clear(); StatusMessage = "";
     }
 
     [RelayCommand]
-    private void BuildTree()
+    private Task FormatAsync() => ParseAsync(format: true);
+
+    [RelayCommand]
+    private Task BuildTreeAsync() => ParseAsync(format: false);
+
+    private async Task ParseAsync(bool format)
     {
-        TreeNodes.Clear();
-        if (string.IsNullOrWhiteSpace(JsonText))
-        {
-            StatusMessage = "请输入 JSON 内容。";
-            return;
-        }
+        CancelPending();
+        using var cts = new CancellationTokenSource(); _current = cts;
+        var text = JsonText; int revision = _revision;
         try
         {
-            using var document = JsonDocument.Parse(JsonText);
-            var root = CreateNode(null, document.RootElement);
-            TreeNodes.Add(root);
-            StatusMessage = "已加载 JSON 树。";
+            if (string.IsNullOrWhiteSpace(text)) { TreeNodes.Clear(); StatusMessage = "请输入 JSON 内容。"; return; }
+            if (text.Length > MaxInputCharacters || format && text.Length > 256 * 1024)
+            {
+                StatusMessage = format ? "格式化最多支持 256 Ki 个字符；原文未更改，可单独加载树。" : "树形预览最多支持 4 Mi 个字符。";
+                return;
+            }
+            StatusMessage = "正在处理 JSON…";
+            var result = await Task.Run(() =>
+            {
+                using var doc = JsonDocument.Parse(text);
+                var state = new TreeBudget(cts.Token);
+                var root = CreateNode(null, doc.RootElement, state);
+                string? pretty = null;
+                if (format)
+                {
+                    cts.Token.ThrowIfCancellationRequested();
+                    using var buffer = new MemoryStream();
+                    using (var writer = new Utf8JsonWriter(buffer, new JsonWriterOptions { Indented = true }))
+                        doc.RootElement.WriteTo(writer);
+                    if (buffer.Length > MaxInputCharacters)
+                        throw new ArgumentException("格式化结果超出预览限制，原文未更改。");
+                    pretty = Encoding.UTF8.GetString(buffer.ToArray());
+                }
+                return (root, pretty, state.Truncated);
+            }, cts.Token);
+            if (_revision != revision || cts.IsCancellationRequested) return;
+            if (result.pretty is not null) JsonText = result.pretty;
+            TreeNodes.Clear(); TreeNodes.Add(result.root);
+            StatusMessage = result.Truncated ? $"树预览仅显示前 {MaxTreeNodes} 个节点，原始数据未截断。" : "已加载 JSON 树。";
         }
-        catch (JsonException ex)
+        catch (OperationCanceledException) when (cts.IsCancellationRequested) { }
+        catch (Exception ex) when (ex is JsonException or ArgumentException)
         {
-            StatusMessage = $"解析失败：{ex.Message}";
+            if (_revision == revision) { TreeNodes.Clear(); StatusMessage = $"解析失败：{ex.Message}"; }
         }
+        finally { if (ReferenceEquals(_current, cts)) _current = null; }
     }
 
     [RelayCommand]
     private void Clear()
     {
-        JsonText = string.Empty;
-        TreeNodes.Clear();
-        StatusMessage = string.Empty;
+        CancelPending(); JsonText = string.Empty; TreeNodes.Clear(); StatusMessage = string.Empty;
     }
 
-    private static JsonTreeNode CreateNode(string? name, JsonElement token)
+    private sealed class TreeBudget(CancellationToken token)
     {
+        public CancellationToken Token { get; } = token;
+        public int Count;
+        public bool Truncated;
+    }
+
+    private static JsonTreeNode CreateNode(string? name, JsonElement token, TreeBudget state)
+    {
+        state.Token.ThrowIfCancellationRequested(); state.Count++;
         string display;
         var node = new JsonTreeNode { Name = name };
 
@@ -90,7 +116,8 @@ public partial class JsonViewerViewModel : ViewModelBase
                 node.ValueText = "{}";
                 foreach (var prop in token.EnumerateObject())
                 {
-                    node.Children.Add(CreateNode(prop.Name, prop.Value));
+                    if (state.Count >= MaxTreeNodes) { state.Truncated = true; break; }
+                    node.Children.Add(CreateNode(prop.Name, prop.Value, state));
                 }
                 break;
             case JsonValueKind.Array:
@@ -100,7 +127,8 @@ public partial class JsonViewerViewModel : ViewModelBase
                 int idx = 0;
                 foreach (var child in token.EnumerateArray())
                 {
-                    node.Children.Add(CreateNode($"[{idx}]", child));
+                    if (state.Count >= MaxTreeNodes) { state.Truncated = true; break; }
+                    node.Children.Add(CreateNode($"[{idx}]", child, state));
                     idx++;
                 }
                 break;

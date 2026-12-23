@@ -22,6 +22,10 @@ public sealed partial class ExternalImportWindow : Window
             InitialConnection = connectionName, InitialDatabase = database
         };
 
+        void Invalidate() { _snapshot = null; _shell.ClearPreview(); }
+        foreach (var input in new[] { SourceBox, DriverBox, EncodingBox, SelectSqlBox })
+            WorkbenchSupport.WatchText(input, Invalidate);
+        TypeBox.SelectionChanged += (_, _) => Invalidate();
         _shell.Bind(ChooseSourceButton, async _ =>
         {
             var path = await _shell.OpenPath("选择 Access / DBF 文件");
@@ -41,7 +45,7 @@ public sealed partial class ExternalImportWindow : Window
             _snapshot = path;
             _shell.SetOutput($"快照生成完成：{rows} 行\n{path}\n续导时使用同一快照，不要重新抓取变化中的源数据。");
         });
-        _shell.Bind(OpenSnapshotButton, async _ => { _snapshot = await _shell.OpenPath("选择已有 CSV 快照"); });
+        _shell.Bind(OpenSnapshotButton, async _ => { var chosen = await _shell.OpenPath("选择已有 CSV 快照"); if (chosen is not null) { _snapshot = chosen; _shell.SetOutput("当前 CSV 快照：" + chosen); } });
         _shell.Bind(MapImportButton, async _ =>
         {
             if (_snapshot is null || !File.Exists(_snapshot)) throw new InvalidOperationException("请先生成或选择快照。");

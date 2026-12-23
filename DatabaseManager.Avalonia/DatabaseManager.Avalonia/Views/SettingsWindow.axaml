@@ -71,8 +71,11 @@
         </ctrl:DialogFrame.Body>
 
         <ctrl:DialogFrame.FooterLeading>
+            <StackPanel Orientation="Horizontal" Spacing="10">
+            <TextBlock x:Name="SaveError" Foreground="{DynamicResource AppDangerBrush}" MaxWidth="380" TextWrapping="Wrap" />
             <Button Content="恢复默认" Click="BtnReset_Click"
                     ToolTip.Tip="把所有设置恢复为默认值（仍需点击保存生效）" />
+            </StackPanel>
         </ctrl:DialogFrame.FooterLeading>
         <ctrl:DialogFrame.Footer>
             <StackPanel Orientation="Horizontal" Spacing="8">

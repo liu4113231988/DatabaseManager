@@ -22,13 +22,17 @@ public sealed partial class QualityWindow : Window
             InitialConnection = connectionName, InitialDatabase = database
         };
 
+        void Invalidate() { _report = null; _shell.ClearPreview(); }
+        _shell.ContextCleared += Invalidate;
+        TableBox.SelectionChanged += (_, _) => Invalidate();
+        WorkbenchSupport.WatchText(LimitBox, Invalidate);
         _shell.Bind(ProfileButton, ProfileAsync);
         _shell.Bind(FilterButton, _ => { Filter(); return Task.CompletedTask; });
         _shell.Bind(ExportReportButton, async ct =>
         {
             if (_report is null) throw new InvalidOperationException("请先剖析。");
             var path = await _shell.SavePath("quality-report.json");
-            if (path is not null) await File.WriteAllTextAsync(path, JsonSerializer.Serialize(_report, WorkbenchJsonContext.Default.QualityReport), ct);
+            if (path is not null) await WorkbenchFileOutput.PublishAsync(path, (temp, token) => File.WriteAllTextAsync(temp, JsonSerializer.Serialize(_report, WorkbenchJsonContext.Default.QualityReport), token), ct);
         });
         _shell.Initialize();
     }
@@ -42,13 +46,14 @@ public sealed partial class QualityWindow : Window
         _shell.ShowData(new QueryResult
         {
             Columns = new[] { "样本行号", "列", "问题", "值" },
-            Rows = findings.Select(f => (IReadOnlyList<string>)new[] { f.Row.ToString(), f.Column, f.Kind, f.Value ?? "NULL" }).ToArray(),
+            Rows = findings.Take(1000).Select(f => (IReadOnlyList<string>)new[] { f.Row.ToString(), f.Column, f.Kind, f.Value ?? "NULL" }).ToArray(),
             RowCount = findings.Length
         });
     }
 
     private async Task ProfileAsync(CancellationToken ct)
     {
+        _report = null; _shell.ClearPreview();
         var table = _shell.Table;
         var sample = await P2TableReader.ReadAsync(_shell.Connection, table.Name, table.Schema, int.Parse(LimitBox.Text!), ct);
         _report = await Task.Run(() => DataQualityProfiler.Analyze(sample.Columns, sample.Rows, sample.IsSample, ct), ct);

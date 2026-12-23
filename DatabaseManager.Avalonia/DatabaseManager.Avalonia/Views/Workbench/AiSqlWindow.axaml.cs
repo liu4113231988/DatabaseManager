@@ -21,10 +21,18 @@ public sealed partial class AiSqlWindow : Window
             InitialConnection = connectionName, InitialDatabase = database
         };
 
+        _shell.ContextCleared += () =>
+        {
+            _selectedMetadata.Clear(); SchemaTextBox.Text = ""; ConsentBox.IsChecked = false; _shell.ClearPreview();
+        };
+        foreach (var input in new[] { EndpointBox, ModelBox, KeyEnvBox, RequestBox, SqlBox, SchemaTextBox })
+            WorkbenchSupport.WatchText(input, () => ConsentBox.IsChecked = false);
+        ModeBox.SelectionChanged += (_, _) => ConsentBox.IsChecked = false;
         _shell.Bind(AddMetadataButton, async ct =>
         {
             var connection = _shell.Connection; var table = _shell.Table;
             var metadata = await _shell.Edits.GetTableMetadataAsync(connection.Name, connection.Database, table.Name, table.Schema, ct);
+            ct.ThrowIfCancellationRequested();
             if (!metadata.IsSuccess) throw new InvalidOperationException(metadata.ErrorMessage);
             _selectedMetadata[table.DisplayName] = table.DisplayName + " (" + string.Join(", ", metadata.TableInfo.Columns.Select(x => x.Name + " " + x.DataType)) + ")";
             SchemaTextBox.Text = "方言：" + connection.DatabaseType + "\n" + string.Join("\n", _selectedMetadata.Values);

@@ -1034,7 +1034,7 @@ public partial class MainWindow : Window
         var tab = _currentQueryTab;
         if (tab is not null)
         {
-            window.SetContext(tab.ConnectionName, tab.SqlText);
+            window.SetContext(tab.ConnectionName, tab.SqlText, tab.DatabaseName);
         }
 
         window.Show(this);
