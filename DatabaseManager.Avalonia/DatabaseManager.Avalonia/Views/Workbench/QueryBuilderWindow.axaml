@@ -42,7 +42,7 @@
                 <WrapPanel Classes="row">
                     <TextBlock Text="关联" VerticalAlignment="Center" />
                     <ComboBox Name="LeftBox" MinWidth="200" />
-                    <ComboBox Name="JoinTypeBox" MinWidth="105">
+                    <ComboBox Name="JoinTypeBox" SelectedIndex="0" MinWidth="105">
                         <sys:String>INNER</sys:String>
                         <sys:String>LEFT</sys:String>
                     </ComboBox>
@@ -52,7 +52,7 @@
 
                 <WrapPanel Classes="row">
                     <TextBlock Text="字段条件" VerticalAlignment="Center" />
-                    <ComboBox Name="OperatorBox" MinWidth="105">
+                    <ComboBox Name="OperatorBox" SelectedIndex="0" MinWidth="105">
                         <sys:String>=</sys:String>
                         <sys:String>&lt;&gt;</sys:String>
                         <sys:String>&gt;</sys:String>
@@ -68,12 +68,12 @@
                     <TextBlock Text="组号" VerticalAlignment="Center" />
                     <TextBox Name="GroupIdBox" Width="60" Text="1" />
                     <TextBlock Text="组内" VerticalAlignment="Center" />
-                    <ComboBox Name="GroupLogicBox" MinWidth="105">
+                    <ComboBox Name="GroupLogicBox" SelectedIndex="0" MinWidth="105">
                         <sys:String>AND</sys:String>
                         <sys:String>OR</sys:String>
                     </ComboBox>
                     <TextBlock Text="组间" VerticalAlignment="Center" />
-                    <ComboBox Name="RootLogicBox" MinWidth="105">
+                    <ComboBox Name="RootLogicBox" SelectedIndex="0" MinWidth="105">
                         <sys:String>AND</sys:String>
                         <sys:String>OR</sys:String>
                     </ComboBox>

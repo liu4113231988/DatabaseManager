@@ -26,18 +26,25 @@ public sealed class QueryDesign
     public BuilderCondition? Where { get; set; }
     public List<BuilderField> OrderBy { get; set; } = new();
     public bool Descending { get; set; }
+    public string? ViewName { get; set; }
+    public string? ViewSchema { get; set; }
 }
 
 public static class VisualQueryBuilder
 {
     public static string Build(QueryDesign design, DatabaseType type, string? viewName = null, string? viewSchema = null)
     {
+        viewName ??= design.ViewName; viewSchema ??= design.ViewSchema;
         string Q(string value) => string.IsNullOrWhiteSpace(value) ? throw new ArgumentException("名称不能为空。") : SqlDialectHelper.QuoteIdentifier(type, value);
         string Qualified(string? schema, string name) => string.IsNullOrEmpty(schema) ? Q(name) : Q(schema) + "." + Q(name);
         if (design.Tables.Count == 0 || design.Fields.Count == 0) throw new ArgumentException("请选择表和输出字段。");
         var aliases = design.Tables.Select(t => t.Alias).ToHashSet(StringComparer.OrdinalIgnoreCase);
         if (aliases.Count != design.Tables.Count) throw new ArgumentException("表别名不能重复。");
-        string Col(string alias, string column) => aliases.Contains(alias) ? Q(alias) + "." + Q(column) : throw new ArgumentException("字段引用了不存在的表别名。");
+        var positions = design.Tables.Select((t,i) => (t.Alias,i)).ToDictionary(x => x.Alias, x => x.i, StringComparer.Ordinal);
+        foreach (var join in design.Joins)
+            if (!positions.TryGetValue(join.LeftAlias, out var left) || !positions.TryGetValue(join.RightAlias, out var right) || left >= right)
+                throw new ArgumentException("关联的左表必须是先加入的表，右表必须是之后加入的另一张表；不会省略此条件。");
+        string Col(string alias, string column) => positions.ContainsKey(alias) ? Q(alias) + "." + Q(column) : throw new ArgumentException("字段引用了不存在的表别名。");
         string Field(BuilderField f)
         {
             var value = Col(f.TableAlias, f.Column);
@@ -77,7 +84,9 @@ public static class VisualQueryBuilder
         if (design.Where is not null) sql += "\nWHERE " + Condition(design.Where, 0);
         if (design.Fields.Any(f => f.Aggregate.Length > 0) && design.Fields.Any(f => f.Aggregate.Length == 0))
             sql += "\nGROUP BY " + string.Join(", ", design.Fields.Where(f => f.Aggregate.Length == 0).Select(Field));
-        if (design.OrderBy.Count > 0) sql += "\nORDER BY " + string.Join(", ", design.OrderBy.Select(Field)) + (design.Descending ? " DESC" : " ASC");
+        if (type == DatabaseType.SqlServer && !string.IsNullOrWhiteSpace(viewName) && design.OrderBy.Count > 0)
+            throw new ArgumentException("SQL Server 视图定义不支持此 ORDER BY；请清空排序，在查询视图时再排序。");
+        if (design.OrderBy.Count > 0) sql += "\nORDER BY " + string.Join(", ", design.OrderBy.Select(f => Field(f) + (design.Descending ? " DESC" : " ASC")));
         return (string.IsNullOrWhiteSpace(viewName) ? "" : "CREATE VIEW " + Qualified(viewSchema, viewName) + " AS\n") + sql + ";";
     }
 }
@@ -104,6 +113,13 @@ public static class DataQualityProfiler
             {
                 format = "数值"; var sorted = numeric.Select(v => v.Number).Order().ToArray();
                 min = sorted[0].ToString(CultureInfo.InvariantCulture); max = sorted[^1].ToString(CultureInfo.InvariantCulture);
+                // Keep exact integer extrema; double conflates adjacent BIGINTs beyond 2^53.
+                if (nonNull.All(v => long.TryParse(v.Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out _)))
+                {
+                    var integers = nonNull.Select(v => long.Parse(v.Value!, CultureInfo.InvariantCulture));
+                    min = integers.Min().ToString(CultureInfo.InvariantCulture);
+                    max = integers.Max().ToString(CultureInfo.InvariantCulture);
+                }
                 double Quantile(double percentile) { double position = (sorted.Length - 1) * percentile; int low = (int)position, high = (int)Math.Ceiling(position); return sorted[low] + (sorted[high] - sorted[low]) * (position - low); }
                 double q1 = Quantile(.25), q3 = Quantile(.75), iqr = q3 - q1;
                 foreach (var v in numeric.Where(v => v.Number < q1 - 1.5 * iqr || v.Number > q3 + 1.5 * iqr)) findings.Add(new(v.v.Row, columns[col], "异常值（IQR）", v.v.Value));

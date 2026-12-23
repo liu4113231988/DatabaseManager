@@ -52,6 +52,36 @@ public static class P2SmokeHarness
                 throw new InvalidOperationException("Builder did not load the fixture columns: " + Status(queryWindow));
             await Click(queryWindow, "添加输出"); await Click(queryWindow, "预览 SQL"); await Click(queryWindow, "送入新查询标签");
             if (!sent.StartsWith("SELECT")) throw new Exception("Builder UI did not produce SQL."); await Capture(queryWindow, "query");
+            var field = queryWindow.FindControl<ComboBox>("FieldBox")!;
+            field.SelectedItem = "t1.id"; await Click(queryWindow,"添加排序");
+            field.SelectedItem = "t1.amount"; await Click(queryWindow,"添加排序");
+            queryWindow.FindControl<CheckBox>("DescendingBox")!.IsChecked = true;
+            await Click(queryWindow,"送入新查询标签");
+            var ordered = await query.ExecuteStandaloneAsync(item,sent);
+            if (!ordered.IsSuccess || ordered.Rows[0][0] != "2" || !sent.Contains(".\"amount\" DESC")) throw new Exception("Multi-key descending query returned the wrong order: " + sent);
+            queryWindow.FindControl<TextBox>("ViewNameBox")!.Text = "fixture_view";
+            field.SelectedItem = "t1.id";
+            queryWindow.FindControl<TextBox>("ValueBox")!.Text = "2"; await Click(queryWindow, "添加条件");
+            var file = Path.Combine(folder,"query-design.json"); await queryWindow.SaveDesignAsync(file, default);
+            var initialDesign = await File.ReadAllTextAsync(file);
+            queryWindow.FindControl<TextBox>("ViewNameBox")!.Text = "unrelated";
+            for (int n=0;n<15;n++) { await queryWindow.LoadDesignAsync(file, default); await queryWindow.SaveDesignAsync(file, default); }
+            if (await File.ReadAllTextAsync(file) != initialDesign) throw new Exception("Repeated design load/save was not stable.");
+            await Click(queryWindow,"送入新查询标签");
+            if (queryWindow.FindControl<TextBox>("ViewNameBox")!.Text != "fixture_view" || !sent.StartsWith("CREATE VIEW")) throw new Exception("Saved view destination not restored.");
+            var stale = initialDesign.Replace("\"amount\"", "\"no_longer_here\"");
+            if(stale == initialDesign) throw new Exception("Missing design fixture field.");
+            await File.WriteAllTextAsync(file,stale);
+            try { await queryWindow.LoadDesignAsync(file, default); throw new Exception("Accepted nonexistent order column."); }
+            catch (InvalidOperationException e) when(e.Message.Contains("no_longer_here")) { }
+            await queryWindow.SaveDesignAsync(file,default);
+            if(await File.ReadAllTextAsync(file)!=initialDesign) throw new Exception("Failed load discarded prior design.");
+            var oldDesign = System.Text.Json.Nodes.JsonNode.Parse(initialDesign)!.AsObject();
+            oldDesign.Remove("ViewName"); oldDesign.Remove("ViewSchema");
+            await File.WriteAllTextAsync(file, oldDesign.ToJsonString());
+            await queryWindow.LoadDesignAsync(file,default); await Click(queryWindow,"送入新查询标签");
+            if (!sent.StartsWith("SELECT") || !string.IsNullOrEmpty(queryWindow.FindControl<TextBox>("ViewNameBox")!.Text))
+                throw new Exception("Legacy design retained an unrelated view destination.");
             queryWindow.FindControl<TextBox>("DatabaseBox")!.Text += ".changed";
             await Click(queryWindow, "添加输出");
             if (queryWindow.FindControl<ComboBox>("FieldBox")!.ItemCount != 0 || !Status(queryWindow).Contains("请选择"))

@@ -21,10 +21,16 @@ internal static class P2FeatureChecks
         var sql = VisualQueryBuilder.Build(design, DatabaseType.Postgres, "test_view", "public");
         Check(sql.Contains("CREATE VIEW") && sql.Contains("LEFT JOIN") && sql.Contains("GROUP BY") && sql.Contains(" OR ") && sql.Contains("ORDER BY SUM"), "Query builder grouping, joins, view and sort.");
         Check(VisualQueryBuilder.Build(design, DatabaseType.MySql).Contains("CONVERT(X'"), "MySQL values use SQL-mode independent encoding.");
+        design.Joins.Add(new("LEFT", "c", "id", "o", "customer_id"));
+        Throws(() => VisualQueryBuilder.Build(design, DatabaseType.Sqlite), "Backward join must not be silently omitted.");
+        design.Joins.RemoveAt(1);
+        Throws(() => VisualQueryBuilder.Build(design, DatabaseType.SqlServer, "ordered_view"), "SQL Server ordered view rejected.");
         design.Joins.Clear(); Throws(() => VisualQueryBuilder.Build(design, DatabaseType.Postgres), "Disconnected join rejected.");
         var quoted = new QueryDesign { Tables = new() { new("a\"b", null, "t") }, Fields = new() { new("t", "x\"y") } };
         Check(VisualQueryBuilder.Build(quoted, DatabaseType.Postgres).Contains("\"a\"\"b\""), "Quoted identifiers escaped.");
 
+        var big = DataQualityProfiler.Analyze(["sequence"], [new string?[] { "9007199254740993" }, new string?[] { "9007199254740992" }], false);
+        Check(big.Columns.Single().Minimum == "9007199254740992" && big.Columns.Single().Maximum == "9007199254740993", "BIGINT limits retain exact adjacent integers.");
         var columns = new[] { "phone", "number", "name" };
         IReadOnlyList<IReadOnlyList<string?>> rows = new[] { new string?[] { "13812345678", "1", null }, new[] { "13812345678", "1", "" }, new[] { "13912345678", "2", "a" }, new[] { "13712345678", "2", "b" }, new[] { "13612345678", "100", "c" } };
         var quality = DataQualityProfiler.Analyze(columns, rows, true);

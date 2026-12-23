@@ -11,7 +11,12 @@ public sealed record TableSample(IReadOnlyList<string> Columns, IReadOnlyList<IR
 }
 public static class P2TableReader
 {
-    public static async Task<TableSample> ReadAsync(ConnectionItem connection, string table, string? schema, int limit, CancellationToken ct)
+    // Some providers (including SQLite) complete async reads synchronously. Do not run
+    // the potentially 100,000-row conversion loop on the window's Dispatcher thread.
+    public static Task<TableSample> ReadAsync(ConnectionItem connection, string table, string? schema, int limit, CancellationToken ct)
+        => Task.Run(() => ReadSampleAsync(connection, table, schema, limit, ct), ct);
+
+    private static async Task<TableSample> ReadSampleAsync(ConnectionItem connection, string table, string? schema, int limit, CancellationToken ct)
     {
         if (limit is < 1 or > 100000) throw new ArgumentException("采样上限为 1–100000 行。");
         var interpreter = DbInterpreterHelper.GetDbInterpreter(ConnectionHelper.ParseDatabaseType(connection.DatabaseType), ConnectionHelper.ToConnectionInfo(connection), new DbInterpreterOption { ThrowExceptionWhenErrorOccurs = true });
@@ -24,6 +29,7 @@ public static class P2TableReader
         var rows = new List<IReadOnlyList<string?>>(); long characters = 0;
         while (await reader.ReadAsync(ct))
         {
+            ct.ThrowIfCancellationRequested();
             if (rows.Count == limit) return new(columns, rows, true);
             if ((long)(rows.Count + 1) * reader.FieldCount > 2000000) throw new InvalidOperationException("样本超过 200 万单元格，请降低采样行数。");
             var values = new string?[reader.FieldCount];
