@@ -2602,25 +2602,11 @@ https://github.com/liu4113231988/DatabaseManager
     /// <summary>打开导入窗口并预填表信息（P1：表节点右键导入数据）。</summary>
     private async Task OpenImportWindowForTableAsync(DbObjectTreeNode node)
     {
-        if (_services is null || node.DbObject is not Table)
+        if (_services is null || node.DbObject is not Table table || FindConnectionNode(node)?.Connection is not { } profile)
             return;
 
         var importVm = _services.GetRequiredService<ImportViewModel>();
-        
-        // 预填充连接和表信息
-        var connectionNode = FindConnectionNode(node);
-        if (connectionNode?.Connection is not null)
-        {
-            await importVm.RefreshConnectionsAsync(_connectionLoading.Token);
-            // 选中对应连接
-            var conn = importVm.Connections.FirstOrDefault(c => 
-                string.Equals(c.Id, connectionNode.Connection.Id, StringComparison.OrdinalIgnoreCase));
-            if (conn is not null)
-            {
-                importVm.SelectedConnection = conn;
-            }
-        }
-
+        importVm.SetTarget(profile, node.DatabaseName ?? profile.Database, table.Schema, table.Name);
         var window = new ImportWindow(importVm);
         await window.ShowDialog<object?>(this);
     }

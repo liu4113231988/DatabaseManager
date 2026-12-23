@@ -32,9 +32,12 @@ public partial class ImportWindow : Window
         base.OnOpened(e);
         if (_vm is null) return;
 
-        ComboConnection.SelectionChanged += ComboConnection_SelectionChanged;
-        ComboTable.SelectionChanged += ComboTable_SelectionChanged;
-        _vm.PreviewColumns.CollectionChanged += (_, _) => RebuildPreviewColumns();
+        ComboConnection.ItemTemplate = new FuncDataTemplate<ConnectionItem>((item, _) =>
+            new TextBlock { Text = item?.Description ?? string.Empty });
+        ComboTable.ItemTemplate = new FuncDataTemplate<ExportTableItem>((item, _) =>
+            new TextBlock { Text = item?.DisplayName ?? string.Empty });
+        _vm.PreviewColumns.CollectionChanged += PreviewColumnsChanged;
+        RebuildPreviewColumns();
 
         await RefreshAsync();
     }
@@ -45,32 +48,16 @@ public partial class ImportWindow : Window
         base.OnClosed(e);
         if (_vm is null) return;
 
-        ComboConnection.SelectionChanged -= ComboConnection_SelectionChanged;
-        ComboTable.SelectionChanged -= ComboTable_SelectionChanged;
+        _vm.PreviewColumns.CollectionChanged -= PreviewColumnsChanged;
     }
 
     private async Task RefreshAsync()
     {
-        if (_vm is null || !await _vm.RefreshConnectionsAsync() || !IsVisible)
-            return;
-
-        LoadConnections();
+        if (_vm != null) await _vm.RefreshConnectionsAsync();
     }
 
-    private void LoadConnections()
-    {
-        if (_vm is null) return;
-        ComboConnection.ItemsSource = _vm.Connections;
-        ComboConnection.ItemTemplate = new FuncDataTemplate<ConnectionItem>((item, _) =>
-            new TextBlock { Text = item?.Description ?? string.Empty });
-
-        ComboConnection.SelectedItem = _vm.SelectedConnection;
-
-        // 目标表下拉模板。
-        ComboTable.ItemTemplate = new FuncDataTemplate<ExportTableItem>((item, _) =>
-            new TextBlock { Text = item?.DisplayName ?? string.Empty });
-        ComboTable.SelectedItem = _vm.SelectedTable;
-    }
+    private void PreviewColumnsChanged(object? sender, System.Collections.Specialized.NotifyCollectionChangedEventArgs e)
+        => RebuildPreviewColumns();
 
     private void RebuildPreviewColumns()
     {
@@ -91,18 +78,6 @@ public partial class ImportWindow : Window
                 CellTemplate = new FuncDataTemplate<DataRowItem>((row, _) => new TextBlock { Text = row?[column] }),
             });
         }
-    }
-
-    private void ComboConnection_SelectionChanged(object? sender, SelectionChangedEventArgs e)
-    {
-        if (_vm is null) return;
-        _vm.SelectedConnection = ComboConnection.SelectedItem as ConnectionItem;
-    }
-
-    private void ComboTable_SelectionChanged(object? sender, SelectionChangedEventArgs e)
-    {
-        if (_vm is null) return;
-        _vm.SelectedTable = ComboTable.SelectedItem as ExportTableItem;
     }
 
     private async void BtnBrowseFile_Click(object? sender, RoutedEventArgs e)

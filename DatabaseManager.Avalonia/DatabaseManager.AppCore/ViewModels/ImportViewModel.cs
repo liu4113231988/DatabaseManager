@@ -23,6 +23,16 @@ public partial class ImportViewModel : ToolViewModelBase
     /// <summary>快速切换连接时，淘汰过期的异步加载结果（竞态防护）。</summary>
     private int _loadTableVersion;
     private int _previewVersion;
+    private sealed record ImportTarget(string Id, string Route, string Database, string? Schema, string? Table);
+    private ImportTarget? _requested;
+
+    /// <summary>Bind a contextual wizard to the saved profile and the database/table chosen in its parent.</summary>
+    public void SetTarget(ConnectionItem profile, string database, string? schema, string? table)
+    {
+        if (string.IsNullOrWhiteSpace(profile.Id) || string.IsNullOrWhiteSpace(database))
+            throw new InvalidOperationException("无法验证导入目标，请重新选择连接和数据库。");
+        _requested = new(profile.Id, ScheduleConnectionBinding.Capture(profile), database, schema, table);
+    }
 
     /// <summary>全部已保存连接。</summary>
     public ObservableCollection<ConnectionItem> Connections { get; } = new();
@@ -95,15 +105,37 @@ public partial class ImportViewModel : ToolViewModelBase
     public Task<bool> RefreshConnectionsAsync(CancellationToken cancellationToken = default)
     {
         var previousId = SelectedConnection?.Id;
+        if (_requested is { } current && SelectedTable is { IsView: false } chosen && SelectedConnection?.Database == current.Database)
+            _requested = current with { Table = chosen.Name, Schema = chosen.Schema };
 
         return RefreshConnectionListAsync(_connectionService, Connections, () =>
         {
-            SelectedConnection = Connections.FirstOrDefault(c => c.Id == previousId) ?? Connections.FirstOrDefault();
+            if (_requested is { } target)
+            {
+                var matches = Connections.Where(c => ScheduleConnectionBinding.Matches(c, target.Id, target.Route)).Take(2).ToArray();
+                Connections.Clear();
+                if (matches.Length != 1)
+                {
+                    SelectedConnection = null;
+                    StatusMessage = "原连接配置已变更或无法唯一定位，不会改用其他连接。请关闭并重新选择目标。";
+                    return;
+                }
+                var exact = matches[0].Clone();
+                exact.Database = target.Database;
+                Connections.Add(exact);
+                SelectedConnection = exact;
+            }
+            else
+            {
+                SelectedConnection = previousId is null ? Connections.FirstOrDefault() : Connections.FirstOrDefault(c => c.Id == previousId);
+                if (previousId is not null && SelectedConnection is null) StatusMessage = "原目标连接已删除，请重新选择。";
+            }
         }, cancellationToken);
     }
 
     partial void OnSelectedConnectionChanged(ConnectionItem? value)
     {
+        SelectedTable = null; Tables.Clear();
         _ = LoadTablesAsync(value);
     }
 
@@ -186,6 +218,13 @@ public partial class ImportViewModel : ToolViewModelBase
                 Tables.Add(table);
             }
             StatusMessage = $"已加载 {Tables.Count} 个对象。";
+            if (_requested is { Table: not null } requested)
+            {
+                var matches = Tables.Where(t => !t.IsView && t.Name == requested.Table
+                    && (t.Schema ?? "") == (requested.Schema ?? "")).Take(2).ToArray();
+                SelectedTable = matches.Length == 1 ? matches[0] : null;
+                if (SelectedTable is null) StatusMessage = "未找到原来选择的目标表，请核对目标。";
+            }
         }
         catch (Exception ex)
         {
@@ -378,19 +417,28 @@ public partial class ImportViewModel : ToolViewModelBase
             }
         }
 
-        IsBusy = true;
-        StatusMessage = string.Empty;
-        Logs.Clear();
-        ErrorRows.Clear();
-        HasErrors = false;
-
-        var connection = SelectedConnection;
+        var selected = SelectedConnection;
+        var connection = selected.Clone();
         var table = SelectedTable;
         var filePath = FilePath;
         var firstRowIsColumnName = FirstRowIsColumnName;
         var encoding = SelectedEncoding;
         var skipRows = SkipRows;
         var continueOnInvalidRows = ContinueOnInvalidRows;
+        IsBusy = true;
+        if (_requested is { } target)
+        {
+            ConnectionItem? saved;
+            try { saved = await _connectionService.GetConnectionByIdAsync(target.Id); }
+            catch (Exception) { IsBusy = false; StatusMessage = "无法核对已保存的连接，不会导入。"; return; }
+            if (saved is null || !ScheduleConnectionBinding.Matches(saved, target.Id, target.Route) ||
+                !ReferenceEquals(selected, SelectedConnection) || !ReferenceEquals(table, SelectedTable) ||
+                connection.Database != target.Database || !Tables.Contains(table))
+            { IsBusy = false; StatusMessage = "目标表或连接配置已变更，不会导入。请重新打开目标。"; return; }
+            connection = saved.Clone(); connection.Database = target.Database;
+        }
+        StatusMessage = string.Empty;
+        Logs.Clear(); ErrorRows.Clear(); HasErrors = false;
 
         AppendLog($"连接：{connection.Description}");
         AppendLog($"目标表：{table.DisplayName}");

@@ -8,9 +8,11 @@ namespace DatabaseManager.Avalonia.Views.Workbench;
 public sealed partial class AiSqlWindow : Window
 {
     private readonly WorkbenchSupport _shell;
+    private int _requestVersion;
+    private string? _answer;
     private readonly Dictionary<string, string> _selectedMetadata = new();
 
-    public AiSqlWindow(IServiceProvider services, string? connectionName = null, string? database = null)
+    public AiSqlWindow(IServiceProvider services, string? connectionName = null, string? database = null, HttpMessageHandler? transport = null)
     {
         InitializeComponent();
         _shell = new WorkbenchSupport
@@ -21,17 +23,23 @@ public sealed partial class AiSqlWindow : Window
             InitialConnection = connectionName, InitialDatabase = database
         };
 
+        void InvalidateAnswer()
+        {
+            _requestVersion++; _answer = null; CopyButton.IsEnabled = false;
+            ConsentBox.IsChecked = false; _shell.ClearPreview();
+        }
+        InvalidateAnswer();
         _shell.ContextCleared += () =>
         {
-            _selectedMetadata.Clear(); SchemaTextBox.Text = ""; ConsentBox.IsChecked = false; _shell.ClearPreview();
+            _selectedMetadata.Clear(); SchemaTextBox.Text = ""; InvalidateAnswer();
         };
         foreach (var input in new[] { EndpointBox, ModelBox, KeyEnvBox, RequestBox, SqlBox, SchemaTextBox })
-            WorkbenchSupport.WatchText(input, () => ConsentBox.IsChecked = false);
-        ModeBox.SelectionChanged += (_, _) => ConsentBox.IsChecked = false;
+            WorkbenchSupport.WatchText(input, InvalidateAnswer);
+        ModeBox.SelectionChanged += (_, _) => InvalidateAnswer();
         _shell.Bind(AddMetadataButton, async ct =>
         {
             var connection = _shell.Connection; var table = _shell.Table;
-            var metadata = await _shell.Edits.GetTableMetadataAsync(connection.Name, connection.Database, table.Name, table.Schema, ct);
+            var metadata = await _shell.Edits.GetTableMetadataAsync(connection, table.Name, table.Schema, ct);
             ct.ThrowIfCancellationRequested();
             if (!metadata.IsSuccess) throw new InvalidOperationException(metadata.ErrorMessage);
             _selectedMetadata[table.DisplayName] = table.DisplayName + " (" + string.Join(", ", metadata.TableInfo.Columns.Select(x => x.Name + " " + x.DataType)) + ")";
@@ -50,9 +58,20 @@ public sealed partial class AiSqlWindow : Window
         _shell.Bind(AskButton, async ct =>
         {
             if (ConsentBox.IsChecked != true) throw new InvalidOperationException("请先确认允许发送所选内容。");
-            _shell.SetOutput(await AiSqlAssistant.AskAsync(Settings(), ModeBox.SelectedItem?.ToString() ?? "生成 SQL", RequestBox.Text ?? "", SqlBox.Text ?? "", SchemaTextBox.Text ?? "", ct));
+            int version = ++_requestVersion; _answer = null; CopyButton.IsEnabled = false; _shell.ClearPreview();
+            var answer = await AiSqlAssistant.AskAsync(Settings(), ModeBox.SelectedItem?.ToString() ?? "生成 SQL",
+                RequestBox.Text ?? "", SqlBox.Text ?? "", SchemaTextBox.Text ?? "", ct, transport);
+            ct.ThrowIfCancellationRequested();
+            if (version != _requestVersion || !IsVisible) return;
+            _answer = answer; _shell.SetOutput(answer); CopyButton.IsEnabled = true;
         });
-        CopyButton.Click += async (_, _) => { if (Clipboard is not null) await Clipboard.SetTextAsync(OperationOutput.Text ?? ""); };
+        CopyButton.Click += async (_, _) =>
+        {
+            if (_answer is not { } answer) return;
+            if (Clipboard is not { } clipboard) { _shell.SetStatus("剪贴板不可用。"); return; }
+            try { await clipboard.SetTextAsync(answer); }
+            catch (Exception) { _shell.SetStatus("未能复制当前回答，请重试。"); }
+        };
         _shell.Initialize();
     }
 

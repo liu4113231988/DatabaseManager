@@ -450,6 +450,9 @@ public partial class UserManagementWindow : Window
         if (_writeInProgress || context != _contextVersion)
             return;
 
+        var id = connection.Id;
+        if (string.IsNullOrWhiteSpace(id)) { TxtGrants.Text = "无法验证所选连接，不会执行。"; return; }
+        var route = ScheduleConnectionBinding.Capture(connection);
         _writeInProgress = true;
         try
         {
@@ -459,7 +462,15 @@ public partial class UserManagementWindow : Window
             if (!confirm || context != _contextVersion)
                 return;
 
-            var (success, error) = await _userService.ExecuteAsync(connection, sql, databaseName: databaseName);
+            var saved = await _connectionService.GetConnectionByIdAsync(id);
+            if (context != _contextVersion || !IsVisible) return;
+            if (saved is null || !ScheduleConnectionBinding.Matches(saved, id, route))
+            {
+                ResetContext(); CmbConnection.SelectedItem = null;
+                TxtGrants.Text = "连接配置已变更，未执行操作。请重新打开并核对连接。";
+                return;
+            }
+            var (success, error) = await _userService.ExecuteAsync(saved.Clone(), sql, databaseName: databaseName);
             if (context != _contextVersion)
                 return;
 
@@ -472,6 +483,11 @@ public partial class UserManagementWindow : Window
             {
                 await ShowErrorAsync(hasPassword ? "执行失败，请检查数据库权限和密码规则。" : $"执行失败：{error}");
             }
+        }
+        catch (Exception)
+        {
+            // Never include credential-bearing DDL or provider diagnostics in this fallback.
+            if (context == _contextVersion) TxtGrants.Text = "无法核对连接或完成操作，请刷新后核对实际状态。";
         }
         finally
         {

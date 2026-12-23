@@ -76,7 +76,30 @@ internal static class P2FeatureChecks
             var dbf = Path.Combine(folder, "input.dbf"); WriteDbf(dbf);
             var csv = Path.Combine(folder, "snapshot.csv");
             Check(await ExternalImportSource.SnapshotDbfAsync(dbf, csv, "UTF-8", default) == 2, "DBF snapshot row count.");
-            var content = await File.ReadAllTextAsync(csv); Check(content.Contains("alpha") && content.Contains("beta"), "DBF values preserved.");
+            var content = await File.ReadAllTextAsync(csv);
+            Check(content.Contains("\"  alpha\"") && content.Contains("beta"), "DBF C columns preserve leading spaces.");
+            var bad = Path.Combine(folder, "bad.dbf"); var invalid = await File.ReadAllBytesAsync(dbf); invalid[96] = 0;
+            await File.WriteAllBytesAsync(bad, invalid);
+            try { await ExternalImportSource.SnapshotDbfAsync(bad, csv, "UTF-8", default); throw new Exception("Expected invalid header terminator."); }
+            catch (ArgumentException) { Check(await File.ReadAllTextAsync(csv)==content, "Failed DBF read must preserve output."); }
+            if (Environment.GetEnvironmentVariable("DBM_TEST_SQLITE_ODBC_DRIVER") is { Length: > 0 } driver)
+            {
+                var cs = new System.Data.Odbc.OdbcConnectionStringBuilder { Driver = driver };
+                cs["Database"] = Path.Combine(folder,"odbc-test.sqlite");
+                using (var db = new System.Data.Odbc.OdbcConnection(cs.ConnectionString))
+                {
+                    await db.OpenAsync();
+                    using var create = db.CreateCommand(); create.CommandText = "CREATE TABLE sample(id INTEGER, caption TEXT, observed DATETIME)"; await create.ExecuteNonQueryAsync();
+                    create.CommandText = "INSERT INTO sample VALUES(1,'  alpha','2026-01-02 03:04:05.123'),(2,'comma,value','2026-01-02 03:04:05.456')"; await create.ExecuteNonQueryAsync();
+                }
+                var odbcRows = await ExternalImportSource.SnapshotOdbcAsync(cs.ConnectionString, "SELECT id, caption FROM sample ORDER BY id", csv, default);
+                var lines = await File.ReadAllLinesAsync(csv);
+                Check(odbcRows==2 && lines.Length==3 && lines[1]=="\"1\",\"  alpha\"" && lines[2]=="\"2\",\"comma,value\"", "Real SQLite ODBC driver snapshot.");
+                await ExternalImportSource.SnapshotOdbcAsync(cs.ConnectionString, "SELECT observed FROM sample ORDER BY id", csv, default);
+                var timestamps = await File.ReadAllLinesAsync(csv);
+                Check(timestamps[1].Contains("03:04:05.123") && timestamps[2].Contains("03:04:05.456"), "ODBC fractional seconds must survive CSV snapshot.");
+                Console.WriteLine("Real SQLite ODBC snapshot passed: header, rows, leading spaces, fractional seconds and CSV escaping.");
+            }
             if (Environment.GetEnvironmentVariable("DBM_TEST_ODBC") == "1")
             {
                 var odbc = new System.Data.Odbc.OdbcConnectionStringBuilder { Driver = "Microsoft Access dBASE Driver (*.dbf, *.ndx, *.mdx)" }; odbc["Dbq"] = folder;
@@ -156,7 +179,7 @@ internal static class P2FeatureChecks
         using var stream = File.Create(path); using var writer = new BinaryWriter(stream);
         var header = new byte[32]; header[0] = 3; BitConverter.GetBytes(2).CopyTo(header, 4); BitConverter.GetBytes((ushort)97).CopyTo(header, 8); BitConverter.GetBytes((ushort)17).CopyTo(header, 10); writer.Write(header);
         foreach (var f in new[] { ("name", 'C', 12), ("id", 'N', 4) }) { var field = new byte[32]; Encoding.ASCII.GetBytes(f.Item1).CopyTo(field, 0); field[11] = (byte)f.Item2; field[16] = (byte)f.Item3; writer.Write(field); }
-        writer.Write((byte)13); writer.Write(Encoding.ASCII.GetBytes(" " + "alpha".PadRight(12) + "1".PadLeft(4))); writer.Write(Encoding.ASCII.GetBytes(" " + "beta".PadRight(12) + "2".PadLeft(4))); writer.Write((byte)26);
+        writer.Write((byte)13); writer.Write(Encoding.ASCII.GetBytes(" " + "  alpha".PadRight(12) + "1".PadLeft(4))); writer.Write(Encoding.ASCII.GetBytes(" " + "beta".PadRight(12) + "2".PadLeft(4))); writer.Write((byte)26);
     }
     private sealed class FakeAiHandler : HttpMessageHandler
     {

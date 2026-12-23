@@ -98,6 +98,7 @@ public static class P2SmokeHarness
             if (!Status(mask).Contains("先重新生成") || grid.ItemsSource != null) throw new Exception("Stale masked data remained exportable.");
             mask.Close();
             await ToolScopeSmokeChecks.RunAsync(item, connections, query, folder, services);
+            await ToolImportRouteChecks.RunAsync(item, folder);
             var dashboards = new FixtureDashboard(); dashboards.Save(new DashboardChart { Name = "金额分析", ConnectionName = item.Name, Database = item.Database, Sql = "SELECT phone, amount FROM sample", XColumn = "phone", YColumns = new() { "gross" }, CalculatedFields = new() { new() { Name = "gross", Expression = "[amount]*1.2" } } });
             dashboards.Save(new DashboardChart { Name = "联动分析", ConnectionName = item.Name, Sql = "SELECT phone, amount FROM sample", XColumn = "phone", YColumns = new() { "amount" } });
             dashboards.Save(new DashboardChart { Name = "第二页图表", Page = "第二页", ConnectionName = item.Name, Sql = "SELECT phone, amount FROM sample", XColumn = "phone", YColumns = new() { "amount" } });

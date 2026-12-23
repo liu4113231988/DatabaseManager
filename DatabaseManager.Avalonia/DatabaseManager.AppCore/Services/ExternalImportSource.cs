@@ -9,6 +9,7 @@ namespace DatabaseManager.AppCore.Services;
 public static class ExternalImportSource
 {
 #if !DATABASE_MANAGER_AOT
+    public static bool SupportsOdbc => true;
     public static string AccessConnectionString(string path, string driver)
     {
         if (!File.Exists(path) || !new[] { ".mdb", ".accdb" }.Contains(Path.GetExtension(path).ToLowerInvariant())) throw new ArgumentException("请选择有效的 Access 文件。");
@@ -33,34 +34,52 @@ public static class ExternalImportSource
             {
                 await using var writer = new StreamWriter(temp, false, new UTF8Encoding(true));
                 var names = Enumerable.Range(0, reader.FieldCount).Select(reader.GetName).ToArray();
-                if (names.Distinct(StringComparer.OrdinalIgnoreCase).Count() != names.Length) throw new ArgumentException("源查询存在同名列，请设置唯一别名。");
+                if (names.Length == 0 || names.Any(string.IsNullOrWhiteSpace) || names.Distinct(StringComparer.OrdinalIgnoreCase).Count() != names.Length)
+                    throw new ArgumentException("源查询需要非空且唯一的列名，请为表达式或同名列设置别名。");
                 await writer.WriteLineAsync(Csv(names)); int rows = 0;
                 while (await reader.ReadAsync(ct))
                 {
                     if (++rows > 1000000) throw new InvalidOperationException("单个快照最多 100 万行，请按主键范围拆分源查询。");
-                    await writer.WriteLineAsync(Csv(Enumerable.Range(0, reader.FieldCount).Select(i => reader.IsDBNull(i) ? "" : reader.GetValue(i) is byte[] bytes ? "0x" + Convert.ToHexString(bytes) : Convert.ToString(reader.GetValue(i), CultureInfo.InvariantCulture) ?? "")));
+                    await writer.WriteLineAsync(Csv(Enumerable.Range(0, reader.FieldCount).Select(i => FormatSnapshotValue(reader.GetValue(i)))));
                 }
                 await writer.FlushAsync(ct); await writer.DisposeAsync(); ct.ThrowIfCancellationRequested(); File.Move(temp, path, true); return rows;
             }
             finally { if (File.Exists(temp)) File.Delete(temp); }
         }, ct);
     }
+    private static string FormatSnapshotValue(object value) => value switch
+    {
+        DBNull => string.Empty, // CSV import uses its documented empty/NULL semantics.
+        byte[] bytes => "0x" + Convert.ToHexString(bytes),
+        DateTime stamp => stamp.ToString("O", CultureInfo.InvariantCulture),
+        DateTimeOffset stamp => stamp.ToString("O", CultureInfo.InvariantCulture),
+        TimeSpan duration => duration.ToString("c", CultureInfo.InvariantCulture),
+        _ => Convert.ToString(value, CultureInfo.InvariantCulture) ?? string.Empty
+    };
 #else
+    public static bool SupportsOdbc => false;
     public static string AccessConnectionString(string path, string driver)
         => throw new NotSupportedException("ODBC Access import is not supported in the Native AOT preview.");
 
     public static Task<int> SnapshotOdbcAsync(string connectionString, string select, string path, CancellationToken ct)
         => throw new NotSupportedException("ODBC snapshots are not supported in the Native AOT preview.");
 #endif
-    public static async Task<int> SnapshotDbfAsync(string input, string output, string encodingName, CancellationToken ct)
+    public static Task<int> SnapshotDbfAsync(string input, string output, string encodingName, CancellationToken ct) =>
+        Task.Run(() => SnapshotDbf(input, output, encodingName, ct), ct);
+
+    private static int SnapshotDbf(string input, string output, string encodingName, CancellationToken ct)
     {
+        ct.ThrowIfCancellationRequested();
+        if (string.Equals(Path.GetFullPath(input), Path.GetFullPath(output),
+            OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
+            throw new ArgumentException("快照不能覆盖源 DBF。");
         Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
         var encoding = Encoding.GetEncoding(encodingName, EncoderFallback.ExceptionFallback, DecoderFallback.ExceptionFallback);
-        await using var stream = File.OpenRead(input); using var reader = new BinaryReader(stream, encoding, true);
+        using var stream = File.OpenRead(input); using var reader = new BinaryReader(stream, encoding, true);
         var header = reader.ReadBytes(32);
         if (header.Length != 32 || header[0] is not (0x03 or 0x83)) throw new ArgumentException("仅支持 dBASE III DBF；FoxPro/其他版本请通过 ODBC 导入。");
         int count = BitConverter.ToInt32(header, 4), headerLength = BitConverter.ToUInt16(header, 8), recordLength = BitConverter.ToUInt16(header, 10);
-        if (count < 0 || count > 1000000 || headerLength < 33 || recordLength < 2 || (long)headerLength + (long)count * recordLength > stream.Length) throw new ArgumentException("DBF 头或记录长度无效。");
+        if (count < 0 || count > 1000000 || headerLength < 33 || (headerLength - 33) % 32 != 0 || recordLength < 2 || (long)headerLength + (long)count * recordLength > stream.Length) throw new ArgumentException("DBF 头或记录长度无效。");
         var fields = new List<(string Name, char Type, int Length)>();
         while (stream.Position < headerLength - 1)
         {
@@ -72,28 +91,31 @@ public static class ExternalImportSource
             fields.Add((name, type, field[16]));
         }
         if (fields.Count == 0 || fields.Sum(f => f.Length) + 1 != recordLength || fields.Select(f => f.Name).Distinct(StringComparer.OrdinalIgnoreCase).Count() != fields.Count) throw new ArgumentException("DBF 列布局无效。");
-        stream.Position = headerLength;
+        if (reader.ReadByte() != 0x0D || stream.Position != headerLength)
+            throw new ArgumentException("DBF 字段描述结束标记无效。");
         var temp = output + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {
-            await using var writer = new StreamWriter(temp, false, new UTF8Encoding(true));
-            await writer.WriteLineAsync(Csv(fields.Select(f => f.Name))); int written = 0;
+            using var writer = new StreamWriter(temp, false, new UTF8Encoding(true));
+            writer.WriteLine(Csv(fields.Select(f => f.Name))); int written = 0;
             for (int r = 0; r < count; r++)
             {
                 ct.ThrowIfCancellationRequested(); var record = reader.ReadBytes(recordLength);
+                if (record.Length != recordLength) throw new EndOfStreamException("DBF 记录不完整。");
                 if (record[0] == '*') continue;
                 if (record[0] != ' ') throw new ArgumentException("DBF 记录标记无效。");
                 int pos = 1; var values = new List<string>();
                 foreach (var f in fields)
                 {
-                    var value = encoding.GetString(record, pos, f.Length).Trim(); pos += f.Length;
+                    var raw = encoding.GetString(record, pos, f.Length); pos += f.Length;
+                    var value = f.Type == 'C' ? raw.TrimEnd(' ') : raw.Trim();
                     if (f.Type == 'D' && value.Length > 0) value = DateTime.ParseExact(value, "yyyyMMdd", CultureInfo.InvariantCulture).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
                     if (f.Type == 'L') value = value.ToUpperInvariant() switch { "Y" or "T" => "true", "N" or "F" => "false", "?" or "" => "", _ => throw new ArgumentException("DBF 布尔值无效。") };
                     values.Add(value);
                 }
-                await writer.WriteLineAsync(Csv(values)); written++;
+                writer.WriteLine(Csv(values)); written++;
             }
-            await writer.FlushAsync(ct); await writer.DisposeAsync(); ct.ThrowIfCancellationRequested(); File.Move(temp, output, true); return written;
+            writer.Dispose(); ct.ThrowIfCancellationRequested(); File.Move(temp, output, true); return written;
         }
         finally { if (File.Exists(temp)) File.Delete(temp); }
     }

@@ -20,14 +20,14 @@
                     <!-- 连接 -->
                     <Grid ColumnDefinitions="110,*">
                         <TextBlock Grid.Column="0" Text="连接" VerticalAlignment="Center" />
-                        <ComboBox x:Name="ComboConnection" Grid.Column="1" HorizontalAlignment="Stretch" IsEnabled="{Binding !IsBusy}" />
+                        <ComboBox x:Name="ComboConnection" ItemsSource="{Binding Connections}" SelectedItem="{Binding SelectedConnection, Mode=TwoWay}" Grid.Column="1" HorizontalAlignment="Stretch" IsEnabled="{Binding !IsBusy}" />
                     </Grid>
 
                     <!-- 目标表 -->
                     <Grid ColumnDefinitions="110,*">
                         <TextBlock Grid.Column="0" Text="目标表" VerticalAlignment="Center" />
                         <ComboBox x:Name="ComboTable" Grid.Column="1" HorizontalAlignment="Stretch"
-                                       ItemsSource="{Binding Tables}" />
+                                       ItemsSource="{Binding Tables}" SelectedItem="{Binding SelectedTable, Mode=TwoWay}" />
                     </Grid>
 
                     <!-- 文件路径 -->
