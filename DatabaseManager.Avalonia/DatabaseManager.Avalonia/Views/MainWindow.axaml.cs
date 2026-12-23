@@ -480,13 +480,7 @@ public partial class MainWindow : Window
         searchVm.SearchCommand.Execute(null); // 打开即搜索
         await window.ShowDialog<object?>(this);
 
-        var result = window.SelectedItemResult;
-        if (result is null)
-        {
-            return;
-        }
-
-        await LocateNodeInTreeAsync(result);
+        await HandleSearchResultAsync(window, vm);
     }
 
     private void RunningTasks_Click(object? sender, RoutedEventArgs e)
@@ -1140,55 +1134,38 @@ public partial class MainWindow : Window
                 ? activeConnectionName
                 : searchableNames[0];
 
-            searchVm.SetConnections(
-                searchableNames,
-                defaultName,
-                string.Equals(defaultName, activeConnectionName, StringComparison.Ordinal) ? vm.CurrentDatabase : null,
-                string.Equals(defaultName, activeConnectionName, StringComparison.Ordinal) ? vm.CurrentSchema : null);
-
-            // 限定为当前选中的数据库 / Schema，避免界面范围提示与实际查询不一致。
-            searchVm.StatusMessage = string.IsNullOrEmpty(vm.CurrentDatabase) || defaultName != activeConnectionName
+            // CurrentDatabase/Schema belong to the browser's selected connection. A tab on
+            // another connection must only contribute its own database, never that schema.
+            var browserScope = string.Equals(defaultName, vm.SelectedConnection?.Name, StringComparison.Ordinal);
+            var database = browserScope ? vm.CurrentDatabase :
+                defaultName == vm.SelectedQueryTab?.ConnectionName ? vm.SelectedQueryTab.DatabaseName : null;
+            var schema = browserScope ? vm.CurrentSchema : null;
+            searchVm.SetConnections(searchableNames, defaultName, database, schema);
+            searchVm.StatusMessage = string.IsNullOrEmpty(database)
                 ? $"将在连接「{defaultName}」下搜索..."
-                : string.IsNullOrEmpty(vm.CurrentSchema)
-                    ? $"将在连接「{defaultName}」的数据库「{vm.CurrentDatabase}」下搜索..."
-                    : $"将在连接「{defaultName}」的数据库「{vm.CurrentDatabase}」和 Schema「{vm.CurrentSchema}」下搜索...";
+                : string.IsNullOrEmpty(schema)
+                    ? $"将在连接「{defaultName}」的数据库「{database}」下搜索..."
+                    : $"将在连接「{defaultName}」的数据库「{database}」和 Schema「{schema}」下搜索...";
         }
 
         var window = new SearchWindow(searchVm);
         await window.ShowDialog<object?>(this);
 
-        var result = window.SelectedItemResult;
-        if (result is null)
-            return;
+        await HandleSearchResultAsync(window, vm);
+    }
 
-        var locatedNode = await LocateNodeInTreeAsync(result);
-
+    private async Task HandleSearchResultAsync(SearchWindow window, MainWindowViewModel vm)
+    {
+        if (window.SelectedItemResult is not { } result) return;
         if (window.GenerateSelectRequested)
+            vm.OpenSearchSelectDraft(result);
+        else
         {
-            if (locatedNode?.DbObject is Table or View)
-            {
-                vm.GenerateSelectScript(locatedNode);
-                return;
-            }
-
-            // 树中未找到对应节点（尚未加载等）时，按搜索结果直接构造对象生成 SELECT。
-            DatabaseObject obj = result.Kind == SearchObjectKind.View
-                ? new View { Name = result.Name, Schema = result.Schema }
-                : new Table { Name = result.Name, Schema = result.Schema };
-
-            vm.GenerateSelectScript(new DbObjectTreeNode
-            {
-                Name = result.Name,
-                Text = result.FullName,
-                NodeType = DbObjectTreeNodeType.DbObject,
-                DbObject = obj,
-                DatabaseName = result.DatabaseName,
-                Schema = result.Schema,
-            });
-        }
-        else if (locatedNode is null)
-        {
-            SetQueryStatus($"未能在对象树中定位「{result.DisplayText}」，请确认该连接已展开加载。");
+            // The inline filter hides unloaded branches, including the requested destination.
+            if (!string.IsNullOrWhiteSpace(TreeFilterBox.Text)) TreeFilterBox.Text = string.Empty;
+            StopTreeFilterDebounce();
+            vm.ObjectsExplorer.ClearTreeFilter();
+            await LocateNodeInTreeAsync(result);
         }
     }
 
@@ -1256,12 +1233,17 @@ public partial class MainWindow : Window
             return null;
         }
 
+        if (!item.MatchesProfile(connectionNode.Connection))
+        {
+            SetQueryStatus("搜索结果的连接配置已更改，请重新搜索。");
+            return null;
+        }
         await ExpandContainerAsync(connectionNode);
 
         // 数据库节点
         var dbNode = connectionNode.Children.FirstOrDefault(c =>
             c.NodeType == DbObjectTreeNodeType.Database &&
-            string.Equals(c.Name, item.DatabaseName, StringComparison.OrdinalIgnoreCase));
+            string.Equals(c.Name, item.DatabaseName, StringComparison.Ordinal));
 
         if (dbNode is null)
         {
@@ -1269,6 +1251,15 @@ public partial class MainWindow : Window
             return null;
         }
 
+        try
+        {
+            await vm.ObjectsExplorer.LoadDatabaseChildrenAsync(dbNode, connectionNode.Name);
+        }
+        catch (Exception ex)
+        {
+            SetQueryStatus($"无法加载数据库「{item.DatabaseName}」：{ex.Message}");
+            return null;
+        }
         await ExpandContainerAsync(dbNode);
 
         // 多 Schema 数据库（Postgres/Kingbase 等）存在 Schema 层；单层结构直接是类型文件夹。
@@ -1277,12 +1268,17 @@ public partial class MainWindow : Window
         {
             var schemaNode = dbNode.Children.FirstOrDefault(c =>
                 c.NodeType == DbObjectTreeNodeType.Schema &&
-                string.Equals(c.Name, item.Schema, StringComparison.OrdinalIgnoreCase));
+                string.Equals(c.Name, item.Schema, StringComparison.Ordinal));
 
             if (schemaNode is not null)
             {
                 await ExpandContainerAsync(schemaNode);
                 schemaParent = schemaNode;
+            }
+            else if (dbNode.Children.Any(n => n.NodeType == DbObjectTreeNodeType.Schema))
+            {
+                SetQueryStatus($"未在数据库「{item.DatabaseName}」中找到 Schema「{item.Schema}」。");
+                return null;
             }
         }
 
@@ -1319,15 +1315,7 @@ public partial class MainWindow : Window
 
         await ExpandContainerAsync(folderNode);
 
-        // 对象节点（优先 名称+Schema 匹配，退化为仅名称匹配）。
-        var objectNode = folderNode.Children.FirstOrDefault(c =>
-            c.NodeType == DbObjectTreeNodeType.DbObject &&
-            string.Equals(c.Name, item.Name, StringComparison.OrdinalIgnoreCase) &&
-            (string.IsNullOrEmpty(item.Schema) ||
-             string.Equals(c.Schema, item.Schema, StringComparison.OrdinalIgnoreCase)))
-            ?? folderNode.Children.FirstOrDefault(c =>
-                c.NodeType == DbObjectTreeNodeType.DbObject &&
-                string.Equals(c.Name, item.Name, StringComparison.OrdinalIgnoreCase));
+        var objectNode = item.FindRelationOrObject(folderNode.Children);
 
         if (objectNode is null)
         {
@@ -1336,15 +1324,16 @@ public partial class MainWindow : Window
         }
 
         var target = objectNode;
-        await ExpandContainerAsync(objectNode);
 
         // 列结果：继续深入 Columns 子文件夹定位列子节点。
         if (item.Kind == SearchObjectKind.Column)
         {
+            await ExpandContainerAsync(objectNode);
             var columnsFolder = objectNode.Children.FirstOrDefault(c =>
                 c.NodeType == DbObjectTreeNodeType.ChildFolder &&
                 string.Equals(c.Name, "Columns", StringComparison.OrdinalIgnoreCase));
 
+            target = null;
             if (columnsFolder is not null)
             {
                 try
@@ -1360,8 +1349,16 @@ public partial class MainWindow : Window
 
                 target = columnsFolder.Children.FirstOrDefault(c =>
                     c.NodeType == DbObjectTreeNodeType.ChildObject &&
-                    string.Equals(c.Name, item.Name, StringComparison.OrdinalIgnoreCase)) ?? objectNode;
+                    string.Equals(c.Name, item.Name, StringComparison.Ordinal));
             }
+        }
+
+        if (target is null || !connectionNode.IsConnectionActive || !item.MatchesProfile(connectionNode.Connection) ||
+            !ReferenceEquals(vm.ObjectsExplorer.FindConnectionNode(item.ConnectionName), connectionNode) ||
+            !IsCurrentTreePath(target, connectionNode))
+        {
+            SetQueryStatus($"「{item.DisplayText}」已不存在或对象树已刷新，未定位。");
+            return null;
         }
 
         ObjectsTree.SelectedItem = target;
@@ -1379,6 +1376,13 @@ public partial class MainWindow : Window
         });
 
         return target;
+    }
+
+    private static bool IsCurrentTreePath(DbObjectTreeNode target, DbObjectTreeNode root)
+    {
+        for (var node = target; !ReferenceEquals(node, root); node = node.Parent)
+            if (node.Parent is null || !node.Parent.Children.Contains(node)) return false;
+        return true;
     }
 
     /// <summary>等待 TreeViewItem 容器生成并展开（容器可能因虚拟化延迟出现，轮询等待）。</summary>

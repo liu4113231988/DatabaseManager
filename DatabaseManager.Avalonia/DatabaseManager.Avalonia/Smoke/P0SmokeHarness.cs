@@ -83,6 +83,39 @@ public static class P0SmokeHarness
                 await Task.Delay(100);
             });
             await query.ExecuteAsync(item.Name, "CREATE TABLE sample(id INTEGER PRIMARY KEY, title TEXT, payload BLOB); INSERT INTO sample VALUES(1,'测试文本',X'0102');");
+            var metadata = new SearchViewModel(new DefaultDbSchemaService(connections));
+            metadata.SetConnections([item.Name], item.Name, item.Database);
+            var searchWindow = new SearchWindow(metadata);
+            await Capture(searchWindow, "metadata-search", verify: async () =>
+            {
+                var grid = searchWindow.FindControl<DataGrid>("ResultsGrid")!;
+                var box = searchWindow.FindControl<TextBox>("TxtKeyword")!;
+                var generate = searchWindow.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "生成 SELECT"));
+                box.Text = "sample";
+                await metadata.SearchCommand.ExecuteAsync(null);
+                grid.SelectedItem = metadata.Results.Single(h => h.Kind == SearchObjectKind.Table);
+                await Task.Delay(50);
+                if (!generate.IsEffectivelyEnabled) throw new InvalidOperationException("Selected current table must enable SELECT.");
+                box.Text = "different";
+                await Task.Delay(50);
+                if (generate.IsEffectivelyEnabled || grid.SelectedItem != null || metadata.Results.Count != 0)
+                    throw new InvalidOperationException("Editing the actual keyword box must clear the actionable result.");
+            });
+
+            var taskService = new DefaultTaskCenterService();
+            var taskView = new TaskCenterViewModel(taskService);
+            var taskWindow = new TaskCenterWindow(taskView);
+            await Capture(taskWindow, "task-center-live", verify: async () =>
+            {
+                var run = taskService.Register("UI monitor", "smoke");
+                var grid = taskWindow.GetVisualDescendants().OfType<DataGrid>().First(g => ReferenceEquals(g.ItemsSource, taskView.Runs));
+                grid.SelectedItem = run;
+                run.Report("UI progress sentinel");
+                await Task.Delay(100);
+                if (!taskWindow.GetVisualDescendants().OfType<TextBox>().Any(t => t.Text?.Contains("UI progress sentinel") == true))
+                    throw new InvalidOperationException("Selected task's log box must update while the window stays open.");
+                run.Cts.Dispose();
+            });
             var documentConnections = new FixtureConnections(item) { ReadGate = new() };
             var documentVm = new ColumnDocumentationViewModel(documentConnections, new DefaultColumnDocumentationService());
             var documentWindow = new ColumnDocumentationWindow(documentVm);

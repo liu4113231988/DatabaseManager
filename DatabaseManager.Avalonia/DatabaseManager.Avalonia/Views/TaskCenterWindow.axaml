@@ -37,7 +37,7 @@
                                 <DataGridTextColumn Header="任务" Binding="{Binding Title}" Width="*" />
                                 <DataGridTextColumn Header="开始时间" Binding="{Binding StartedAtText}" Width="80" />
                                 <DataGridTextColumn Header="耗时" Binding="{Binding DurationText}" Width="70" />
-                                <DataGridTextColumn Header="进度/结果" Binding="{Binding ResultSummary}" Width="220" />
+                                <DataGridTextColumn Header="进度/结果" Binding="{Binding ProgressOrResult}" Width="220" />
                             </DataGrid.Columns>
                         </DataGrid>
 
@@ -48,7 +48,7 @@
                                        Foreground="{DynamicResource AppTextBrush}" Margin="0,0,0,4" />
                             <Border BorderBrush="{DynamicResource AppBorderBrush}" BorderThickness="1"
                                     Background="{DynamicResource AppSurfaceBrush}">
-                                <TextBox Text="{Binding SelectedRunLogs, Mode=OneWay}" IsReadOnly="True"
+                                <TextBox Text="{Binding SelectedRun.DisplayLogText, Mode=OneWay}" IsReadOnly="True"
                                          FontFamily="Consolas,Menlo,monospace" FontSize="12"
                                          TextWrapping="NoWrap"
                                          ScrollViewer.HorizontalScrollBarVisibility="Auto"

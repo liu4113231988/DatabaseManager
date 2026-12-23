@@ -29,29 +29,45 @@ public partial class TaskCenterViewModel : ViewModelBase
     [ObservableProperty]
     private bool _hasHistory;
 
-    /// <summary>当前选中任务的日志（只读展示）。</summary>
-    public string SelectedRunLogs => SelectedRun is null
-        ? string.Empty
-        : string.Join(Environment.NewLine, SelectedRun.Logs);
+    private bool _watching;
 
     public TaskCenterViewModel(ITaskCenterService taskCenter)
     {
         _taskCenter = taskCenter;
     }
 
-    partial void OnSelectedRunChanged(TaskRun? value)
-        => OnPropertyChanged(nameof(SelectedRunLogs));
+    public void Open()
+    {
+        if (!_watching)
+        {
+            _watching = true;
+            _taskCenter.RunsChanged += SyncRuns;
+        }
+        Refresh();
+    }
 
-    /// <summary>刷新任务列表与历史（窗口打开时与手动刷新时调用）。</summary>
+    public void Close()
+    {
+        _taskCenter.RunsChanged -= SyncRuns;
+        _watching = false;
+    }
+
+    private void SyncRuns()
+    {
+        var current = _taskCenter.Runs;
+        var retained = current.ToHashSet();
+        for (int i = Runs.Count - 1; i >= 0; i--)
+            if (!retained.Contains(Runs[i])) Runs.RemoveAt(i);
+        for (int i = 0; i < current.Count; i++)
+            if (i >= Runs.Count || !ReferenceEquals(Runs[i], current[i])) Runs.Insert(i, current[i]);
+        if (SelectedRun is not null && !retained.Contains(SelectedRun)) SelectedRun = null;
+    }
+
+    /// <summary>手动刷新和打开窗口时读取历史；日志批次不触发磁盘读取。</summary>
     [RelayCommand]
     private void Refresh()
     {
-        Runs.Clear();
-        foreach (var run in _taskCenter.Runs)
-        {
-            Runs.Add(run);
-        }
-
+        SyncRuns();
         History.Clear();
         foreach (var entry in _taskCenter.GetHistory())
         {
@@ -59,7 +75,6 @@ public partial class TaskCenterViewModel : ViewModelBase
         }
 
         HasHistory = History.Count > 0;
-        OnPropertyChanged(nameof(SelectedRunLogs));
     }
 
     [RelayCommand]

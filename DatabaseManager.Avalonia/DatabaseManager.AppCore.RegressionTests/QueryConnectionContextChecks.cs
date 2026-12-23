@@ -46,6 +46,38 @@ internal static class QueryConnectionContextChecks
             await tabB.ExecuteAsync();
             Check(tabB.Rows.Single()[0] == b.Name, "B tab must execute against database B.");
 
+            // Real metadata result from A, while both the browser and selected query are on B.
+            Check((await query.ExecuteStandaloneAsync(a, """CREATE TABLE "select.with.dot" ("result.id" TEXT); INSERT INTO "select.with.dot" VALUES ('only A');""")).IsSuccess, "Search fixture creation.");
+            var search = new SearchViewModel(schema);
+            search.SetConnections([a.Name, b.Name], a.Name, a.Database);
+            search.Keyword = "select.with.dot";
+            await search.SearchCommand.ExecuteAsync(null);
+            var hit = search.Results.Single(r => r.Kind == SearchObjectKind.Table);
+            Check(vm.OpenSearchSelectDraft(hit), "A real hit must open a draft.");
+            var searchTab = vm.SelectedQueryTab!;
+            Check(searchTab.ConnectionName == a.Name && searchTab.DatabaseName == a.Database && !searchTab.Rows.Any() &&
+                searchTab.SqlText.Contains("\"select.with.dot\""), "Draft must target the hit, quote literal dots and not execute.");
+            await searchTab.ExecuteAsync();
+            Check(searchTab.Rows.Single()[0] == "only A", "Generated SQL must execute on the intended SQLite database.");
+            search.Keyword = "result.id";
+            await search.SearchCommand.ExecuteAsync(null);
+            var columnHit = search.Results.Single(r => r.Kind == SearchObjectKind.Column);
+            Check(columnHit.ParentName == "select.with.dot" && !vm.OpenSearchSelectDraft(columnHit), "Column hits retain parent identity and cannot generate a table draft.");
+            var invalidDb = new ConnectionItem { Name = "invalid", DatabaseType = "Sqlite", Database = Path.Combine(folder, "invalid.db") };
+            await File.WriteAllTextAsync(invalidDb.Database, "invalid database contents");
+            var invalidSearch = new SearchViewModel(new DefaultDbSchemaService(new QueryExecutionChecks.Connections(invalidDb)));
+            invalidSearch.SetConnections([invalidDb.Name], invalidDb.Name, invalidDb.Database);
+            invalidSearch.Keyword = "sample";
+            await invalidSearch.SearchCommand.ExecuteAsync(null);
+            Check(invalidSearch.Results.Count == 0 && invalidSearch.StatusMessage.Contains("未能读取"),
+                "An unreadable SQLite catalog must not be reported as a successful zero-hit search.");
+            var originalId = a.Id;
+            a.Id = "replacement-with-same-name";
+            Check(!vm.OpenSearchSelectDraft(hit) && ReferenceEquals(vm.SelectedQueryTab, searchTab), "Same-name replacement profiles must not receive prior search hits.");
+            a.Id = originalId;
+            hit.ConnectionName = "deleted profile";
+            Check(!vm.OpenSearchSelectDraft(hit) && ReferenceEquals(vm.SelectedQueryTab, searchTab), "Removed profiles cannot fall back to an unrelated connection.");
+
             vm.SelectedQueryTab = tabA;
             await vm.QueryEditor.SetAutoCommitAsync(false);
             Check(!vm.QueryEditor.AutoCommit && !query.IsAutoCommit(a.Name) && !query.IsTransactionActive(a.Name),

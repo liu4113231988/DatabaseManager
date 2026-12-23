@@ -23,7 +23,13 @@ public partial class TaskCenterWindow : Window
     protected override void OnOpened(EventArgs e)
     {
         base.OnOpened(e);
-        _vm?.RefreshCommand.Execute(null);
+        _vm?.Open();
+    }
+
+    protected override void OnClosed(EventArgs e)
+    {
+        _vm?.Close();
+        base.OnClosed(e);
     }
 
     private void BtnClose_Click(object? sender, RoutedEventArgs e)

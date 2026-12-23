@@ -841,6 +841,26 @@ public partial class MainWindowViewModel : ViewModelBase
             $"已生成 {node.DbObject.Name} 的查询脚本，点击「执行」运行。");
     }
 
+    /// <summary>从搜索命中直接生成草稿，不依赖当前选中的标签或对象树节点，也不执行 SQL。</summary>
+    public bool OpenSearchSelectDraft(SearchResultItem result)
+    {
+        var profile = ObjectsExplorer.FindConnectionNode(result.ConnectionName)?.Connection;
+        if (result.Kind is not (SearchObjectKind.Table or SearchObjectKind.View) ||
+            string.IsNullOrEmpty(result.Name) || string.IsNullOrEmpty(result.DatabaseName) ||
+            profile is null || !result.MatchesProfile(profile) || !Enum.TryParse<DatabaseType>(profile.DatabaseType, true, out var dialect) ||
+            !Enum.IsDefined(dialect) || dialect == DatabaseType.Unknown)
+        {
+            QueryEditor.StatusMessage = "搜索结果的连接、数据库或对象不可用，未生成 SELECT。";
+            return false;
+        }
+
+        var name = SqlDialectHelper.QuoteIdentifier(dialect, result.Name);
+        if (!string.IsNullOrEmpty(result.Schema))
+            name = SqlDialectHelper.QuoteIdentifier(dialect, result.Schema) + "." + name;
+        NewObjectDefinitionQuery($"SELECT * FROM {name};", profile.Name, result.DatabaseName);
+        return true;
+    }
+
     /// <summary>新建查询标签页并填入 SQL（用于对象树右键菜单的「查询数据/编辑数据/生成 SQL」等场景）。</summary>
     public QueryTabViewModel OpenNodeSqlInNewTab(DbObjectTreeNode node, string sql, string? statusMessage = null)
     {

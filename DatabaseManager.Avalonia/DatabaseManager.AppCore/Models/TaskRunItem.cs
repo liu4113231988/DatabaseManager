@@ -33,13 +33,21 @@ public partial class TaskRun : ObservableObject
     public DateTime? FinishedAt { get; internal set; }
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(StateText), nameof(DurationText), nameof(ProgressOrResult))]
     private TaskRunState _state = TaskRunState.Running;
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(DurationText), nameof(ProgressOrResult))]
     private string _progressText = string.Empty;
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ProgressOrResult))]
     private string _resultSummary = string.Empty;
+
+    public string ProgressOrResult => State == TaskRunState.Running ? ProgressText : ResultSummary;
+
+    // Only the selected row's text binding reads this; one invalidation per drained burst.
+    public string DisplayLogText => string.Join(Environment.NewLine, GetLogSnapshot());
 
     /// <summary>取消令牌源（任务执行期间可取消）。</summary>
     public CancellationTokenSource Cts { get; } = new();
@@ -158,6 +166,7 @@ public partial class TaskRun : ObservableObject
     {
         if (_draining) return;
         _draining = true;
+        bool hadLines = _pendingLogs.Count > 0;
         try
         {
             while (_pendingProgress is not null || _pendingLogs.Count > 0)
@@ -178,6 +187,7 @@ public partial class TaskRun : ObservableObject
         finally
         {
             _draining = false;
+            if (hadLines) OnPropertyChanged(nameof(DisplayLogText));
         }
     }
 }

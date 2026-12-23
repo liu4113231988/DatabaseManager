@@ -341,10 +341,16 @@ internal static class P0FeatureChecks
             var ui = new QueuedTaskContext();
             SynchronizationContext.SetSynchronizationContext(ui);
             var tasks = new DefaultTaskCenterService();
+            var monitor = new TaskCenterViewModel(tasks);
+            monitor.Open();
+            int logRefreshes = 0;
             var owner = Environment.CurrentManagedThreadId;
             const string summary = "test task finished";
             var finished = tasks.Run("Queued logs", "test", (item, _) =>
             {
+                Check(monitor.Runs.Contains(item), "An already open task center must see new work without manual refresh.");
+                monitor.SelectedRun = item;
+                item.PropertyChanged += (_, args) => { if (args.PropertyName == nameof(TaskRun.DisplayLogText)) logRefreshes++; };
                 item.Logs.CollectionChanged += (_, _) =>
                     Check(Environment.CurrentManagedThreadId == owner, "Task log notifications must run on the owner thread.");
                 var producer = new Thread(() =>
@@ -369,6 +375,15 @@ internal static class P0FeatureChecks
                 throw new InvalidOperationException("Expected a queued UI callback after completion.");
             callback();
             Check(finished.Logs.SequenceEqual(history.Logs), "The delayed callback must not append duplicates.");
+            Check(logRefreshes == 1 && finished.DisplayLogText.Contains("queued 999") && finished.ProgressOrResult == summary &&
+                ReferenceEquals(monitor.SelectedRun, finished), "Bursty logs must update selected text once per drain; show the final result and retain selection.");
+            var live = tasks.Register("live", "fixture");
+            live.Report("in progress");
+            Check(live.ProgressOrResult == "in progress" && monitor.Runs[0] == live && monitor.SelectedRun == finished,
+                "New running rows must display progress without moving the current selection.");
+            monitor.Close();
+            tasks.Register("after close", "fixture");
+            Check(monitor.Runs[0] == live, "Closed windows must no longer observe the service.");
             run.Cts.Dispose();
         }
         finally

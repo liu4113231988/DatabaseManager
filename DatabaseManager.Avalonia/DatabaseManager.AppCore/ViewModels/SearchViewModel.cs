@@ -43,7 +43,7 @@ public partial class SearchViewModel : ViewModelBase
     [ObservableProperty]
     private string? _schema;
 
-    private string? _scopeConnectionName;
+    private CancellationTokenSource? _activeSearch;
 
     [ObservableProperty]
     private string _keyword = string.Empty;
@@ -61,14 +61,14 @@ public partial class SearchViewModel : ViewModelBase
     private string _statusMessage = "输入关键字后回车或点击「搜索」。";
 
     /// <summary>搜索是否可用（有活动连接且不在搜索中）。</summary>
-    public bool CanSearch => !IsSearching && Connections.Count > 0;
+    public bool CanSearch => !IsSearching && !string.IsNullOrWhiteSpace(SelectedConnectionName) && !string.IsNullOrWhiteSpace(Keyword);
 
     /// <summary>是否有选中的结果（「在树中定位」按钮可用性）。</summary>
-    public bool HasSelected => SelectedResult is not null;
+    public bool HasSelected => SelectedResult is not null && !IsSearching && Results.Contains(SelectedResult);
 
     /// <summary>选中结果是否为表/视图（「生成 SELECT」按钮可用性）。</summary>
     public bool HasSelectedTableOrView =>
-        SelectedResult is { Kind: SearchObjectKind.Table or SearchObjectKind.View };
+        HasSelected && SelectedResult is { Kind: SearchObjectKind.Table or SearchObjectKind.View };
 
     partial void OnSelectedResultChanged(SearchResultItem? value)
     {
@@ -78,8 +78,10 @@ public partial class SearchViewModel : ViewModelBase
 
     partial void OnIsSearchingChanged(bool value)
     {
-        OnPropertyChanged(nameof(CanSearch));
+        NotifySearchAvailability();
         OnPropertyChanged(nameof(ShowEmptyState));
+        OnPropertyChanged(nameof(HasSelected));
+        OnPropertyChanged(nameof(HasSelectedTableOrView));
     }
 
     /// <summary>打开窗口时由主窗口注入可选连接列表与默认连接。</summary>
@@ -89,6 +91,7 @@ public partial class SearchViewModel : ViewModelBase
         string? databaseName = null,
         string? schema = null)
     {
+        InvalidateSearch();
         Connections.Clear();
 
         foreach (var name in activeConnectionNames)
@@ -99,9 +102,9 @@ public partial class SearchViewModel : ViewModelBase
         SelectedConnectionName = !string.IsNullOrEmpty(defaultConnectionName) && Connections.Contains(defaultConnectionName)
             ? defaultConnectionName
             : Connections.FirstOrDefault();
-        _scopeConnectionName = SelectedConnectionName;
-        DatabaseName = databaseName;
-        Schema = schema;
+        bool sameConnection = SelectedConnectionName == defaultConnectionName;
+        DatabaseName = sameConnection ? databaseName : null;
+        Schema = sameConnection ? schema : null;
 
         // 刷新「搜索可用性」等依赖连接集合的布尔值，避免窗口打开后停留在禁用态。
         OnPropertyChanged(nameof(CanSearch));
@@ -109,19 +112,44 @@ public partial class SearchViewModel : ViewModelBase
 
     partial void OnSelectedConnectionNameChanged(string? value)
     {
-        // 数据库 / Schema 是对象树中当前连接的上下文；切换连接后不能把它误用到另一连接。
-        if (!string.Equals(value, _scopeConnectionName, StringComparison.Ordinal))
-        {
-            DatabaseName = null;
-            Schema = null;
-        }
+        DatabaseName = null;
+        Schema = null;
+        InvalidateSearch();
+    }
+
+    partial void OnKeywordChanged(string value) => InvalidateSearch();
+    partial void OnDatabaseNameChanged(string? value) => InvalidateSearch();
+    partial void OnSchemaChanged(string? value) => InvalidateSearch();
+
+    private void NotifySearchAvailability()
+    {
+        OnPropertyChanged(nameof(CanSearch));
+        SearchCommand.NotifyCanExecuteChanged();
+    }
+
+    private void InvalidateSearch()
+    {
+        CancelSearch();
+        SelectedResult = null;
+        if (Results.Count != 0) Results.Clear();
+        if (_activeSearch is null) StatusMessage = "输入关键字后回车或点击「搜索」。";
+        NotifySearchAvailability();
+    }
+
+    [RelayCommand]
+    public void CancelSearch()
+    {
+        if (_activeSearch is not { IsCancellationRequested: false } search) return;
+        search.Cancel();
+        StatusMessage = "已请求取消，正在结束当前查询。";
     }
 
     /// <summary>执行元数据搜索。</summary>
-    [RelayCommand]
+    [RelayCommand(CanExecute = nameof(CanSearch))]
     public async Task SearchAsync()
     {
-        Results.Clear();
+        if (_activeSearch is not null) return;
+        if (Results.Count != 0) Results.Clear();
         SelectedResult = null;
 
         var keyword = Keyword?.Trim() ?? string.Empty;
@@ -137,6 +165,8 @@ public partial class SearchViewModel : ViewModelBase
             return;
         }
 
+        using var search = new CancellationTokenSource();
+        _activeSearch = search;
         IsSearching = true;
         StatusMessage = $"正在搜索「{keyword}」...";
 
@@ -146,13 +176,20 @@ public partial class SearchViewModel : ViewModelBase
                 SelectedConnectionName,
                 keyword,
                 databaseName: DatabaseName,
-                schema: Schema);
+                schema: Schema, cancellationToken: search.Token);
+            search.Token.ThrowIfCancellationRequested();
 
             Results.ReplaceRange(items);
 
-            StatusMessage = Results.Count == 0
+            StatusMessage = items is MetadataSearchResultList { IsIncomplete: true }
+                ? $"部分元数据未能读取，当前找到 {Results.Count} 条；请检查连接或目录读取权限。"
+                : Results.Count == 0
                 ? $"未找到与「{keyword}」匹配的对象。"
                 : $"搜索完成，共 {Results.Count} 条。双击结果可在对象树中定位；表/视图可直接生成 SELECT。";
+        }
+        catch (Exception) when (search.IsCancellationRequested)
+        {
+            StatusMessage = "搜索已取消。";
         }
         catch (Exception ex)
         {
@@ -160,6 +197,7 @@ public partial class SearchViewModel : ViewModelBase
         }
         finally
         {
+            _activeSearch = null;
             IsSearching = false;
         }
     }

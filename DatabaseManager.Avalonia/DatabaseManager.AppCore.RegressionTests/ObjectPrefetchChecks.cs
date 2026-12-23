@@ -44,7 +44,58 @@ internal static class ObjectPrefetchChecks
         await VerifyPrincipalLoadingAsync(schema, vm);
         await VerifyAdminCatalogLoadingAsync(schema, vm);
         await VerifySqlServerCatalogsAsync();
+        await VerifyMetadataSearchAsync(schema);
         Console.WriteLine("Object prefetch checks passed.");
+    }
+
+    private static async Task VerifyMetadataSearchAsync(Schema schema)
+    {
+        var vm = new SearchViewModel(schema);
+        vm.SetConnections(["A","B"], "missing", "foreign_db", "foreign_schema");
+        Check(vm.SelectedConnectionName == "A" && vm.DatabaseName is null && vm.Schema is null && !vm.SearchCommand.CanExecute(null),
+            "Fallback connection must not inherit someone else's database or schema, or permit blank scans.");
+        vm.SetConnections(["A","B"], "A", "db", "scope");
+        vm.Keyword = "alpha";
+        int calls = 0;
+        CancellationToken request = default;
+        var pending = new TaskCompletionSource<IReadOnlyList<SearchResultItem>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        schema.Search = (connection, keyword, database, scope, token) =>
+        {
+            Check((connection, keyword, database, scope) == ("A","alpha","db","scope"), "Search must retain its original scope.");
+            calls++; request = token; return pending.Task;
+        };
+        var searching = vm.SearchCommand.ExecuteAsync(null);
+        await vm.SearchAsync(); // direct and keyboard entry must not bypass the single-operation guard
+        Check(calls == 1 && !vm.CanSearch && vm.IsSearching, "Repeated Enter must not queue another catalog scan.");
+        vm.SelectedConnectionName = "B";
+        Check(request.IsCancellationRequested && vm.DatabaseName is null && vm.Schema is null, "Changing scope cancels old work.");
+        pending.SetResult([new() { ConnectionName = "A", Name = "stale" }]); // simulate a driver ignoring cancellation
+        await searching;
+        Check(vm.Results.Count == 0 && !vm.HasSelected && vm.StatusMessage.Contains("取消"), "Revoked results must never repopulate the grid.");
+        var current = new SearchResultItem { Kind = SearchObjectKind.Table, ConnectionName = "B", Name = "alpha" };
+        schema.Search = (c, _, db, scope, _) =>
+        {
+            Check(c == "B" && db is null && scope is null, "New connection must not scan the prior scope.");
+            return Task.FromResult<IReadOnlyList<SearchResultItem>>([current]);
+        };
+        await vm.SearchCommand.ExecuteAsync(null);
+        vm.SelectedResult = current;
+        Check(vm.HasSelectedTableOrView, "Only a current selected table is actionable.");
+        vm.Keyword = "changed";
+        Check(vm.Results.Count == 0 && !vm.HasSelected && !vm.HasSelectedTableOrView, "Typing invalidates stale selection and actions.");
+        schema.Search = (_, _, _, _, ct) => { request = ct; return Task.Delay(Timeout.Infinite, ct).ContinueWith<IReadOnlyList<SearchResultItem>>(_ => throw new IOException("late error")); };
+        searching = vm.SearchCommand.ExecuteAsync(null);
+        vm.CancelSearchCommand.Execute(null);
+        await searching;
+        Check(request.IsCancellationRequested && !vm.IsSearching && vm.StatusMessage.Contains("取消"), "Late provider errors after cancel must not replace cancellation.");
+        var hit = new SearchResultItem { Schema = "S", Kind = SearchObjectKind.Column, Name = "id", ParentName = "orders" };
+        var wanted = new DbObjectTreeNode { NodeType = DbObjectTreeNodeType.DbObject, Schema = "S", Name = "orders" };
+        var other = new DbObjectTreeNode { NodeType = DbObjectTreeNodeType.DbObject, Schema = "s", Name = "orders" };
+        var decoy = new DbObjectTreeNode { NodeType = DbObjectTreeNodeType.DbObject, Schema = "S", Name = "id" };
+        Check(ReferenceEquals(hit.FindRelationOrObject([other, decoy, wanted]), wanted) && hit.FindRelationOrObject([other, decoy]) is null,
+            "Column navigation must use exact schema and parent, never a table named like the column.");
+        hit.Schema = null;
+        Check(hit.FindRelationOrObject([wanted, other]) is null, "Ambiguous schema-less hits must not select the first relation.");
     }
 
     private static async Task VerifySqlServerCatalogsAsync()
@@ -173,6 +224,7 @@ internal static class ObjectPrefetchChecks
     private static void Check(bool value, string message) { if (!value) throw new InvalidOperationException(message); }
     private sealed class Schema : IDbSchemaService
     {
+        public Func<string,string,string?,string?,CancellationToken,Task<IReadOnlyList<SearchResultItem>>> Search = (_,_,_,_,_) => throw new NotSupportedException();
         public int ViewCalls;
         public int PrincipalCalls;
         public Func<DbPrincipalKind, string?, CancellationToken, Task<IReadOnlyList<DbObjectTreeNode>>> Principals { get; set; } =
@@ -203,6 +255,6 @@ internal static class ObjectPrefetchChecks
         public Task<bool> HasMultipleSchemasAsync(string c, string d, CancellationToken ct = default) => throw new NotSupportedException();
         public Task<IReadOnlyList<DbObjectTreeNode>> GetSchemasAsync(string c, string d, CancellationToken ct = default) => throw new NotSupportedException();
         public Task<IReadOnlyList<DbObjectTreeNode>> GetTableChildNodesAsync(string c, string d, DbObjectChildType child, DatabaseObject o, bool view = false, CancellationToken ct = default) => throw new NotSupportedException();
-        public Task<IReadOnlyList<SearchResultItem>> SearchMetadataAsync(string c, string keyword, int limit = 100, string? d = null, string? s = null, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<IReadOnlyList<SearchResultItem>> SearchMetadataAsync(string c, string keyword, int limit = 100, string? d = null, string? s = null, CancellationToken ct = default) => Search(c, keyword, d, s, ct);
     }
 }

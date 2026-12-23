@@ -346,17 +346,27 @@ public class DefaultDbSchemaService : IDbSchemaService
         string? schema = null,
         CancellationToken cancellationToken = default)
     {
-        var result = new List<SearchResultItem>();
+        cancellationToken.ThrowIfCancellationRequested();
+        var result = new MetadataSearchResultList();
         keyword = keyword?.Trim() ?? string.Empty;
-        if (keyword.Length == 0)
-            return result;
+        if (keyword.Length == 0 || limitPerKind <= 0) return result;
+        var connection = await _connectionService.FindSavedConnectionAsync(connectionName, cancellationToken)
+            ?? throw new InvalidOperationException($"找不到已保存的连接「{connectionName}」。");
 
-        var connection = await _connectionService.FindSavedConnectionAsync(connectionName, cancellationToken);
-        if (connection is null)
-            return result;
+        // Some providers complete catalog reads synchronously. Keep catalog traversal and
+        // name matching off the UI thread even for those providers.
+        var snapshot = connection.Clone();
+        return await Task.Run(() => ScanCatalogsAsync(snapshot, keyword, limitPerKind, databaseName, schema, result, cancellationToken), cancellationToken);
+    }
 
+    private async Task<IReadOnlyList<SearchResultItem>> ScanCatalogsAsync(ConnectionItem connection, string keyword,
+        int limitPerKind, string? databaseName, string? schema, MetadataSearchResultList result, CancellationToken cancellationToken)
+    {
         // 未指定范围时枚举该连接下的数据库；指定时严格限制到调用方所选数据库。
-        var databaseNames = await GetDatabaseNamesForSearchAsync(connection, databaseName);
+        void MarkIncomplete() => result.IsIncomplete = true;
+        var databaseNames = await GetDatabaseNamesForSearchAsync(connection, databaseName, MarkIncomplete, cancellationToken);
+        int Remaining(SearchObjectKind kind, Dictionary<SearchObjectKind, int> counts)
+            => limitPerKind - counts.GetValueOrDefault(kind);
         var counters = new Dictionary<SearchObjectKind, int>();
 
         foreach (var dbName in databaseNames)
@@ -374,6 +384,7 @@ public class DefaultDbSchemaService : IDbSchemaService
             }
             catch
             {
+                MarkIncomplete();
                 continue;
             }
 
@@ -382,7 +393,7 @@ public class DefaultDbSchemaService : IDbSchemaService
             var matchedTables = await SafeFetchAsync(
                 () => interpreter.GetTablesAsync(objectFilter),
                 item => MatchesKeyword(item.Name, keyword),
-                limitPerKind);
+                Remaining(SearchObjectKind.Table, counters), MarkIncomplete, cancellationToken);
 
             foreach (var t in matchedTables)
             {
@@ -393,7 +404,7 @@ public class DefaultDbSchemaService : IDbSchemaService
             var views = await SafeFetchAsync(
                 () => interpreter.GetViewsAsync(objectFilter),
                 item => MatchesKeyword(item.Name, keyword),
-                limitPerKind);
+                Remaining(SearchObjectKind.View, counters), MarkIncomplete, cancellationToken);
 
             foreach (var v in views)
             {
@@ -406,7 +417,7 @@ public class DefaultDbSchemaService : IDbSchemaService
                 var procedures = await SafeFetchAsync(
                     () => interpreter.GetProceduresAsync(objectFilter),
                     item => MatchesKeyword(item.Name, keyword),
-                    limitPerKind);
+                    Remaining(SearchObjectKind.Procedure, counters), MarkIncomplete, cancellationToken);
 
                 foreach (var p in procedures)
                 {
@@ -420,7 +431,7 @@ public class DefaultDbSchemaService : IDbSchemaService
                 var functions = await SafeFetchAsync(
                     () => interpreter.GetFunctionsAsync(objectFilter),
                     item => MatchesKeyword(item.Name, keyword),
-                    limitPerKind);
+                    Remaining(SearchObjectKind.Function, counters), MarkIncomplete, cancellationToken);
 
                 foreach (var f in functions)
                 {
@@ -434,7 +445,7 @@ public class DefaultDbSchemaService : IDbSchemaService
                 var sequences = await SafeFetchAsync(
                     () => interpreter.GetSequencesAsync(objectFilter),
                     item => MatchesKeyword(item.Name, keyword),
-                    limitPerKind);
+                    Remaining(SearchObjectKind.Sequence, counters), MarkIncomplete, cancellationToken);
 
                 foreach (var s in sequences)
                 {
@@ -445,32 +456,32 @@ public class DefaultDbSchemaService : IDbSchemaService
 
             // 列名和表名是独立条件。必须扫描当前范围内的全部列，不能以表名是否命中
             // 作为前提，否则搜索 "id" 会遗漏 users.id、orders.id 等绝大多数结果。
-            try
-            {
-                var columns = await SafeFetchAsync(
-                    () => interpreter.GetTableColumnsAsync(new SchemaInfoFilter { Schema = schema }),
-                    column => MatchesKeyword(column.Name, keyword),
-                    limitPerKind);
+            var columns = await SafeFetchAsync(
+                () => interpreter.GetTableColumnsAsync(new SchemaInfoFilter { Schema = schema }),
+                column => MatchesKeyword(column.Name, keyword),
+                Remaining(SearchObjectKind.Column, counters), MarkIncomplete, cancellationToken);
 
-                foreach (var column in columns)
-                {
-                    AddResult(result, counters, SearchObjectKind.Column,
-                        connection.Name, dbName, column.Schema,
-                        column.Name, column.TableName, limitPerKind);
-                }
-            }
-            catch
+            foreach (var column in columns)
             {
-                // 列搜索失败不影响其他结果。
+                AddResult(result, counters, SearchObjectKind.Column,
+                    connection.Name, dbName, column.Schema,
+                    column.Name, column.TableName, limitPerKind);
             }
         }
 
+        var route = ScheduleConnectionBinding.Capture(connection);
+        foreach (var hit in result)
+        {
+            hit.SourceProfileId = connection.Id;
+            hit.SourceRoute = route;
+        }
         return result;
     }
 
     /// <summary>枚举参与搜索的数据库列表：目标库优先，其余按名称排序。</summary>
-    private async Task<List<string>> GetDatabaseNamesForSearchAsync(ConnectionItem connection, string? databaseName)
+    private async Task<List<string>> GetDatabaseNamesForSearchAsync(ConnectionItem connection, string? databaseName, Action markIncomplete, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         if (!string.IsNullOrWhiteSpace(databaseName))
             return new List<string> { databaseName };
 
@@ -485,42 +496,50 @@ public class DefaultDbSchemaService : IDbSchemaService
         }
         catch
         {
-            // 枚举失败则退化为仅搜索连接配置中的目标库。
+            markIncomplete(); // Fall back to the configured database, but do not claim a complete catalog scan.
         }
 
-        if (!string.IsNullOrEmpty(targetDb) && !names.Contains(targetDb, StringComparer.OrdinalIgnoreCase))
+        cancellationToken.ThrowIfCancellationRequested();
+        var comparer = connection.DatabaseType is DatabaseTypeNames.Postgres or DatabaseTypeNames.KingbaseES
+            ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase;
+        if (!string.IsNullOrEmpty(targetDb) && !names.Contains(targetDb, comparer))
         {
             names.Insert(0, targetDb);
         }
         else if (!string.IsNullOrEmpty(targetDb))
         {
-            names.Remove(targetDb);
+            names.RemoveAll(n => comparer.Equals(n, targetDb));
             names.Insert(0, targetDb);
         }
 
-        return names.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        return names.Distinct(comparer).ToList();
     }
 
     /// <summary>安全获取对象列表：异常时返回空集合，避免单类型失败中断整个搜索。</summary>
     private static async Task<List<T>> SafeFetchAsync<T>(
         Func<Task<List<T>>> fetch,
-        Func<T, bool>? predicate = null,
-        int limit = int.MaxValue)
+        Func<T, bool> predicate, int limit, Action markIncomplete, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (limit <= 0) return [];
         try
         {
-            var items = await fetch() ?? Enumerable.Empty<T>().ToList();
-            IEnumerable<T> query = items;
-
-            if (predicate is not null)
+            var items = await fetch();
+            cancellationToken.ThrowIfCancellationRequested();
+            var matches = new List<T>();
+            if (items is null) return matches;
+            foreach (var item in items)
             {
-                query = items.Where(predicate);
+                cancellationToken.ThrowIfCancellationRequested();
+                if (!predicate(item)) continue;
+                matches.Add(item);
+                if (matches.Count == limit) break;
             }
-
-            return query.Take(limit).ToList();
+            return matches;
         }
-        catch
+        catch (Exception) when (!cancellationToken.IsCancellationRequested)
         {
+            markIncomplete();
             return new List<T>();
         }
     }
