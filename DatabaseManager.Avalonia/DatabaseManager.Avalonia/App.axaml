@@ -151,6 +151,7 @@
 		<semi:UrsaSemiTheme Locale="zh-CN" />
 		<!-- AvaloniaEdit 不提供 Semi 主题；使用其自带的 Simple 主题（不依赖 Fluent 资源） -->
 		<StyleInclude Source="avares://AvaloniaEdit/Themes/Simple/AvaloniaEdit.xaml" />
+		<StyleInclude Source="avares://DatabaseManager/Resources/SqlCompletionStyles.axaml" />
 
 		<!-- 全局基础样式：VS/SSMS 专业风（紧凑、信息密度高、明确主次） -->
 		<Style Selector="Window">
@@ -424,6 +425,17 @@
 		<Style Selector="DataGridCell">
 			<Setter Property="VerticalContentAlignment" Value="Center" />
 		</Style>
+        <!-- Only query results: leave other dense tool grids unchanged. -->
+        <Style Selector="DataGrid.query-results">
+            <Setter Property="FontSize" Value="14" />
+            <Setter Property="RowHeight" Value="34" />
+            <Setter Property="ColumnHeaderHeight" Value="36" />
+            <Setter Property="GridLinesVisibility" Value="Horizontal" />
+        </Style>
+        <Style Selector="DataGrid.query-results DataGridColumnHeader">
+            <Setter Property="FontSize" Value="14" />
+            <Setter Property="Padding" Value="8,4" />
+        </Style>
 		<!-- 单行标签条：TabControl 默认 WrapPanel 会在宽度受限时把标签折成第二行 -->
 		<Style Selector="TabControl.singleline">
 			<Setter Property="ItemsPanel">

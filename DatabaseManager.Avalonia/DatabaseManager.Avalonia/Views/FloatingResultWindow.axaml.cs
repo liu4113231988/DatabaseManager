@@ -1,4 +1,5 @@
 using Avalonia;
+using Avalonia.Input;
 using Avalonia.Controls;
 using Avalonia.Interactivity;
 using DatabaseManager.Avalonia.Controls;
@@ -33,6 +34,15 @@ public partial class FloatingResultWindow : Window
         {
             ResultGridHelper.RebuildColumns(grid, _tab);
         }
+    }
+
+    private void GridContextRequested(object? sender, ContextRequestedEventArgs e)
+    {
+        if (sender is not DataGrid grid) return;
+        var menu = new ContextMenu();
+        ResultGridHelper.AddCellActions(menu, grid, _tab, e);
+        menu.Open(grid);
+        e.Handled = true;
     }
 
     private void DockBack_Click(object? sender, RoutedEventArgs e)

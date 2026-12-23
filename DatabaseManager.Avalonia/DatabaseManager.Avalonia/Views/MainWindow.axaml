@@ -671,12 +671,11 @@
                                               IsVisible="{Binding HasResult}"
                                               AutoGenerateColumns="False"
                                               SelectionMode="Extended"
-                                              GridLinesVisibility="All"
+                                              Classes="query-results"
                                               CanUserResizeColumns="True"
                                               CanUserSortColumns="True"
                                               Sorting="QueryResultGrid_Sorting"
                                               ContextRequested="QueryResultGrid_ContextRequested"
-                                              FontSize="11"
                                               AttachedToVisualTree="QueryResultGrid_AttachedToVisualTree"
                                               Margin="2" x:Name="QueryResultGrid">
                                         <!-- 行状态着色：新增=浅绿、修改=浅黄、删除=浅红（单元格背景随行状态实时更新）；

@@ -192,6 +192,7 @@ public static class P0SmokeHarness
             if (conflictTab.HasPendingChanges || savedRows.Rows.Count != 1 || savedRows.Rows[0][0] != "original")
                 throw new InvalidOperationException("A delete-only save must remove its row without committing the earlier stale edit.");
             await CaptureResultAreaAsync();
+            await ResultReadabilityChecks.RunAsync(item, connections, query, output);
             var server = new ConnectionItem { Id = "postgres-profile", Name = "数据库切换测试", DatabaseType = "Postgres", Database = "app_db", Group = "生产环境" };
             var serverConnections = new FixtureConnections(server, item) { ReadGate = new() };
             var serverQuery = new DefaultQueryService(serverConnections);

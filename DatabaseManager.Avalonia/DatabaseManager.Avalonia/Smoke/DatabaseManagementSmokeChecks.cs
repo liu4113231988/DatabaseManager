@@ -52,7 +52,8 @@ internal static class DatabaseManagementSmokeChecks
 
         foreach (bool restore in new[] { false, true })
         {
-            var backupVm = new BackupViewModel(connections, new DefaultBackupService(), new DefaultTaskCenterService());
+            var tasks = new DefaultTaskCenterService();
+            var backupVm = new BackupViewModel(connections, new DefaultBackupService(), tasks);
             var window = new BackupWindow(backupVm, node.GetConnectionSnapshot()!, restore);
             window.Show();
             await Task.Delay(200);
@@ -64,25 +65,7 @@ internal static class DatabaseManagementSmokeChecks
                 || root.Connection!.Database != "app_db" || !backupVm.CanBackup || !backupVm.CanRestore)
                 throw new InvalidOperationException("Opening or refreshing backup/restore must preserve the clicked database without mutating the saved default.");
             Capture(window, restore ? "database-restore" : "database-backup");
-            if (restore)
-            {
-                backupVm.RestoreFilePath = "fixture.backup";
-                window.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "恢复备份"))
-                    .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-                await Task.Delay(200);
-                var restoreConfirm = desktop.Windows.Single(w => w.Title == "确认恢复数据库");
-                Capture(restoreConfirm, "database-restore-confirm");
-                if (!restoreConfirm.GetVisualDescendants().Any(control => (control switch
-                    {
-                        TextBlock text => text.Text,
-                        TextBox text => text.Text,
-                        _ => null
-                    })?.Contains("report_db") == true))
-                    throw new InvalidOperationException("Restore confirmation must identify the clicked database.");
-                restoreConfirm.Close();
-                await Task.Delay(100);
-                if (backupVm.IsBusy) throw new InvalidOperationException("Closing the restore confirmation must cancel the operation.");
-            }
+            if (restore) await VerifyRestoreConfirmationAsync(window, backupVm, tasks, output);
             window.Close();
         }
         var propertiesWindow = new DatabasePropertiesWindow(fileConnection, "main", new DatabasePropertiesService());
@@ -101,5 +84,40 @@ internal static class DatabaseManagementSmokeChecks
             bitmap.Render(control);
             bitmap.Save(Path.Combine(output, name + ".png"), new PngBitmapEncoderOptions());
         }
+    }
+
+    internal static async Task VerifyRestoreConfirmationAsync(Window window, BackupViewModel vm, ITaskCenterService tasks, string output)
+    {
+        var path = Path.GetTempFileName();
+        try
+        {
+            // A real readable source is required before offering the destructive restore confirmation.
+            vm.RestoreFilePath = path;
+            var button = window.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "恢复备份"));
+            if (!button.IsEnabled || button.Command is not { } command || !command.CanExecute(button.CommandParameter))
+                throw new InvalidOperationException("Restore command must be enabled for a readable source.");
+            var before = tasks.Runs.Count;
+            command.Execute(button.CommandParameter);
+            Window? confirmation = null;
+            for (int i = 0; i < 50 && confirmation is null; i++)
+            {
+                await Task.Delay(30);
+                confirmation = window.OwnedWindows.FirstOrDefault(w => w.Title == "确认恢复数据库");
+            }
+            if (confirmation is null) throw new InvalidOperationException("Restore did not show its confirmation: " + vm.StatusMessage);
+            var text = string.Join("\n", confirmation.GetVisualDescendants().Select(c => c switch
+                { TextBlock b => b.Text, TextBox b => b.Text, _ => null }));
+            if (!text.Contains("report_db") || !text.Contains(path))
+                throw new InvalidOperationException("Restore confirmation must identify the exact database and backup file.");
+            using (var bitmap = new RenderTargetBitmap(new PixelSize((int)confirmation.Bounds.Width, (int)confirmation.Bounds.Height)))
+            {
+                bitmap.Render(confirmation);
+                bitmap.Save(Path.Combine(output, "database-restore-confirm.png"), new PngBitmapEncoderOptions());
+            }
+            confirmation.Close();
+            await Task.Delay(100);
+            if (vm.IsBusy || tasks.Runs.Count != before) throw new InvalidOperationException("Cancellation must not start any restore task.");
+        }
+        finally { File.Delete(path); }
     }
 }

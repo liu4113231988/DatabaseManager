@@ -2717,10 +2717,7 @@ https://github.com/liu4113231988/DatabaseManager
         // 若仅赋值 grid.ContextMenu 依赖框架自动打开，首次右键可能不弹出。
         var menu = new ContextMenu();
 
-        var cellItem = new MenuItem { Header = "复制单元格" };
-        cellItem.Click += async (_, _) => await CopyResultCellAsync(grid, tab);
-        menu.Items.Add(cellItem);
-
+        Controls.ResultGridHelper.AddCellActions(menu, grid, tab, e);
         menu.Items.Add(new Separator());
 
         var rowsMenu = new MenuItem { Header = "复制选中行为" };
@@ -2758,20 +2755,6 @@ https://github.com/liu4113231988/DatabaseManager
 
         menu.Open(grid);
         e.Handled = true;
-    }
-
-    /// <summary>复制当前单元格的值（当前行 × 当前列）。</summary>
-    private async Task CopyResultCellAsync(DataGrid grid, QueryTabViewModel tab)
-    {
-        int columnIndex = grid.CurrentColumn is { } column ? grid.Columns.IndexOf(column) : -1;
-        if (grid.SelectedItem is not QueryResultRow row || columnIndex < 0 || columnIndex >= tab.Columns.Count)
-        {
-            tab.StatusMessage = "请先选中一个单元格再复制。";
-            return;
-        }
-
-        await CopyToClipboardAsync(row[columnIndex] ?? string.Empty);
-        tab.StatusMessage = $"已复制单元格 [{tab.Columns[columnIndex]}] 的值。";
     }
 
     /// <summary>把选中的行复制为指定格式。</summary>

@@ -3,6 +3,8 @@ using System.Text.Json;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
+using Avalonia.Media;
+using Avalonia.VisualTree;
 using Avalonia.Media.Imaging;
 using AvaloniaEdit;
 using AvaloniaEdit.CodeCompletion;
@@ -65,7 +67,24 @@ internal static class SqlCompletionSmokeChecks
             editor.Format();
             Check(textEditor.Text == "-- prefix\n" + DatabaseManager.AppCore.Common.SqlFormatter.Format(selection, DatabaseType.Postgres) + "\n-- suffix",
                 "Selection formatting must preserve text outside the selection.");
+            await Show("SEL|");
+            var surface = Popup()?.CompletionList.GetVisualDescendants().OfType<Border>()
+                .FirstOrDefault(b => b.Name == "CompletionSurface");
+            Check(surface?.Background is ISolidColorBrush bg && bg.Color.A == 255 && surface.BorderThickness.Left == 1,
+                "Completion must be an opaque bordered surface.");
+            var rows = Popup()!.CompletionList.GetVisualDescendants().OfType<ListBoxItem>().ToArray();
+            Check(rows.Any(r => Math.Abs(r.Bounds.Height - 28) < 0.1) &&
+                rows.Any(r => r.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "关键字")),
+                "SQL completion must render a compact row with its inline type.");
             await Show("SELECT * FROM |");
+            var panel = Popup()!.CompletionList;
+            using (var bitmap = new RenderTargetBitmap(new PixelSize((int)panel.Bounds.Width, (int)panel.Bounds.Height)))
+            {
+                bitmap.Render(panel);
+                bitmap.Save(Path.Combine(output, "sql-completion-list.png"), new PngBitmapEncoderOptions());
+            }
+            Console.WriteLine($"Completion: {panel.Bounds.Width}x{panel.Bounds.Height}, row height {rows[0].Bounds.Height}.");
+            Check(panel.Bounds.Height <= 237 && panel.Bounds.Width >= 270, "Completion panel must stay bounded and readable.");
             Check(Items().Any(c => c.Text == "table_099") && Items().All(c => c.Text != "SELECT" && c.Text != "beta_only"),
                 "FROM candidates must include all loaded tables from the current database.");
             await Show("SELECT * FROM table_0|");
@@ -80,7 +99,7 @@ internal static class SqlCompletionSmokeChecks
                 "Dot typing must switch to alias fields without accepting a keyword.");
             await Show("SELECT u.na| FROM public.users u");
             Check(Items().Select(c => c.Text).Order().SequenceEqual(new[] { "id", "name", "order details" }), "Alias fields must exclude keywords.");
-            Check(Items().All(c => c.Description?.ToString()?.StartsWith("字段") == true), "Column descriptions.");
+            Check(Items().All(c => c is ISqlCompletionPresentation p && p.Detail.StartsWith("字段") && c.Description is null), "Column descriptions.");
             Accept("name");
             Check(textEditor.Text == "SELECT u.name FROM public.users u", "Accept alias column without duplicating its prefix.");
             await Show("SELECT u.na|me FROM public.users u");

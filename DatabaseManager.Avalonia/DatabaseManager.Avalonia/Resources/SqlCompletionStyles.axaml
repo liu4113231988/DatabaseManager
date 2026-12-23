@@ -1,0 +1,52 @@
+<Styles xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:cc="using:AvaloniaEdit.CodeCompletion"
+        xmlns:ui="using:DatabaseManager.Avalonia.Controls">
+  <Style Selector="cc|CompletionList.sql-completion">
+    <Setter Property="Template">
+      <ControlTemplate>
+        <Border x:Name="CompletionSurface" Background="{DynamicResource AppSurfaceBrush}"
+                BorderBrush="{DynamicResource AppBorderStrongBrush}" BorderThickness="1" CornerRadius="4"
+                Padding="3" ClipToBounds="True">
+          <!-- Keep AvaloniaEdit’s expected list part; it owns filtering, scrolling and insertion. -->
+          <cc:CompletionListBox x:Name="PART_ListBox" Background="Transparent"
+                                BorderThickness="0" Padding="0" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+            <cc:CompletionListBox.ItemContainerTheme>
+              <ControlTheme TargetType="ListBoxItem" BasedOn="{StaticResource {x:Type ListBoxItem}}">
+                <Setter Property="Height" Value="28" />
+                <Setter Property="MinHeight" Value="28" />
+                <Setter Property="Padding" Value="8,0" />
+                <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                <Setter Property="VerticalContentAlignment" Value="Center" />
+                <Setter Property="Foreground" Value="{DynamicResource AppTextBrush}" />
+                <Setter Property="Template">
+                  <ControlTemplate>
+                    <Border Background="{TemplateBinding Background}" CornerRadius="3" Padding="{TemplateBinding Padding}">
+                      <ContentPresenter Content="{TemplateBinding Content}" ContentTemplate="{TemplateBinding ContentTemplate}"
+                                        HorizontalAlignment="Stretch" VerticalAlignment="Center" />
+                    </Border>
+                  </ControlTemplate>
+                </Setter>
+                <Style Selector="^:pointerover">
+                  <Setter Property="Background" Value="{DynamicResource AppHoverBrush}" />
+                </Style>
+                <Style Selector="^:selected">
+                  <Setter Property="Background" Value="{DynamicResource AppSelectedStrongBrush}" />
+                </Style>
+              </ControlTheme>
+            </cc:CompletionListBox.ItemContainerTheme>
+            <cc:CompletionListBox.ItemTemplate>
+              <DataTemplate x:DataType="ui:ISqlCompletionPresentation">
+                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="16" ToolTip.Tip="{Binding Detail}">
+                  <TextBlock Text="{Binding Content}" FontSize="13" MaxLines="1" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                  <TextBlock Grid.Column="1" Text="{Binding Kind}" FontSize="11" Foreground="{DynamicResource AppTextSecondaryBrush}"
+                             VerticalAlignment="Center" />
+                </Grid>
+              </DataTemplate>
+            </cc:CompletionListBox.ItemTemplate>
+          </cc:CompletionListBox>
+        </Border>
+      </ControlTemplate>
+    </Setter>
+  </Style>
+</Styles>

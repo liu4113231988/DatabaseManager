@@ -26,6 +26,14 @@ using DatabaseManager.AppCore.Services;
 
 namespace DatabaseManager.Avalonia.Controls;
 
+/// <summary>Presentation metadata used by the virtualized SQL completion rows.</summary>
+public interface ISqlCompletionPresentation : ICompletionData
+{
+    string Kind { get; }
+    string Detail { get; }
+}
+
+
 /// <summary>
 /// SQL 编辑器用户控件：基于 AvaloniaEdit，SQL 语法高亮 + 行号 + 关键字补全。
 /// 修复：初始化时机改为附加到可视树时加载，避免构造时 FindControl 为 null 导致高亮/补全失效；
@@ -374,9 +382,11 @@ public partial class SqlEditor : UserControl
 
         var window = new CompletionWindow(_editor.TextArea)
         {
+            MinWidth = 280, MaxWidth = 400, MaxHeight = 236,
             StartOffset = context.StartOffset,
             CloseWhenCaretAtBeginning = !context.AfterDot && context.Prefix.Length > 0,
         };
+        window.CompletionList.Classes.Add("sql-completion");
         // 让原生过滤器读取引号内的前缀；接受补全时仍替换整个标识符。
         if (context.StartOffset < _editor.Document.TextLength && _editor.Document.GetCharAt(context.StartOffset) is '[' or '"' or '`')
             window.StartOffset++;
@@ -557,12 +567,15 @@ public partial class SqlEditor : UserControl
     };
 
     private sealed class SqlCompletionData(string text, string description, DatabaseType databaseType,
-        string? qualifier = null, bool keyword = false, bool qualifierIsSql = false) : ICompletionData
+        string? qualifier = null, bool keyword = false, bool qualifierIsSql = false) : ISqlCompletionPresentation
     {
         public string Text => text;
         public string? Qualifier => qualifier;
         public object Content => string.IsNullOrEmpty(qualifier) ? Text : $"{qualifier}.{Text}";
-        public object Description => description;
+        public string Kind { get; } = keyword ? "关键字" : description.Split('：', 2)[0];
+        public string Detail => description;
+        // Inline kind + on-hover detail replace the native always-open side popup.
+        public object? Description => null;
         public double Priority => description.StartsWith("字段", StringComparison.Ordinal) ? 1 : 0;
         public IImage? Image => null;
 
