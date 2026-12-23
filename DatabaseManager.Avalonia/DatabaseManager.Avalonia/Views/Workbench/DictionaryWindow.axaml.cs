@@ -10,6 +10,7 @@ namespace DatabaseManager.Avalonia.Views.Workbench;
 public sealed partial class DictionaryWindow : Window
 {
     private readonly WorkbenchSupport _shell;
+    private readonly ITemplateStore? _templates;
     private DictionaryDocument? _document;
 
     public DictionaryWindow(IServiceProvider services, string? connectionName = null, string? database = null)
@@ -24,11 +25,11 @@ public sealed partial class DictionaryWindow : Window
         };
 
         // 冒烟宿主可能只注册最小服务集；模板仓库缺失时回退到内置模板，不影响数据字典主流程。
-        ITemplateStore? templates = services.GetService<ITemplateStore>();
+        _templates = services.GetService<ITemplateStore>();
         var defaults = new DictionaryOptions();
         TitleBox.Text = defaults.Title;
-        ObjectTemplateBox.Text = templates?.Get("dictionary", "dictionary-object")?.Content ?? defaults.ObjectTemplate;
-        ColumnTemplateBox.Text = templates?.Get("dictionary", "dictionary-column")?.Content ?? defaults.ColumnTemplate;
+        ObjectTemplateBox.Text = _templates?.Get("dictionary", "dictionary-object")?.Content ?? defaults.ObjectTemplate;
+        ColumnTemplateBox.Text = _templates?.Get("dictionary", "dictionary-column")?.Content ?? defaults.ColumnTemplate;
 
         void Invalidate() { _document = null; _shell.ClearPreview(); }
         _shell.ContextCleared += () => { ObjectsBox.Text = ""; Invalidate(); };
@@ -44,14 +45,16 @@ public sealed partial class DictionaryWindow : Window
         _shell.Bind(GenerateButton, async ct =>
         {
             Invalidate();
-            _document = await DataDictionaryService.ReadAsync(_shell.Connection, Options(), ct);
-            _shell.SetOutput(string.Join("\n", _document.Lines));
+            var document = await DataDictionaryService.ReadAsync(_shell.Connection, Options(), ct);
+            ct.ThrowIfCancellationRequested();
+            _document = document;
+            _shell.SetOutput(DataDictionaryService.Preview(_document));
         });
         _shell.Bind(ExportButton, async ct =>
         {
             if (_document is null) throw new InvalidOperationException("请先生成预览。");
             var path = await _shell.SavePath("data-dictionary." + Format());
-            if (path is not null) await DataDictionaryService.SaveAsync(_document, path, ct, templates);
+            if (path is not null) await SaveDocumentAsync(path, ct);
         });
         _shell.Bind(SaveTemplateButton, _ => { WorkbenchSupport.SaveSettings("dictionary-template.json", Options(), WorkbenchJsonContext.Default.DictionaryOptions); return Task.CompletedTask; });
         _shell.Bind(LoadTemplateButton, _ =>
@@ -76,6 +79,9 @@ public sealed partial class DictionaryWindow : Window
         });
         _shell.Initialize();
     }
+
+    internal Task SaveDocumentAsync(string path, CancellationToken ct) => DataDictionaryService.SaveAsync(
+        _document ?? throw new InvalidOperationException("请先生成预览。"), path, ct, _templates);
 
     private string Format() => (FormatBox.SelectedItem?.ToString() ?? "PDF").ToLowerInvariant();
 

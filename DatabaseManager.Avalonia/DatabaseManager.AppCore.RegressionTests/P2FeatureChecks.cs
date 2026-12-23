@@ -118,6 +118,20 @@ internal static class P2FeatureChecks
             Directory.Delete(Path.Combine(folder, "dashboard-charts.json.tmp"));
             await DataDictionaryService.SaveAsync(doc, Path.Combine(folder, "doc.html"), default);
             Check((await File.ReadAllTextAsync(Path.Combine(folder, "doc.html"))).Contains("&lt;script&gt;"), "Dictionary HTML escaping.");
+            var manyLines = Enumerable.Range(0, 4501).Select(i => "字段 " + i).ToArray();
+            var large = new DictionaryDocument("large", manyLines);
+            var preview = DataDictionaryService.Preview(large);
+            Check(preview.Contains("字段 999") && !preview.Contains("字段 1000") && preview.Contains("导出仍包含全部内容"), "Preview is explicitly bounded.");
+            var path = Path.Combine(folder, "large.pdf");
+            await DataDictionaryService.SaveAsync(large, path, default);
+            string document = await File.ReadAllTextAsync(path);
+            Check(document.Contains("/Count 101 ") && document.Contains(Convert.ToHexString(Encoding.BigEndianUnicode.GetBytes("字段 4500"))), "Full paginated export preserves the last row beyond the preview.");
+            await File.WriteAllTextAsync(path, "previous");
+            using var stop = new CancellationTokenSource();
+            var interrupted = new DictionaryDocument("cancel", new CancelLines(manyLines, stop));
+            try { await DataDictionaryService.SaveAsync(interrupted, path, stop.Token); throw new Exception("Expected mid-document cancellation."); }
+            catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
+            Check(await File.ReadAllTextAsync(path) == "previous" && !Directory.GetFiles(folder, ".dbm-*.tmp").Any(), "Canceled PDF export preserves existing destination.");
             var pdf = SimpleDocumentPdf.Create(Enumerable.Range(0, 120).Select(i => "中文字段说明 " + i));
             Check(Encoding.ASCII.GetString(pdf).StartsWith("%PDF-1.4") && Encoding.ASCII.GetString(pdf).Contains("/Count 3"), "PDF pagination.");
             var artifact = Path.GetFullPath("artifacts/p2-tests"); Directory.CreateDirectory(artifact); await File.WriteAllBytesAsync(Path.Combine(artifact, "dictionary.pdf"), pdf);
@@ -129,6 +143,14 @@ internal static class P2FeatureChecks
         try { await AiSqlAssistant.AskAsync(new() { Model = "test" }, "生成", "test", "", "", default, handler); throw new Exception("Expected AI error."); } catch (InvalidOperationException ex) { Check(ex.Message.Contains("401"), "AI HTTP error is actionable."); }
         Console.WriteLine("P2 core checks passed: builder, generation, quality, masks, encrypted transfer, DBF snapshot, dictionary/PDF, dashboard and AI contract.");
     }
+    private sealed class CancelLines(string[] lines, CancellationTokenSource stop) : IReadOnlyList<string>
+    {
+        public int Count => lines.Length;
+        public string this[int index] => lines[index];
+        public IEnumerator<string> GetEnumerator() { for (int i=0; i<Count; i++) { if (i==100) stop.Cancel(); yield return lines[i]; } }
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+
     private static void WriteDbf(string path)
     {
         using var stream = File.Create(path); using var writer = new BinaryWriter(stream);

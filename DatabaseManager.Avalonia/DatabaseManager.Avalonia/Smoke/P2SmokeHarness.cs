@@ -74,6 +74,9 @@ public static class P2SmokeHarness
             var dictionary = new DictionaryWindow(services, item.Name, item.Database); dictionary.Show(); await Task.Delay(150);
             await Click(dictionary, "加载对象"); await Click(dictionary, "生成预览");
             if (!Output(dictionary).Contains("sample")) throw new Exception("Dictionary UI: " + Status(dictionary)); await Capture(dictionary, "dictionary");
+            await dictionary.SaveDocumentAsync(Path.Combine(output, "dictionary-window.pdf"), default);
+            if (!File.ReadAllText(Path.Combine(output, "dictionary-window.pdf")).StartsWith("%PDF-1.4"))
+                throw new Exception("Dictionary window did not export its current document.");
             dictionary.FindControl<TextBox>("TitleBox")!.Text = "不同字典"; await Click(dictionary, "导出文档");
             if (!Status(dictionary).Contains("先生成预览")) throw new Exception("Stale dictionary remained exportable.");
             dictionary.Close();
@@ -102,8 +105,7 @@ public static class P2SmokeHarness
             var link = dashboard.GetVisualDescendants().OfType<ComboBox>().First(c => c.Tag is DashboardCard); link.SelectedIndex = 0; await Task.Delay(100);
             var charts = dashboard.GetVisualDescendants().OfType<Controls.ChartRenderControl>().ToArray();
             if (charts.Length != 2 || charts.Any(c => c.Chart?.Labels.Count != 1)) throw new Exception("Dashboard linked filtering failed.");
-            await dashboard.ExportPageAsync(Path.Combine(output, "dashboard.html"));
-            if (!File.ReadAllText(Path.Combine(output, "dashboard.html")).Contains("data:image/png;base64,")) throw new Exception("Dashboard HTML did not embed charts.");
+            await ToolExportSmokeChecks.RunAsync(dashboard, Path.Combine(output, "dashboard.html"));
             var refresh = dashboard.GetVisualDescendants().OfType<Button>().First(b => Equals(b.Content,"刷新") && b.Tag is DashboardCard);
             var card = (DashboardCard)refresh.Tag!; var originalSql = card.Chart.Sql;
             card.Chart.Sql = "SELECT value FROM missing_fixture_table";
