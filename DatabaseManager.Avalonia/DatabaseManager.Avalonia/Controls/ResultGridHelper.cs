@@ -51,15 +51,33 @@ public static class ResultGridHelper
                 Header = header,
                 IsReadOnly = !editableColumn,
                 CanUserResize = true,
-                // Auto 会遍历全部数据行测量单元格宽度；大结果集下代价极高。
-                // SizeToCells 只测量已实现的可见单元格，保留自适应与手动调宽能力。
-                Width = DataGridLength.SizeToCells,
-                MinWidth = Math.Clamp(30 + header.Length * 9, 64, 220),
+                // Let the actual header (including theme padding and sort glyph) participate in
+                // the virtualized grid's normal measurement, even when there are no data cells.
+                HeaderTemplate = HeaderTemplate,
+                Width = DataGridLength.Auto,
+                MinWidth = 64,
                 CellTemplate = new FuncDataTemplate<QueryResultRow>((row, _) => CreateDisplay(row, column)),
                 CellEditingTemplate = editableColumn
                     ? new FuncDataTemplate<QueryResultRow>((row, _) => CreateEditor(tabVm, row, column))
                     : null,
             });
+        }
+    }
+
+    private static readonly FuncDataTemplate<string> HeaderTemplate = new((label, _) =>
+    {
+        var text = new ResultHeaderText { Text = label, MaxLines = 1, TextTrimming = TextTrimming.CharacterEllipsis };
+        ToolTip.SetTip(text, label); // Full alias remains available even after the user narrows the column.
+        return text;
+    });
+
+    private sealed class ResultHeaderText : TextBlock
+    {
+        protected override Size MeasureOverride(Size available)
+        {
+            // Bound only the initial natural width; the user can drag wider, or narrower.
+            var measured = base.MeasureOverride(available);
+            return new Size(Math.Min(512, measured.Width), measured.Height);
         }
     }
 

@@ -1,5 +1,6 @@
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
 using Avalonia.Input;
 using Avalonia.Input.Platform;
 using Avalonia.Media.Imaging;
@@ -84,9 +85,70 @@ public static class ResultReadabilityChecks
                     throw new InvalidOperationException("The full-value reader must not normalize original line endings or tabs.");
                 viewer.Close();
             }
+            await VerifyEmptyHeadersAsync(dock, floating, tab, output);
         }
         finally { floating.Close(); dock.Close(); shell.Close(); }
         if (ResultGridHelper.Preview(new string('文', 200000))?.Length != 129 || ResultGridHelper.Preview("甲\t乙") != "甲 乙")
             throw new InvalidOperationException("Long fields must have a bounded preview; tabs must not inflate column measurement.");
+    }
+
+    private static async Task VerifyEmptyHeadersAsync(Window dock, FloatingResultWindow floating, QueryTabViewModel tab, string output)
+    {
+        const string cjk = "设备运行状态与最近一次巡检结果的完整字段说明";
+        const string latin = "LastReportedMeasurementTimestamp";
+        var huge = new string('宽', 140);
+        string select = $"SELECT 1 AS id, 2 AS [{cjk}], 3 AS [{latin}], 4 AS [{huge}]";
+        var main = dock.GetVisualDescendants().OfType<DataGrid>().Single(g => g.Name == "QueryResultGrid");
+        var other = floating.GetVisualDescendants().OfType<DataGrid>().Single(g => g.Name == "FloatingGrid");
+        async Task Query(string sql)
+        {
+            tab.SqlText = sql;
+            await tab.ExecuteAsync();
+            // The fixture hosts the docked control tree without enabling the window's startup timers.
+            ResultGridHelper.RebuildColumns(main, tab);
+            // The detached result window must pick up the new metadata on its own.
+            await Task.Delay(100);
+        }
+        await Query(select + " WHERE 1=0");
+        if (!tab.HasResult || tab.Rows.Count != 0 || tab.Columns.Count != 4) throw new InvalidOperationException("Expected empty query with schema.");
+        foreach (var grid in new[] { main, other })
+        {
+            var headers = grid.GetVisualDescendants().OfType<DataGridColumnHeader>().ToArray();
+            foreach (string alias in new[] { "id", cjk, latin, huge })
+            {
+                var column = grid.Columns.Single(c => Equals(c.Header, alias));
+                var header = headers.Single(h => Equals(h.Content, alias));
+                var label = header.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Text == alias);
+                var reference = new TextBlock { Text = alias, FontSize = label.FontSize, FontWeight = label.FontWeight,
+                    FontFamily = label.FontFamily, FontStyle = label.FontStyle, LetterSpacing = label.LetterSpacing };
+                reference.Measure(Size.Infinity);
+                var natural = reference.DesiredSize.Width;
+                Console.WriteLine($"{grid.Name}: {alias[..Math.Min(8, alias.Length)]} natural={natural} label={label.Bounds.Width} column={column.ActualWidth}.");
+                if (alias != huge && (label.Bounds.Width + 1 < natural ||
+                    column.ActualWidth + 1 < natural + header.Padding.Left + header.Padding.Right))
+                    throw new InvalidOperationException("Empty query clipped its field name: " + alias);
+                if (alias == huge && (column.ActualWidth > 565 || label.Bounds.Width >= natural || !Equals(ToolTip.GetTip(label), alias)))
+                    throw new InvalidOperationException("Pathological aliases need a bounded initial width and their full tooltip.");
+            }
+            var scrollbar = grid.GetVisualDescendants().OfType<ScrollBar>().FirstOrDefault(bar =>
+                bar.Orientation == global::Avalonia.Layout.Orientation.Horizontal && bar.IsEffectivelyVisible);
+            if (scrollbar is null || scrollbar.Maximum <= 0) throw new InvalidOperationException("Wide columns need horizontal scrolling.");
+            using var png = new RenderTargetBitmap(new PixelSize((int)grid.Bounds.Width, (int)grid.Bounds.Height));
+            png.Render(grid);
+            png.Save(Path.Combine(output, grid.Name + "-empty-headers.png"), new PngBitmapEncoderOptions());
+        }
+        var originals = new[] { main.Columns[1], other.Columns[1] };
+        foreach (var column in originals) column.Width = new DataGridLength(157);
+        await Query(select);
+        if (tab.Rows.Count != 1 || tab.Rows[0][1] != "2" || !main.GetVisualDescendants().OfType<DataGridRow>().Any() ||
+            !other.GetVisualDescendants().OfType<DataGridRow>().Any())
+            throw new InvalidOperationException("The same empty schema must display rows when a later query returns data.");
+        await Query(select + " WHERE 1=0");
+        if (tab.Rows.Count != 0 || !ReferenceEquals(main.Columns[1], originals[0]) || !ReferenceEquals(other.Columns[1], originals[1])
+            || originals.Any(c => Math.Abs(c.ActualWidth - 157) > 1))
+            throw new InvalidOperationException("Refreshing the same schema must preserve manually resized widths.");
+        await Query("SELECT 42 AS [新字段] WHERE 1=0");
+        if (main.Columns.Count != 1 || other.Columns.Count != 1 || !Equals(other.Columns[0].Header, "新字段"))
+            throw new InvalidOperationException("Schema changes must replace old columns in both windows.");
     }
 }
