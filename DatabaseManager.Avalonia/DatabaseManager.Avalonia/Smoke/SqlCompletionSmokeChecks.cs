@@ -3,6 +3,7 @@ using System.Text.Json;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
+using Avalonia.Input.Platform;
 using Avalonia.Media;
 using Avalonia.VisualTree;
 using Avalonia.Media.Imaging;
@@ -67,6 +68,20 @@ internal static class SqlCompletionSmokeChecks
             textEditor.Select(0,6); KeyPress(Key.K); KeyPress(Key.D);
             Check(textEditor.SelectionLength==0 && textEditor.Text == DatabaseManager.AppCore.Common.SqlFormatter.Format("select a,b from t",DatabaseType.Postgres), "Explicit document formatting and collapsed selection.");
             textEditor.Undo(); Check(textEditor.Text=="select a,b from t","Document format is undoable.");
+            string? OneLine(string sql)
+            {
+                editor.SqlText=sql; textEditor.Select(0,sql.Length);
+                return editor.FormatSelectionForCopy(SqlEditor.SqlCopyAsKind.SingleLine);
+            }
+            Check(OneLine("select 'a  b', \"column  name\"\r\n  from sample") == "select 'a  b', \"column  name\" from sample",
+                "Single-line copy must not rewrite literal or identifier contents.");
+            Check(OneLine("update sample set flag=1 -- note\nwhere id=7") is null &&
+                OneLine("select 'line one\nline two'") is null && OneLine("select 'a'\n'b'") is null &&
+                OneLine("select 1\nGO\nselect 2") is null, "Line-dependent SQL must not be copied as one line.");
+            OneLine("select 1\nfrom sample");
+            Check(await editor.TryCopySqlAsAsync(SqlEditor.SqlCopyAsKind.SingleLine) && await window.Clipboard!.TryGetTextAsync()=="select 1 from sample", "Safe SQL must reach the clipboard.");
+            OneLine("update sample set flag=1 -- note\nwhere id=7");
+            Check(!await editor.TryCopySqlAsAsync(SqlEditor.SqlCopyAsKind.SingleLine) && await window.Clipboard!.TryGetTextAsync()=="select 1 from sample", "Rejected SQL must leave the clipboard untouched.");
             const string copySql = "SELECT \"中文\", '\\path'\r\n\t-- 😀";
             editor.SqlText = "-- prefix\n" + copySql + "\n-- suffix";
             textEditor.Select("-- prefix\n".Length, copySql.Length);

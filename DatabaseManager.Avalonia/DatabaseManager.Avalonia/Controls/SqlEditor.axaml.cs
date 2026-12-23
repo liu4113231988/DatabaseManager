@@ -1160,11 +1160,19 @@ public partial class SqlEditor : UserControl
     /// <summary>把选中的 SQL 以指定形式复制到剪贴板。</summary>
     private async Task CopySqlAsAsync(SqlCopyAsKind kind)
     {
-        var result = FormatSelectionForCopy(kind);
-        if (result is not null && TopLevel.GetTopLevel(this)?.Clipboard is { } clipboard)
+        if (!await TryCopySqlAsAsync(kind) && kind == SqlCopyAsKind.SingleLine && GetSelectedText().Length > 0 && TopLevel.GetTopLevel(this) is Window owner)
         {
-            await clipboard.SetTextAsync(result);
+            await Ursa.Controls.MessageBox.ShowAsync(owner, "无法确认压缩后仍是相同的 SQL。剪贴板未改变，请改用普通复制。", "单行复制",
+                Ursa.Controls.MessageBoxIcon.Information, Ursa.Controls.MessageBoxButton.OK);
         }
+    }
+
+    internal async Task<bool> TryCopySqlAsAsync(SqlCopyAsKind kind)
+    {
+        var result = FormatSelectionForCopy(kind);
+        if (result is null || TopLevel.GetTopLevel(this)?.Clipboard is not { } clipboard) return false;
+        await clipboard.SetTextAsync(result);
+        return true;
     }
 
     internal string? FormatSelectionForCopy(SqlCopyAsKind kind)
@@ -1175,14 +1183,36 @@ public partial class SqlEditor : UserControl
 
         return kind switch
         {
-            // 压缩空白为单个空格，便于粘贴到聊天/文档里排版
-            SqlCopyAsKind.SingleLine => Regex.Replace(text, "\\s+", " ").Trim(),
+            SqlCopyAsKind.SingleLine => TrySingleLine(text),
             SqlCopyAsKind.JsonString => $"\"{JsonEncodedText.Encode(text)}\"",
             // 逐行原样保留的 C# 逐字字符串
             SqlCopyAsKind.CSharpString => "@\"" + text.Replace("\"", "\"\"") + "\"",
             _ => text,
         };
 
+    }
+
+    private string? TrySingleLine(string text)
+    {
+        // Keep inline whitespace, including spaces in values and quoted identifiers.
+        if (text.IndexOfAny(['\r','\n']) < 0) return text;
+        if (text.Length > 1024 * 1024) return null;
+        var trimmed = text.Trim();
+        if (!Regex.IsMatch(trimmed, @"^(?:SELECT|WITH|INSERT|UPDATE|DELETE|MERGE|VALUES)\b",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)) return null;
+        // Client scripts, line comments, literal continuation and multiline quoted tokens
+        // can depend on physical lines. Fail closed rather than produce different SQL.
+        if (trimmed.TrimEnd(';').Contains(';') || text.Contains("--") || text.Contains('#') || text.Contains("/*") ||
+            text.Contains('\\') || Regex.IsMatch(text, @"\$(?:[\w]+)?\$|'\s*[\r\n]\s*'|(?im:^[ \t]*(?:GO\b|/\s*$))", RegexOptions.NonBacktracking)) return null;
+        var lines = text.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n');
+        foreach (var line in lines)
+            if (line.Count(c => c == '\'') % 2 != 0 || line.Count(c => c == '"') % 2 != 0 ||
+                line.Count(c => c == '`') % 2 != 0 || line.Count(c => c == '[') != line.Count(c => c == ']'))
+                return null;
+        var candidate = string.Join(" ", lines.Select(l => l.Trim(' ', '\t')).Where(l => l.Length != 0));
+        var connection = SqlCompletion.Connection(ObjectTreeRoots, ConnectionName);
+        Enum.TryParse<DatabaseType>(connection?.Connection?.DatabaseType, true, out var type);
+        return DatabaseConverter.Core.SqlFormattingHelper.HasSameTokens(text, candidate, type) ? candidate : null;
     }
 
     /// <summary>注释或取消注释选区覆盖的行（无选区则为光标所在行）。</summary>
