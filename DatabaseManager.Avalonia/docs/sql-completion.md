@@ -18,6 +18,11 @@
 | `SELECT ... FROM users u CROSS JOIN LATERAL (SELECT u.) d` | PostgreSQL 明确 LATERAL 可见左侧已出现来源；SQL Server/Oracle APPLY 同类处理，非 LATERAL 不继承 |
 | `SELECT ... FROM users u WHERE EXISTS (SELECT ... FROM orders o WHERE u.)` | 表达式子查询可访问可见外层别名；同名内层别名遮蔽外层，外层字段插入限定名 |
 | `SELECT id AS total_id FROM items ORDER BY total_` | 提示明确 SELECT 输出别名；WHERE 不暴露该别名 |
+| `SELECT LOW` / `WHERE LOWER(u.name) = ...` | 当前方言稳定内建函数候选（显示签名和中文说明），Tab/Enter 接受后保留已有括号/参数，缺少括号时一次插入并在参数内定位 |
+| `CAST(u.value AS NU` | 明确 AS 类型位置提供当前方言常用内置类型，不猜测用户类型 |
+| `COALESCE(u.name, ROUND(u.value, ` | 编辑器底部轻量签名栏显示最近已知函数及当前参数位置；嵌套调用、字面量中的逗号和注释不会串参数 |
+| `WHERE id IS ` / `IS NOT ` / `value NOT ` | 仅提示可确认的谓词关键词（如 NULL、NOT NULL、LIKE、IN、BETWEEN；布尔值、ILIKE 随方言），不混入列名 |
+| `WHERE id ` / `id BETWEEN 1 ` / `name LIKE 'a%' ` | 已确认操作数提示关系/逻辑谓词，BETWEEN 首值提示 AND，简单已完成条件提示 AND/OR（LIKE 也提示 ESCAPE） |
 | `INSERT INTO public.items (id, ` | 只提示目标表尚未选中的列；接受后无表别名，不将括号误识别为表值函数 |
 | `UPDATE items i SET value = s.` / `SET id=1, ` | 赋值左侧仅目标列且不限定；右侧/WHERE 可提示已确认 FROM 来源与目标别名 |
 | `INSERT ... ON CONFLICT (id, ` / `DO UPDATE SET value=excluded.` | PostgreSQL/SQLite 冲突列及 excluded 虚拟行使用固定目标元数据，冲突索引谓词不会看到 excluded |
@@ -41,13 +46,14 @@
 - 这是针对编辑中不完整 SQL 的轻量分析，不是完整 SQL 语言服务器。CTE、派生表支持可确认的有序投影段（显式列、直接字段、完整 `*` / `alias.*`），多表/混合通配符要等所有来源字段齐全；重复输出名不作为唯一字段提示，不猜测某些数据库自动生成的重名后缀。普通多表及简单双表 USING 补全已知形状，复杂 NATURAL/多次合并/混合逗号 JOIN、未知表达式、无法确认的表函数、无法证明完整宽度的部分列别名列表仍保守（可提示声明前缀，已知剩余列名则保留，但不把未知形状展开为完整通配符）；复合 USING 候选不猜测此前已合并的重复列。集合查询的首个明确 SELECT 确定输出名，不用最后一支；嵌套 WITH/括号集合分支未知时不展开。递归 CTE 声明列优先，否则依靠确定锚点输出，不递归展开自引用。非 LATERAL 派生表、CTE 声明及不确定的 LATERAL/APPLY 不继承外层；明确 PostgreSQL LATERAL 和 SQL Server/Oracle APPLY 只允许左侧已经出现的来源，复杂连接绑定不猜。
 - 未指定 Schema 且存在多个同名对象时，不猜测搜索路径；指定 Schema 后再提示字段。PostgreSQL 查询会话可能执行 SET search_path，独立元数据连接不能证明当前会话路径，所以暂不自动选择同名对象。
 - DML 目标语法采用保守识别：已验证 PostgreSQL/SQLite 的普通 INSERT/UPDATE/DELETE、UPSERT、RETURNING，PG 单来源 MERGE ON；SQL Server UPDATE 别名通过 FROM 定位（仅语法回归）。复杂多目标 UPDATE/DELETE、MERGE WHEN、SQL Server OUTPUT、其他方言特殊 DML、DML 内复杂关联边界暂不推断。INSERT SELECT 不泄漏目标字段，VALUES 不把目标行当作表达式来源。
+- 函数目录为常见稳定内建语法参考，不判断服务器版本、用户同名例程、实际重载及参数类型；不扫描用户函数或执行 SQL。SQL Server/MySQL/Oracle/DM/KingbaseES/DuckDB 仅方言目录与语法检查，实际 PostgreSQL/SQLite 临时实例验证。签名栏不占空间直到有可识别调用，Esc 清除，切库清除；用户自定义函数和查询绑定参数值不猜测。谓词分析不是完整表达式语法（复杂 CASE、特殊操作符、IS DISTINCT FROM 等不推断）。
 - 元数据请求失败不影响 SQL 编辑或执行，不会自动执行编辑器中的 SQL。
 
 ## 验证
 
 `SqlCompletionChecks` 在 AppCore 回归执行器中覆盖作用域、别名、分组连接、数据库隔离、跨库语义、引号、注释/字符串和替换区间。
 
-P0 隔离 UI 冒烟使用合成元数据，验证真实 Ctrl+Space/输入事件、超过 80 项的列表过滤、点号切换、Tab 接受、JOIN 同名字段限定、异步字段刷新、缓存复用、WHERE/ON/USING、空格触发、别名插入后字段弹窗、CTE/派生表输出、未展开对象的两级异步获取、关联及遮蔽作用域、通配符链/混合投影复用缓存、ORDER BY 首分支别名、递归锚点、多 JOIN USING、明确 LATERAL 左来源、DML 目标列/赋值左右侧/冲突行/DELETE USING/MERGE ON、切库时丢弃旧结果及 Esc 取消。AppCore 另外使用隔离 SQLite 和 PostgreSQL，验证实际元数据读取、特殊字符对象名、关联子查询、混合通配符、双表 USING（不同方言的列序）、集合分支、递归 CTE 和 PostgreSQL LATERAL 实际查询输出与元数据一致。SQL Server/Oracle APPLY 仅上下文回归，尚未真实实例验证。DML 实际 PostgreSQL/SQLite 临时表测试核对 INSERT/UPDATE FROM/UPSERT/DELETE RETURNING，PG MERGE 和 DELETE USING；不运行用户编辑器中的 SQL。截图输出为 `artifacts/p0-ui/sql-completion.png`。
+P0 隔离 UI 冒烟使用合成元数据，验证真实 Ctrl+Space/输入事件、超过 80 项的列表过滤、点号切换、Tab 接受、JOIN 同名字段限定、异步字段刷新、缓存复用、WHERE/ON/USING、空格触发、别名插入后字段弹窗、CTE/派生表输出、未展开对象的两级异步获取、关联及遮蔽作用域、通配符链/混合投影复用缓存、ORDER BY 首分支别名、递归锚点、多 JOIN USING、明确 LATERAL 左来源、DML 目标列/赋值左右侧/冲突行/DELETE USING/MERGE ON、内建函数接受与保留括号、嵌套参数签名、谓词边界、切库时丢弃旧结果及 Esc 取消。AppCore 另外使用隔离 SQLite 和 PostgreSQL，验证实际元数据读取、特殊字符对象名、关联子查询、混合通配符、双表 USING（不同方言的列序）、集合分支、递归 CTE 和 PostgreSQL LATERAL 实际查询输出与元数据一致。SQL Server/Oracle APPLY 仅上下文回归，尚未真实实例验证。DML 实际 PostgreSQL/SQLite 临时表测试核对 INSERT/UPDATE FROM/UPSERT/DELETE RETURNING，PG MERGE 和 DELETE USING；在临时数据库验证代表性函数签名和谓词语法；不运行用户编辑器中的 SQL。截图输出为 `artifacts/p0-ui/sql-completion.png`。
 
 ```powershell
 dotnet build DatabaseManager.Avalonia/DatabaseManager.Avalonia.sln -c Release

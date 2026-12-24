@@ -78,6 +78,9 @@ internal static class QueryExecutionChecks
             var deleteContext=DatabaseManager.AppCore.Common.SqlCompletion.Analyze(deleteDml,deleteDml.LastIndexOf("left_label",StringComparison.Ordinal)+3,DatabaseInterpreter.Model.DatabaseType.Sqlite)!;
             Check(deleteContext.TargetColumnsOnly&&deleteContext.Tables.Single().Name=="completion_l"&&(await Execute(deleteDml)).Rows[0][0]=="source","SQLite DELETE RETURNING exposes only target columns.");
 
+            var builtinResult=await Execute("SELECT LOWER('Ab'), ROUND(1.25,1), COALESCE(NULL,'ok'), STRFTIME('%Y','2020-01-02')");
+            Check(builtinResult.Rows[0][0]=="ab"&&builtinResult.Rows[0][2]=="ok"&&builtinResult.Rows[0][3]=="2020","SQLite curated built-in signatures.");
+            Check((await Execute("SELECT 1 WHERE NULL IS NULL AND 'Alpha' LIKE 'A%' AND 2 BETWEEN 1 AND 3")).Rows.Count==1,"SQLite illustrated predicate syntax.");
             Check(await service.BeginTransactionAsync(connection.Name), "Transaction should begin.");
             Check(service.IsTransactionActive("REGRESSION"), "Transaction names must be case insensitive.");
             await Execute("UPDATE items SET value = value + 1 WHERE id = 1");

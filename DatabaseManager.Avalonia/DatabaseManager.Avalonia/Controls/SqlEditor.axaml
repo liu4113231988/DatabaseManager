@@ -5,6 +5,7 @@
 
     <!-- SQL 编辑器：AvaloniaEdit（非 AtomUI 主题控件，浅色配色完全自绘，不会被 pointerover 等状态样式覆盖） -->
     <Border Background="{DynamicResource AppSurfaceBrush}" BorderBrush="{DynamicResource AppBorderBrush}" BorderThickness="1" CornerRadius="4">
+        <Grid RowDefinitions="*,Auto">
         <ae:TextEditor x:Name="PART_TextEditor"
                        Background="{DynamicResource AppSurfaceBrush}"
                        FontFamily="Consolas, Cascadia Mono, Courier New, monospace"
@@ -15,6 +16,14 @@
                        LineNumbersForeground="{DynamicResource AppTextSecondaryBrush}"
                        HorizontalScrollBarVisibility="Auto"
                        VerticalScrollBarVisibility="Auto" />
+        <Border Grid.Row="1" x:Name="PART_FunctionHintPanel" IsVisible="False"
+                Padding="8,4" BorderBrush="{DynamicResource AppBorderBrush}" BorderThickness="0,1,0,0"
+                Background="{DynamicResource AppSurfaceBrush}">
+            <TextBlock x:Name="PART_FunctionHintText" FontSize="12"
+                       Foreground="{DynamicResource AppTextSecondaryBrush}"
+                       MaxLines="1" TextTrimming="CharacterEllipsis" />
+        </Border>
+        </Grid>
     </Border>
 
 </UserControl>

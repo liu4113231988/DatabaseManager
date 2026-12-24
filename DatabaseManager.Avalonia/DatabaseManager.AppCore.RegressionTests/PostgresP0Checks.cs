@@ -117,6 +117,11 @@ internal static class PostgresP0Checks
             var deleteContext=DatabaseManager.AppCore.Common.SqlCompletion.Analyze(deleteDml,deleteDml.IndexOf("r.right_label",StringComparison.Ordinal)+2,DatabaseInterpreter.Model.DatabaseType.Postgres)!;
             var deleted=await query.ExecuteStandaloneAsync(connection,deleteDml);
             Check(DatabaseManager.AppCore.Common.SqlCompletion.ReferencesForQualifier(deleteContext,"r",DatabaseInterpreter.Model.DatabaseType.Postgres).Single().Name=="completion_r"&&deleted.IsSuccess&&deleted.Rows[0][1]=="source","PG DELETE USING source and actual RETURNING.");
+            const string builtinSql="SELECT LOWER('Ab') AS lower_name, ROUND(1.25::numeric,1) AS rounded, COALESCE(NULL,'ok') AS choice, DATE_TRUNC('day',TIMESTAMP '2020-01-02 13:30:00') AS day";
+            var builtinResult=await query.ExecuteStandaloneAsync(connection,builtinSql);
+            Check(builtinResult.IsSuccess&&builtinResult.Rows[0][0]=="ab"&&builtinResult.Rows[0][2]=="ok","PG curated built-in signatures execute in isolated fixture.");
+            var predicateResult=await query.ExecuteStandaloneAsync(connection,"SELECT 1 WHERE NULL IS NULL AND 'Alpha' ILIKE 'a%' AND 2 BETWEEN 1 AND 3");
+            Check(predicateResult.IsSuccess&&predicateResult.Rows.Count==1,"PG illustrated predicate syntax is valid.");
             var dataSearch = await new DefaultFullDataSearchService().SearchAsync(connection,"literal%_",new FullDataSearchOptions {Database=connection.Database,Schema=schema});
             var match = dataSearch.Tables.SingleOrDefault(t=>t.TableName=="search.dot");
             Check(dataSearch.Error is null && match?.Error is null && match?.Rows.Count==1, "PG search must handle UUID/jsonb, wildcard text and dot-containing identifier");

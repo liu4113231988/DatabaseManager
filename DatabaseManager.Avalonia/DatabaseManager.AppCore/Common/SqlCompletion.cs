@@ -22,7 +22,9 @@ public sealed record SqlCompletionContext(int StartOffset, int EndOffset, string
     IReadOnlyList<string>? OrderOutputNames = null,
     IReadOnlyList<string>? UsedUsingColumns = null,
     bool RestrictUnboundQualifier = false, SqlCompletionTable? OrderProjection = null,
-    bool TargetColumnsOnly = false, IReadOnlyList<string>? UsedTargetColumns = null);
+    bool TargetColumnsOnly = false, IReadOnlyList<string>? UsedTargetColumns = null,
+    SqlPredicateHint PredicateHint = SqlPredicateHint.None, bool QuotedPrefix = false,
+    bool CanSuggestFunctions = false, string? ActiveFunction = null, int ActiveArgument = 0);
 
 /// <summary>不执行 SQL 的补全上下文分析；只从当前语句的查询作用域解析物理表。</summary>
 public static partial class SqlCompletion
@@ -54,11 +56,8 @@ public static partial class SqlCompletion
     private static bool SetOperator(string value) => value.Equals("UNION", StringComparison.OrdinalIgnoreCase)
         || value.Equals("EXCEPT", StringComparison.OrdinalIgnoreCase) || value.Equals("INTERSECT", StringComparison.OrdinalIgnoreCase);
 
-    public static SqlCompletionContext? Analyze(string sql, int caret, DatabaseType databaseType = DatabaseType.Unknown)
+    private static List<Token>? ReadStatementTokens(string sql,int caret,int statementStart,int statementEnd,bool allowLiteralCaret=false)
     {
-        if (caret < 0 || caret > sql.Length) throw new ArgumentOutOfRangeException(nameof(caret));
-        // 先线性定位当前语句，避免为历史脚本的每个标记创建正则对象。
-        var (statementStart, statementEnd) = StatementRange(sql, caret);
         var tokens = new List<Token>();
         int skippedUntil = 0, depth = 0;
         foreach (Match match in Tokens.Matches(sql, statementStart))
@@ -80,7 +79,7 @@ public static partial class SqlCompletion
             }
             if (ignored)
             {
-                if (caret > match.Index && caret <= end) return null;
+                if (caret > match.Index && caret <= end && !(allowLiteralCaret&&match.Groups["literal"].Success)) return null;
                 // Preserve expression shape without exposing literal contents.
                 if (match.Groups["literal"].Success) tokens.Add(new("<literal>",match.Index,end,depth,false));
                 continue;
@@ -89,6 +88,99 @@ public static partial class SqlCompletion
             tokens.Add(new(match.Value, match.Index, end, depth, match.Groups["id"].Success));
             if (match.Value == "(") depth++;
         }
+
+        return tokens;
+    }
+
+    // Signature help is independent of field discovery and does not need to
+    // parse the sources after the caret. Literal contents remain opaque.
+    public static SqlFunctionHelp? AnalyzeFunctionHelp(string sql,int caret,DatabaseType type)
+    {
+        if(caret<=0||caret>sql.Length||sql.LastIndexOf('(',caret-1)<0)return null;
+        var (statementStart,_)=StatementRange(sql,caret);
+        var tokens=ReadStatementTokens(sql,caret,statementStart,caret,allowLiteralCaret:true);
+        return tokens is null?null:FindFunctionHelp(tokens,caret,type);
+    }
+
+    private static SqlFunctionHelp? FindFunctionHelp(List<Token> tokens,int caret,DatabaseType type)
+    {
+        var opens=new Stack<int>();
+        for(int i=0;i<tokens.Count&&tokens[i].Start<caret;i++)
+        {
+            if(tokens[i].Text=="(")opens.Push(i);
+            else if(tokens[i].Text==")"&&opens.Count>0)opens.Pop();
+        }
+        // The nearest callable context wins; do not expose an outer
+        // signature while inside an unknown inner routine or subquery.
+        foreach(int open in opens.Take(16))
+        {
+            int depth=tokens[open].Depth+1;
+            if(tokens.Skip(open+1).TakeWhile(t=>t.Start<caret).Any(t=>t.Depth==depth&&t.Text.Equals("SELECT",StringComparison.OrdinalIgnoreCase)))return null;
+            if(open==0||!tokens[open-1].Identifier)continue;
+            if(open>=2&&tokens[open-2].Text.ToUpperInvariant() is ("INTO" or "AS" or "FUNCTION" or "PROCEDURE" or "TABLE"))return null;
+            var name=tokens[open-1].Text;
+            if(IsQuoted(name))return null;
+            var function=SqlCompletionFunctions.Find(type,name);
+            if(function is null)
+            {
+                if(AliasStops.Contains(name)||name.ToUpperInvariant() is "EXISTS" or "OVER" or "FILTER" or "WITHIN")continue;
+                return null; // unknown user routine/signature
+            }
+            if(open>=2&&tokens[open-2].Text==".")
+            {
+                if(type is not (DatabaseType.Postgres or DatabaseType.KingbaseES)||open<3||
+                    !AliasEquals(tokens[open-3].Text,"pg_catalog",type))return null;
+                if(open>=4&&tokens[open-4].Text==".")return null;
+            }
+            int argument=tokens.Skip(open+1).TakeWhile(t=>t.Start<caret).Count(t=>t.Depth==depth&&
+                (t.Text==","||function.Name=="CAST"&&t.Text.Equals("AS",StringComparison.OrdinalIgnoreCase)));
+            return new(function,argument);
+        }
+        return null;
+    }
+
+    private static bool CompletedOperand(Token token)
+        => token.Text is ")" or "<literal>"||char.IsDigit(token.Text[0])||
+            token.Identifier&&!AliasStops.Contains(token.Text)&&token.Text.ToUpperInvariant() is not ("EXISTS" or "IS" or "NULLIF" or "LIKE" or "ILIKE" or "BETWEEN" or "IN" or "ESCAPE" or "COLLATE");
+
+    private static SqlPredicateHint PredicateAt(List<Token> tokens,int before,int start,string? clause,bool afterDot,bool quoted)
+    {
+        if(before<0||afterDot||quoted||clause is not ("WHERE" or "ON" or "HAVING" or "QUALIFY"))return SqlPredicateHint.None;
+        var previous=tokens[before];
+        string text=previous.Text.ToUpperInvariant();
+        if(text=="IS")return SqlPredicateHint.Is;
+        if(text=="NOT"&&before>0)
+        {
+            if(tokens[before-1].Text.Equals("IS",StringComparison.OrdinalIgnoreCase))return SqlPredicateHint.IsNot;
+            if(CompletedOperand(tokens[before-1]))return SqlPredicateHint.InfixNot;
+        }
+        if(previous.End>=start||!CompletedOperand(previous))return SqlPredicateHint.None;
+        int expressionDepth=previous.Depth;
+        bool separatorSeen=false;
+        for(int j=before-1;j>=0;j--)
+        {
+            var t=tokens[j];
+            if(t.Depth<expressionDepth)break;
+            if(t.Depth!=expressionDepth)continue;
+            var token=t.Text.ToUpperInvariant();
+            if(token=="BETWEEN")return separatorSeen?SqlPredicateHint.AfterPredicate:SqlPredicateHint.BetweenSeparator;
+            if(token=="AND"&&!separatorSeen){separatorSeen=true;continue;}
+            if(token is "AND" or "OR" or "WHERE" or "ON" or "HAVING" or "QUALIFY" or "," or "(")break;
+            // A comparison in an earlier AND term is not the current term.
+            if(separatorSeen)continue;
+            if(token is "LIKE" or "ILIKE")return SqlPredicateHint.AfterLike;
+            if(token is "=" or "<" or ">" or "IS" or "IN" or "ESCAPE")return SqlPredicateHint.AfterPredicate;
+        }
+        return SqlPredicateHint.AfterOperand;
+    }
+
+    public static SqlCompletionContext? Analyze(string sql, int caret, DatabaseType databaseType = DatabaseType.Unknown)
+    {
+        if (caret < 0 || caret > sql.Length) throw new ArgumentOutOfRangeException(nameof(caret));
+        // 先线性定位当前语句，避免为历史脚本的每个标记创建正则对象。
+        var (statementStart, statementEnd) = StatementRange(sql, caret);
+        var tokens=ReadStatementTokens(sql,caret,statementStart,statementEnd);
+        if(tokens is null)return null;
 
         var word = tokens.FirstOrDefault(t => t.Identifier && t.Start < caret && caret <= t.End);
         int start = word?.Start ?? caret, finish = word?.End ?? caret;
@@ -143,7 +235,7 @@ public static partial class SqlCompletion
         string previousText = before >= 0 ? tokens[before].Text.ToUpperInvariant() : "";
         bool autoBoundary = (expectsTable || expectsColumn) && previousText is "SELECT" or "FROM" or "JOIN" or "APPLY" or "LATERAL" or "UPDATE" or "INTO"
             or "WHERE" or "ON" or "BY" or "HAVING" or "SET" or "RETURNING" or "AND" or "OR" or "NOT" or "WHEN" or "THEN"
-            or "ELSE" or "DISTINCT" or "ALL" or "," or "(" or "=" or "<" or ">" or "+" or "-" or "*" or "/";
+            or "ELSE" or "DISTINCT" or "ALL" or "IS" or "LIKE" or "ILIKE" or "IN" or "BETWEEN" or "," or "(" or "=" or "<" or ">" or "+" or "-" or "*" or "/";
 
         int ClosingParen(int open)
         {
@@ -519,8 +611,14 @@ public static partial class SqlCompletion
         IReadOnlyList<string>? usedUsing=null;
         if(usingColumns)
             usedUsing=tokens.Where(t=>t.Start>clauseToken!.Start&&t.End<=start&&t.Depth==scopeDepth+1&&t.Identifier).Select(t=>t.Text).ToArray();
-        var ordinary=new SqlCompletionContext(start,finish,prefix,qualifiers,afterDot,expectsTable,expectsColumn,tables,autoBoundary,usingColumns,
-            ctes.Select(c=>c.Name).Distinct(StringComparer.Ordinal).ToArray(),outer,orderNames,usedUsing,restrictUnbound,orderProjection);
+        bool quoted=word is not null&&IsQuoted(word.Text);
+        var predicate=PredicateAt(tokens,before,start,clause,afterDot,quoted);
+        var help=FindFunctionHelp(tokens,caret,databaseType);
+        bool functions=expectsColumn&&!afterDot&&!usingColumns&&!quoted&&predicate==SqlPredicateHint.None&&previousText!="AS";
+        var ordinary=new SqlCompletionContext(start,finish,prefix,qualifiers,afterDot,expectsTable,expectsColumn,tables,
+            autoBoundary||predicate!=SqlPredicateHint.None,usingColumns,
+            ctes.Select(c=>c.Name).Distinct(StringComparer.Ordinal).ToArray(),outer,orderNames,usedUsing,restrictUnbound,orderProjection,
+            PredicateHint:predicate,QuotedPrefix:quoted,CanSuggestFunctions:functions,ActiveFunction:help?.Function.Name,ActiveArgument:help?.ArgumentIndex??0);
         // Keep the SELECT hot path unchanged. DML target/assignment contexts
         // require a different relation and qualifier policy.
         if(tokens.Count==0||tokens[0].Text.ToUpperInvariant() is not ("WITH" or "INSERT" or "REPLACE" or "UPDATE" or "DELETE" or "MERGE"))return ordinary;
@@ -533,6 +631,8 @@ public static partial class SqlCompletion
                 Tables=dml.Tables,ExpectsTable=dml.ExpectsTable,ExpectsColumn=!dml.ExpectsTable,
                 IsUsing=false,UsedUsingColumns=null,OrderOutputNames=null,OrderProjection=null,
                 TargetColumnsOnly=dml.TargetOnly,UsedTargetColumns=dml.UsedColumns,
+                PredicateHint=dml.TargetOnly||dml.ExpectsTable?SqlPredicateHint.None:predicate,
+                CanSuggestFunctions=!dml.TargetOnly&&!dml.ExpectsTable&&!afterDot&&!quoted&&predicate==SqlPredicateHint.None&&previousText!="AS",
                 RestrictUnboundQualifier=true,OuterScopes=Array.Empty<IReadOnlyList<SqlCompletionTable>>(),
                 CommonTableNames=ReadCtes(dml.Root.Start,0).Select(c=>c.Name).Distinct(StringComparer.Ordinal).ToArray(),
                 TriggerAtBoundary=autoBoundary||previousText is "(" or "," or "SET" or "RETURNING" or "USING" or "WHERE" or "ON" or "="

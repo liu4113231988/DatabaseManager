@@ -154,6 +154,38 @@ internal static class SqlCompletionChecks
         Check(Dialect("UPDATE dbo.users SET name='x' OUTPUT inserted.|",DatabaseType.SqlServer).Tables.Count==0,"Unverified SQLServer OUTPUT pseudorelation is not guessed.");
 
         Check(Dialect("SELECT id FROM public.orders; INSERT INTO public.users (|)",pg).Tables.Single().Name=="users","DML scope stays in active statement.");
+        Check(SqlCompletionFunctions.For(DatabaseType.Postgres).Any(f=>f.Name=="DATE_TRUNC")&&SqlCompletionFunctions.For(DatabaseType.Postgres).All(f=>f.Name!="GETDATE"),"PostgreSQL built-ins are dialect-specific.");
+        Check(SqlCompletionFunctions.For(DatabaseType.SqlServer).Any(f=>f.Name=="GETDATE")&&SqlCompletionFunctions.For(DatabaseType.SqlServer).All(f=>f.Name!="DATE_TRUNC"),"SQL Server built-ins do not include PostgreSQL-only functions.");
+        Check(SqlCompletionFunctions.For(DatabaseType.Sqlite).Any(f=>f.Name=="STRFTIME")&&SqlCompletionFunctions.For(DatabaseType.Sqlite).All(f=>f.Name!="NOW"),"SQLite built-in syntax.");
+        Check(Dialect("SELECT LOW| FROM public.users",pg).CanSuggestFunctions&&!Dialect("SELECT * FROM LOW|",pg).CanSuggestFunctions,"Built-ins only in expression context.");
+        Check(!Dialect("SELECT \"LOW|\" FROM public.users",pg).CanSuggestFunctions,"Quoted identifiers cannot become built-in calls.");
+        Check(Dialect("SELECT * FROM public.users WHERE id IS N|",pg).PredicateHint==SqlPredicateHint.Is,"IS predicate context.");
+        Check(Dialect("SELECT * FROM public.users WHERE id IS NOT |",pg).PredicateHint==SqlPredicateHint.IsNot,"IS NOT predicate context.");
+        Check(SqlCompletionFunctions.PredicateChoices(SqlPredicateHint.IsNot,DatabaseType.SqlServer).SequenceEqual(new[]{"NULL"}),"SQL Server conservative IS NOT alternatives.");
+        Check(Dialect("SELECT * FROM public.users WHERE id NOT |",pg).PredicateHint==SqlPredicateHint.InfixNot,"Infix NOT predicate.");
+        Check(Dialect("SELECT * FROM public.users WHERE NOT |",pg).PredicateHint==SqlPredicateHint.None,"Unary NOT retains expression completion.");
+        Check(Dialect("SELECT * FROM public.users WHERE id BETWEEN 1 |",pg).PredicateHint==SqlPredicateHint.BetweenSeparator,"BETWEEN binds first separator AND.");
+        Check(Dialect("SELECT * FROM public.users WHERE id |",pg).PredicateHint==SqlPredicateHint.AfterOperand,"Completed operand offers predicates.");
+        Check(Dialect("SELECT * FROM public.users WHERE id=1 |",pg).PredicateHint==SqlPredicateHint.AfterPredicate,"Completed comparison suggests conjunctions.");
+        Check(Dialect("SELECT * FROM public.users WHERE name LIKE 'a%' |",pg).PredicateHint==SqlPredicateHint.AfterLike,"Completed LIKE also allows ESCAPE.");
+        Check(Dialect("SELECT * FROM public.users WHERE id BETWEEN 1 AND 2 |",pg).PredicateHint==SqlPredicateHint.AfterPredicate,"Completed BETWEEN suggests conjunctions.");
+
+        Check(Dialect("SELECT * FROM public.users WHERE name LIKE |",pg).TriggerAtBoundary&&Dialect("SELECT * FROM public.users WHERE name LIKE |",pg).CanSuggestFunctions,"LIKE operand triggers expression and functions.");
+        Check(Dialect("SELECT COUNT(|) FROM public.users",pg).ActiveFunction=="COUNT","COUNT argument context.");
+        SqlFunctionHelp? Help(string sql,DatabaseType type=DatabaseType.Postgres)
+            =>SqlCompletion.AnalyzeFunctionHelp(sql.Remove(sql.IndexOf('|'),1),sql.IndexOf('|'),type);
+        Check(Help("SELECT COALESCE(name, 'a,b|', id) FROM public.users") is { ArgumentIndex:1,Function.Name:"COALESCE" },"Literal comma does not change active parameter.");
+        Check(Help("SELECT COALESCE(name, /* comma, */ ROUND(1, |)) FROM public.users") is { ArgumentIndex:1,Function.Name:"ROUND" },"Nested function and comment parsing.");
+        Check(Help("SELECT COALESCE(ROUND(1,2), |) FROM public.users") is { ArgumentIndex:1,Function.Name:"COALESCE" },"Outer signature returns after nested call.");
+        Check(Help("SELECT CAST(name AS |) FROM public.users") is { ArgumentIndex:1,Function.Name:"CAST" },"CAST AS separates target type.");
+        Check(SqlCompletionFunctions.CastTypes(pg).Contains("JSONB")&&SqlCompletionFunctions.CastTypes(DatabaseType.SqlServer).Contains("NVARCHAR")&&SqlCompletionFunctions.CastTypes(DatabaseType.Sqlite).SequenceEqual(new[]{"INTEGER","REAL","TEXT","BLOB","NUMERIC"}),"CAST type options are dialect-specific.");
+
+        Check(Help("SELECT public.LOWER(|) FROM public.users") is null&&Help("SELECT COALESCE(custom_fn(|),1)") is null,"Unknown/qualified user routines must not receive fabricated signatures.");
+        Check(Help("SELECT pg_catalog.lower(|)")?.Function.Name=="LOWER","Explicit pg_catalog built-in signature.");
+        Check(Help("INSERT INTO count(|) VALUES (1)") is null,"DML table named like function is not a call.");
+        Check(Help("SELECT COALESCE((SELECT | FROM public.users),1)") is null,"Subquery hides unrelated outer signature.");
+        Check(Help("SELECT COALESCE(name, /* | */ id) FROM public.users") is null,"No function help when editing comment.");
+        Check(Help("SELECT NOW(|)",DatabaseType.Sqlite) is null,"Do not claim NOW function on SQLite.");
         Resolve("SELECT u.na| FROM public.users AS u", users);
         Resolve("SELECT o.| FROM public.users u JOIN public.orders o ON u.id=o.id", orders);
         Resolve("SELECT u.| FROM public.users u; SELECT u.id FROM public.orders u", users);

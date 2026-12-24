@@ -88,6 +88,9 @@ public partial class SqlEditor : UserControl
     private bool _syncing;
     private bool _initialized;
     private CompletionWindow? _completionWindow;
+    private DispatcherTimer? _functionHintTimer;
+    private Border? _functionHintPanel;
+    private TextBlock? _functionHintText;
     private int _completionContextVersion;
     private bool _completionRequested;
     private readonly Dictionary<(string Connection, string? Database, string? Schema, string Table,DatabaseObjectType Kind), IReadOnlyList<string>> _columnCompletionCache = new();
@@ -171,6 +174,7 @@ public partial class SqlEditor : UserControl
     {
         base.OnAttachedToVisualTree(e);
         EnsureInitialized();
+        ScheduleFunctionHint();
     }
 
     protected override void OnLoaded(RoutedEventArgs e)
@@ -185,6 +189,11 @@ public partial class SqlEditor : UserControl
         _editor = this.FindControl<TextEditor>("PART_TextEditor");
         if (_editor is null) return;
         _initialized = true;
+        _functionHintPanel=this.FindControl<Border>("PART_FunctionHintPanel");
+        _functionHintText=this.FindControl<TextBlock>("PART_FunctionHintText");
+        _functionHintTimer=new DispatcherTimer{Interval=TimeSpan.FromMilliseconds(100)};
+        _functionHintTimer.Tick+=(_,_)=>{_functionHintTimer.Stop();RefreshFunctionHint();};
+        _editor.TextArea.Caret.PositionChanged+=(_,_)=>ScheduleFunctionHint();
 
         // 浅色主题细节：光标与选区颜色固定，避免任何主题态下不可见
         _editor.TextArea.Caret.CaretBrush = Brushes.Black;
@@ -216,6 +225,7 @@ public partial class SqlEditor : UserControl
         // 编辑器文本变化 → 写回 SqlText 属性（经 TwoWay 绑定同步到 ViewModel）
         _editor.Document.TextChanged += (_, _) =>
         {
+            ScheduleFunctionHint();
             if (_syncing)
                 return;
             SetCurrentValue(SqlTextProperty, _editor.Document.Text);
@@ -243,6 +253,30 @@ public partial class SqlEditor : UserControl
         lock (_liveInstances) { _liveInstances.Add(new WeakReference<SqlEditor>(this)); }
     }
 
+    private void ScheduleFunctionHint()
+    {
+        if(_functionHintTimer is null||!this.IsAttachedToVisualTree())return;
+        _functionHintTimer.Stop();
+        _functionHintTimer.Start();
+    }
+
+    private void ClearFunctionHint()
+    {
+        _functionHintTimer?.Stop();
+        if(_functionHintPanel is not null)_functionHintPanel.IsVisible=false;
+        if(_functionHintText is not null)_functionHintText.Text=string.Empty;
+    }
+
+    private void RefreshFunctionHint()
+    {
+        if(_editor is null||_functionHintPanel is null||_functionHintText is null||!this.IsAttachedToVisualTree())return;
+        var help=_editor.SelectionLength==0?SqlCompletion.AnalyzeFunctionHelp(_editor.Text,_editor.CaretOffset,CompletionDialect()):null;
+        if(help is null){ClearFunctionHint();return;}
+        _functionHintText.Text=help.Text;
+        ToolTip.SetTip(_functionHintPanel,help.Text);
+        _functionHintPanel.IsVisible=true;
+    }
+
     private void OnTextEntering(object? sender, TextInputEventArgs e)
     {
         if (!string.IsNullOrEmpty(e.Text) && !IsIdentifierCharacter(e.Text[0]))
@@ -268,6 +302,7 @@ public partial class SqlEditor : UserControl
     private void OnDocumentShortcut(object? sender, KeyEventArgs e)
     {
         if (IsFromSearchPanel(e) || e.Handled) { _chordUntil = 0; return; }
+        if(e.Key==Key.Escape)ClearFunctionHint();
         bool primary = e.KeyModifiers == KeyModifiers.Control ||
             (OperatingSystem.IsMacOS() && e.KeyModifiers == KeyModifiers.Meta);
         bool pending = _chordUntil > Environment.TickCount64;
@@ -308,6 +343,7 @@ public partial class SqlEditor : UserControl
 
         if (e.Key == Key.Escape)
         {
+            ClearFunctionHint();
             _completionRequested = false;
             if (_completionWindow is not null)
             {
@@ -402,7 +438,7 @@ public partial class SqlEditor : UserControl
         if (!_completionCandidateCache.TryGetValue(candidateKey, out var candidates))
         {
             candidates = GetCompletionCandidates(context, catalog)
-                .DistinctBy(c => (c.Text, c.Qualifier, c.IsAlias)).ToArray();
+                .DistinctBy(c => (c.Text, c.Qualifier, c.IsAlias,c.IsFunction)).ToArray();
             if (_completionCandidateCache.Count >= 32) _completionCandidateCache.Clear();
             _completionCandidateCache[candidateKey] = candidates;
         }
@@ -417,7 +453,7 @@ public partial class SqlEditor : UserControl
                 exactMatch = true;
         }
         if (matchCount == 0 || (autoTriggered && matchCount == 1 && exactMatch &&
-            !candidates.Any(c=>c.IsAlias && string.Equals(c.Text,context.Prefix,StringComparison.OrdinalIgnoreCase)))) return;
+            !candidates.Any(c=>(c.IsAlias||c.IsFunction) && string.Equals(c.Text,context.Prefix,StringComparison.OrdinalIgnoreCase)))) return;
 
         var window = new CompletionWindow(_editor.TextArea)
         {
@@ -497,6 +533,9 @@ public partial class SqlEditor : UserControl
         sb.Append('O');
         if(context.OrderOutputNames is not null)foreach(var column in context.OrderOutputNames)AppendString(column);
         if(context.OrderProjection is not null){sb.Append('S');AppendReference(context.OrderProjection);}
+        sb.Append('F').Append(context.CanSuggestFunctions?'1':'0').Append(context.QuotedPrefix?'1':'0')
+            .Append((int)context.PredicateHint).Append(':');
+        AppendString(context.ActiveFunction);sb.Append(context.ActiveArgument).Append(':');
         sb.Append('D').Append(context.TargetColumnsOnly?'1':'0');
         if(context.UsedTargetColumns is not null)foreach(var column in context.UsedTargetColumns)AppendString(column);
         sb.Append('U');
@@ -625,6 +664,23 @@ public partial class SqlEditor : UserControl
                         yield return new(column,"字段：DML 目标列",databaseType);
             yield break;
         }
+        if(context.ActiveFunction=="CAST"&&context.ActiveArgument==1&&!context.TargetColumnsOnly)
+        {
+            // CAST's AS position is a type, not a source field or another
+            // routine. Do not scan or guess schema-qualified user types.
+            if(!context.AfterDot&&!context.QuotedPrefix)
+                foreach(var type in SqlCompletionFunctions.CastTypes(databaseType))
+                    yield return new(type,"类型：CAST 目标类型",databaseType,keyword:true,typeName:true);
+            yield break;
+        }
+        if(context.PredicateHint!=SqlPredicateHint.None&&!context.AfterDot&&!context.ExpectsTable)
+        {
+            foreach(var choice in SqlCompletionFunctions.PredicateChoices(context.PredicateHint,databaseType))
+                yield return new(choice,"条件：SQL 谓词",databaseType,keyword:true,predicate:true);
+            // An IS [NOT], infix NOT or completed operand position is not
+            // a new field name. Keep this list precise.
+            yield break;
+        }
         if (context.AfterDot && !context.ExpectsTable)
         {
             if(context.Qualifiers.Count==1)
@@ -707,6 +763,14 @@ public partial class SqlEditor : UserControl
             }
         }
 
+        if(context.CanSuggestFunctions&&!context.ExpectsTable&&!context.AfterDot&&!context.QuotedPrefix)
+        {
+            if(context.ActiveFunction=="COUNT"&&context.ActiveArgument==0)
+                yield return new("*","函数参数：全部行",databaseType,keyword:true);
+            foreach(var function in SqlCompletionFunctions.For(databaseType))
+                yield return new(function.Name,$"函数：{function.Signature} · {function.Description}",databaseType,function:function,
+                    afterFunction:()=>Dispatcher.UIThread.Post(()=>ShowCompletion(autoTriggered:true,refresh:true)));
+        }
         if (!context.ExpectsTable && !context.AfterDot)
             foreach (var keyword in GetSqlKeywords()) yield return new(keyword, "SQL 关键字", databaseType, keyword: true);
 
@@ -814,23 +878,49 @@ public partial class SqlEditor : UserControl
     };
 
     private sealed class SqlCompletionData(string text, string description, DatabaseType databaseType,
-        string? qualifier = null, bool keyword = false, bool qualifierIsSql = false,string? aliasToken=null,Action? afterAlias=null) : ISqlCompletionPresentation
+        string? qualifier = null, bool keyword = false, bool qualifierIsSql = false,string? aliasToken=null,Action? afterAlias=null,
+        SqlBuiltinFunction? function=null,bool predicate=false,Action? afterFunction=null,bool typeName=false) : ISqlCompletionPresentation
     {
         public string Text => text;
         public string? Qualifier => qualifier;
         public bool IsAlias=>aliasToken is not null;
-        public object Content => aliasToken is not null?aliasToken+".":string.IsNullOrEmpty(qualifier) ? Text : $"{qualifier}.{Text}";
-        public string Kind { get; } = keyword ? "关键字" : description.Split('：', 2)[0];
+        public bool IsFunction=>function is not null;
+        public object Content => function is not null?function.Signature:aliasToken is not null?aliasToken+".":string.IsNullOrEmpty(qualifier) ? Text : $"{qualifier}.{Text}";
+        public string Kind { get; } = typeName?"类型":predicate?"条件":function is not null?"函数":keyword ? "关键字" : description.Split('：', 2)[0];
         public string Detail => description;
         // Inline kind + on-hover detail replace the native always-open side popup.
         public object? Description => null;
-        public double Priority => IsAlias?2:description.StartsWith("字段", StringComparison.Ordinal)||description.StartsWith("CTE",StringComparison.Ordinal) ? 1 : 0;
+        public double Priority => predicate?3:IsAlias?2:IsFunction?0.5:description.StartsWith("字段", StringComparison.Ordinal)||description.StartsWith("CTE",StringComparison.Ordinal) ? 1 : 0;
         public IImage? Image => null;
 
         public void Complete(TextArea textArea, ISegment completionSegment, EventArgs insertionRequestEventArgs)
         {
             var context = SqlCompletion.Analyze(textArea.Document.Text, textArea.Caret.Offset,databaseType);
             if (context is null) return;
+            if(function is not null)
+            {
+                if(!context.CanSuggestFunctions||context.AfterDot||context.QuotedPrefix||context.TargetColumnsOnly||context.ExpectsTable)return;
+                int next=context.EndOffset;
+                while(next<textArea.Document.TextLength&&char.IsWhiteSpace(textArea.Document.GetCharAt(next)))next++;
+                bool existing=next<textArea.Document.TextLength&&textArea.Document.GetCharAt(next)=='(';
+                if(existing)
+                {
+                    // Replace only the identifier and retain the user's
+                    // whitespace, arguments and closing delimiter.
+                    int distance=next-context.EndOffset;
+                    textArea.Document.Replace(context.StartOffset,context.EndOffset-context.StartOffset,function.Name);
+                    int position=context.StartOffset+function.Name.Length+distance+1;
+                    if(!function.HasParameters&&position<textArea.Document.TextLength&&textArea.Document.GetCharAt(position)==')')position++;
+                    textArea.Caret.Offset=position;
+                }
+                else
+                {
+                    textArea.Document.Replace(context.StartOffset,context.EndOffset-context.StartOffset,function.Name+"()");
+                    textArea.Caret.Offset=context.StartOffset+function.Name.Length+(function.HasParameters?1:2);
+                }
+                if(function.HasParameters)afterFunction?.Invoke();
+                return;
+            }
             if(aliasToken is not null)
             {
                 bool dotExists=context.EndOffset<textArea.Document.TextLength&&textArea.Document.GetCharAt(context.EndOffset)=='.';
@@ -862,6 +952,7 @@ public partial class SqlEditor : UserControl
 
     private void ResetCompletionMetadata()
     {
+        ClearFunctionHint();
         _completionContextVersion++;
         _completionRequested=false;
         _activeCompletionContext=null;
