@@ -21,12 +21,12 @@ DatabaseManager.Avalonia/
 
 | 用途 | 选型 |
 |------|------|
-| 框架 | Avalonia 12.1.5（.NET 10；DataGrid 保持 12.1.2） |
-| 主题 | **AtomUI 6.2.7**（Ant Design 风格） |
-| 停靠布局 | **Dock.Avalonia 12.1.0.4** |
+| 框架 | Avalonia 12.2.2（.NET 10；DataGrid 12.1.2） |
+| 主题 | Semi.Avalonia 12.2.0 / Ursa 2.3.2 |
+| SQL 编辑 | AvaloniaEdit 12.0.0 |
 | MVVM | CommunityToolkit.Mvvm |
 | DI | Microsoft.Extensions.DependencyInjection |
-| 消息框 | MessageBox.Avalonia |
+| 消息框 | Ursa |
 
 ## 在对象树查看用户与角色
 

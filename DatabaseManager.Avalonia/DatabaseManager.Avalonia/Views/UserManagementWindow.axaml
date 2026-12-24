@@ -56,9 +56,11 @@
 
         <Grid Grid.Row="2" ColumnDefinitions="1.35*,*">
             <!-- 主体列表 -->
-            <DataGrid Grid.Column="0" x:Name="UsersGrid" AutoGenerateColumns="False" CanUserResizeColumns="True"
+            <DockPanel Grid.Column="0" Margin="0,0,8,0">
+            <TextBlock x:Name="TxtListStatus" DockPanel.Dock="Bottom" Margin="0,6,0,0" FontSize="12" TextWrapping="Wrap" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
+            <DataGrid x:Name="UsersGrid" AutoGenerateColumns="False" CanUserResizeColumns="True"
                       GridLinesVisibility="Horizontal" HeadersVisibility="Column" FontSize="11"
-                      IsReadOnly="True" Margin="0,0,8,0"
+                      IsReadOnly="True"
                       x:DataType="m:DbUserInfo">
                 <DataGrid.Columns>
                     <DataGridTextColumn Header="名称" Binding="{Binding Name}" Width="*" MinWidth="150" />
@@ -68,10 +70,16 @@
                     <DataGridTextColumn Header="创建时间" Binding="{Binding Created}" Width="100" />
                 </DataGrid.Columns>
             </DataGrid>
+            </DockPanel>
 
             <!-- 权限文本 -->
-            <TextBox Grid.Column="1" x:Name="TxtGrants" IsReadOnly="True" TextWrapping="Wrap" AcceptsReturn="True" Classes="multiline"
-                     PlaceholderText="选中主体后点击「查看权限」；操作结果也显示在这里" FontSize="11" />
+            <Grid Grid.Column="1" RowDefinitions="Auto,Auto,*" RowSpacing="6">
+                <TextBlock Text="主体详情 / 权限" FontSize="14" FontWeight="SemiBold" />
+                <SelectableTextBlock Grid.Row="1" x:Name="TxtPrincipal" Text="尚未选择主体" TextWrapping="Wrap"
+                                     FontSize="13" Foreground="{DynamicResource AppTextBrush}" />
+                <ctrl:ReadOnlyTextView Grid.Row="2" x:Name="TxtGrants" TextWrapping="Wrap"
+                                       PlaceholderText="选中主体后点击「查看权限」；操作结果也显示在这里" FontSize="13" />
+            </Grid>
         </Grid>
 
         <!-- 表单区（新建用户 / 新建角色 / 授权 / 撤销 / 成员关系 / 改密码 共用） -->

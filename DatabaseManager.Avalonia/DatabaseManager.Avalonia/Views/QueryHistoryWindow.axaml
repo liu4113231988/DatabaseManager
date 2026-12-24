@@ -53,11 +53,10 @@
 
                     <GridSplitter Grid.Row="1" HorizontalAlignment="Stretch" Height="6" Background="{DynamicResource AppDividerBrush}" />
 
-                    <TextBox Grid.Row="2" Text="{Binding SelectedSqlText, Mode=OneWay}" IsReadOnly="True"
+                    <ctrl:ReadOnlyTextView Grid.Row="2" Text="{Binding SelectedSqlText, Mode=OneWay}"
                              FontFamily="Consolas,Menlo,monospace" FontSize="12"
                              TextWrapping="NoWrap"
-                             ScrollViewer.HorizontalScrollBarVisibility="Auto"
-                             ScrollViewer.VerticalScrollBarVisibility="Auto" />
+                             HorizontalScrollBarVisibility="Auto" />
                 </Grid>
             </DockPanel>
         </ctrl:DialogFrame.Body>

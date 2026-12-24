@@ -27,7 +27,7 @@ public sealed class WorkbenchSupport
     public required TextBox DatabaseBox { get; init; }
     public required Button LoadButton { get; init; }
     public required ComboBox TableBox { get; init; }
-    public required TextBox OutputBox { get; init; }
+    public required Controls.ReadOnlyTextView OutputBox { get; init; }
     public required DataGrid ResultGrid { get; init; }
     public required TextBlock StatusText { get; init; }
     public required Button CancelButton { get; init; }

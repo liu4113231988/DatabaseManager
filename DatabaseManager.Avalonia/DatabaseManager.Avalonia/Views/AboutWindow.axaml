@@ -1,0 +1,53 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="DatabaseManager.Avalonia.Views.AboutWindow"
+        Title="关于 DatabaseManager" Width="660" Height="455" MinWidth="420" MinHeight="320"
+        Icon="/Assets/database-manager.ico" WindowStartupLocation="CenterOwner"
+        Background="{DynamicResource AppWindowBgBrush}">
+    <Grid RowDefinitions="Auto,*,Auto">
+        <Border Background="{DynamicResource AppSurfaceBrush}" BorderBrush="{DynamicResource AppBorderBrush}"
+                BorderThickness="0,0,0,1" Padding="22,18">
+            <StackPanel Spacing="6">
+                <StackPanel Orientation="Horizontal" Spacing="10">
+                    <TextBlock Text="DatabaseManager" FontSize="24" FontWeight="SemiBold" />
+                    <Border Background="{DynamicResource AppSubtleBrush}" CornerRadius="4" Padding="8,4" VerticalAlignment="Center">
+                        <SelectableTextBlock x:Name="VersionText" FontSize="13" FontWeight="SemiBold"/>
+                    </Border>
+                </StackPanel>
+                <TextBlock Text="跨平台数据库管理与迁移工具" FontSize="14" Foreground="{DynamicResource AppTextSecondaryBrush}" />
+            </StackPanel>
+        </Border>
+        <ScrollViewer Grid.Row="1" x:Name="AboutScroll" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+            <StackPanel Spacing="12" Margin="22,14">
+                <StackPanel Spacing="4">
+                    <TextBlock Text="主要功能" FontSize="14" FontWeight="SemiBold"/>
+                    <TextBlock Text="连接与对象管理 · SQL 编辑、查询和数据编辑 · 表设计与跨库转换 · 结构/数据对比及同步 · 导入导出、备份恢复与诊断 · 定时任务、数据工作台和权限管理" FontSize="13" TextWrapping="Wrap"/>
+                </StackPanel>
+                <StackPanel Spacing="4">
+                    <TextBlock Text="数据库支持" FontSize="14" FontWeight="SemiBold"/>
+                    <TextBlock Text="SQL Server、MySQL、Oracle、PostgreSQL、SQLite、KingbaseES（PG 兼容）、DuckDB 和达梦 DM8。具体功能与驱动支持因版本、数据库及构建方式而异。" FontSize="13" TextWrapping="Wrap"/>
+                </StackPanel>
+                <StackPanel Spacing="4">
+                    <TextBlock Text="技术与许可" FontSize="14" FontWeight="SemiBold"/>
+                    <TextBlock Text=".NET 10 · Avalonia UI · Semi.Avalonia · Ursa · AvaloniaEdit" FontSize="13" TextWrapping="Wrap"/>
+                    <TextBlock Text="MIT License · Copyright © 2025 victor-wiki" FontSize="12" Foreground="{DynamicResource AppTextSecondaryBrush}" TextWrapping="Wrap"/>
+                </StackPanel>
+                <StackPanel Spacing="4">
+                    <TextBlock Text="开源仓库 / 问题反馈 / 发布版本" FontSize="14" FontWeight="SemiBold"/>
+                    <SelectableTextBlock x:Name="RepositoryText" Text="https://github.com/liu4113231988/DatabaseManager"
+                                         TextWrapping="Wrap" FontSize="13" Foreground="{DynamicResource AppAccentBrush}"/>
+                </StackPanel>
+            </StackPanel>
+        </ScrollViewer>
+        <Border Grid.Row="2" BorderBrush="{DynamicResource AppBorderBrush}" BorderThickness="0,1,0,0"
+                Background="{DynamicResource AppSubtleBrush}" Padding="22,10">
+            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                <StackPanel Orientation="Horizontal" Spacing="8">
+                    <Button Content="复制仓库地址" Click="CopyRepository_Click" />
+                    <Button Content="打开仓库" Click="OpenRepository_Click"/>
+                </StackPanel>
+                <Button Grid.Column="1" Content="关闭" Click="Close_Click" />
+            </Grid>
+        </Border>
+    </Grid>
+</Window>

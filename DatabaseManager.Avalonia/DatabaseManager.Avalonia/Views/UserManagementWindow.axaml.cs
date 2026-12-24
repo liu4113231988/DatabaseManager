@@ -24,6 +24,8 @@ public partial class UserManagementWindow : Window
     private DbPrincipalKind _principalKind;
     private int _contextVersion;
     private int _refreshVersion;
+    private int _grantsVersion;
+    private DbUserInfo? _displayedPrincipal;
 
     public UserManagementWindow()
     {
@@ -36,6 +38,7 @@ public partial class UserManagementWindow : Window
         _userService = userService;
         _connectionService = connectionService;
         CmbConnection.SelectionChanged += CmbConnection_SelectionChanged;
+        UsersGrid.PropertyChanged += (_, e) => { if (e.Property == DataGrid.SelectedItemProperty) UpdatePrincipalSelection(); };
         Closed += (_, _) => _contextVersion++;
         BtnRefresh.IsEnabled = false;
     }
@@ -113,13 +116,34 @@ public partial class UserManagementWindow : Window
 
     private void CmbConnection_SelectionChanged(object? sender, SelectionChangedEventArgs e) => ResetContext();
 
+    private void UpdatePrincipalSelection()
+    {
+        // DataGrid can emit a delayed selection event while materializing rows. Only
+        // a real change in the current principal invalidates its explicit grant query.
+        var selected = SelectedUser;
+        if (ReferenceEquals(selected, _displayedPrincipal)) return;
+        _displayedPrincipal = selected;
+        _grantsVersion++;
+        TxtGrants.Text = string.Empty;
+        TxtGrants.ResetView();
+        TxtPrincipal.Text = selected is { } user
+            ? $"{user.Name}{(string.IsNullOrEmpty(user.Host) ? string.Empty : $"@{user.Host}")}  ·  {user.Kind}"
+            : "尚未选择主体";
+        if (_mode != FormMode.None) CloseForm();
+    }
+
     private void ResetContext()
     {
         _contextVersion++;
+        _grantsVersion++;
         _databaseName = null;
         _principalKind = DbPrincipalKind.None;
         UsersGrid.ItemsSource = null;
         TxtGrants.Text = string.Empty;
+        TxtGrants.ResetView();
+        _displayedPrincipal = null;
+        TxtPrincipal.Text = "尚未选择主体";
+        TxtListStatus.Text = string.Empty;
         BtnRefresh.IsEnabled = SelectedConnection is not null;
         CloseForm();
         UpdateScopeLabel();
@@ -146,7 +170,8 @@ public partial class UserManagementWindow : Window
         int refresh = ++_refreshVersion;
         UsersGrid.ItemsSource = null;
         BtnRefresh.IsEnabled = false;
-        TxtGrants.Text = "正在读取主体列表...";
+        TxtListStatus.Text = "正在读取主体列表...";
+        TxtGrants.Text = string.Empty;
 
         try
         {
@@ -159,10 +184,19 @@ public partial class UserManagementWindow : Window
                 return false;
             UsersGrid.ItemsSource = users;
 
-            TxtGrants.Text = error is not null
-                ? $"读取失败：{error}\n（部分数据库需要管理员权限才能读取主体列表）"
-                : $"共 {users.Count} 个主体。";
+            TxtListStatus.Text = error is not null ? "读取主体列表失败" : $"共 {users.Count} 个主体。";
+            if (error is not null)
+                TxtGrants.Text = $"读取失败：{error}\n（部分数据库需要管理员权限才能读取主体列表）";
             return error is null;
+        }
+        catch (Exception)
+        {
+            if (context == _contextVersion && refresh == _refreshVersion)
+            {
+                TxtListStatus.Text = "读取主体列表失败";
+                TxtGrants.Text = "无法读取主体列表，请检查连接及权限后重试。";
+            }
+            return false;
         }
         finally
         {
@@ -190,16 +224,27 @@ public partial class UserManagementWindow : Window
             return;
         }
 
+        UpdatePrincipalSelection();
         int context = _contextVersion;
+        int request = ++_grantsVersion;
         string? databaseName = _databaseName;
         TxtGrants.Text = "正在读取权限...";
-        var (text, error) = await Task.Run(() => _userService.GetGrantsAsync(connection, user.Name, user.Host, databaseName: databaseName));
-        if (context != _contextVersion || SelectedUser != user)
-            return;
+        TxtGrants.ResetView();
+        try
+        {
+            var (text, error) = await Task.Run(() => _userService.GetGrantsAsync(connection, user.Name, user.Host, databaseName: databaseName));
+            if (context != _contextVersion || request != _grantsVersion || SelectedUser != user)
+                return;
 
-        TxtGrants.Text = error is not null
-            ? $"读取权限失败：{error}"
-            : $"── {user.Name}{(string.IsNullOrEmpty(user.Host) ? string.Empty : $"@{user.Host}")} 的权限 ──{Environment.NewLine}{text}";
+            TxtGrants.Text = error is not null
+                ? $"读取权限失败：{error}"
+                : string.IsNullOrWhiteSpace(text) ? "未返回权限记录。" : text;
+        }
+        catch (Exception)
+        {
+            if (context == _contextVersion && request == _grantsVersion && SelectedUser == user)
+                TxtGrants.Text = "读取权限失败，请检查连接与读取权限后重试。";
+        }
     }
 
     private void BtnCreateUser_Click(object? sender, RoutedEventArgs e)

@@ -1,0 +1,26 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:Class="DatabaseManager.Avalonia.Controls.ReadOnlyTextView"
+             x:Name="Root"
+             FontSize="13" Foreground="{DynamicResource AppTextBrush}"
+             Background="{DynamicResource AppSurfaceBrush}"
+             BorderBrush="{DynamicResource AppBorderBrush}" BorderThickness="1"
+             HorizontalAlignment="Stretch" VerticalAlignment="Stretch">
+    <Border Background="{Binding #Root.Background}" BorderBrush="{Binding #Root.BorderBrush}"
+            BorderThickness="{Binding #Root.BorderThickness}" Padding="8">
+        <Grid>
+            <ScrollViewer x:Name="TextScroll" HorizontalScrollBarVisibility="{Binding #Root.HorizontalScrollBarVisibility}"
+                          VerticalScrollBarVisibility="Auto">
+                <SelectableTextBlock x:Name="TextDisplay" Text="{Binding #Root.Text, Mode=OneWay}"
+                                     IsVisible="{Binding #Root.Text, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
+                                     FontSize="{Binding #Root.FontSize}" FontFamily="{Binding #Root.FontFamily}"
+                                     Foreground="{Binding #Root.Foreground}" TextWrapping="{Binding #Root.TextWrapping}"
+                                     HorizontalAlignment="Left" VerticalAlignment="Top"/>
+            </ScrollViewer>
+            <TextBlock x:Name="EmptyText" Text="{Binding #Root.PlaceholderText}" TextWrapping="Wrap"
+                       IsVisible="{Binding #Root.Text, Converter={x:Static StringConverters.IsNullOrEmpty}}"
+                       FontSize="12" Foreground="{DynamicResource AppTextSecondaryBrush}"
+                       VerticalAlignment="Top" IsHitTestVisible="False"/>
+        </Grid>
+    </Border>
+</UserControl>

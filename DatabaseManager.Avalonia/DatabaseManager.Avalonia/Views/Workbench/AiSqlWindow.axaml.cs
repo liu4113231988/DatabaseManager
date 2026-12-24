@@ -33,8 +33,9 @@ public sealed partial class AiSqlWindow : Window
         {
             _selectedMetadata.Clear(); SchemaTextBox.Text = ""; InvalidateAnswer();
         };
-        foreach (var input in new[] { EndpointBox, ModelBox, KeyEnvBox, RequestBox, SqlBox, SchemaTextBox })
+        foreach (var input in new[] { EndpointBox, ModelBox, KeyEnvBox, RequestBox, SqlBox })
             WorkbenchSupport.WatchText(input, InvalidateAnswer);
+        SchemaTextBox.PropertyChanged += (_, e) => { if (e.Property == Controls.ReadOnlyTextView.TextProperty) InvalidateAnswer(); };
         ModeBox.SelectionChanged += (_, _) => InvalidateAnswer();
         _shell.Bind(AddMetadataButton, async ct =>
         {

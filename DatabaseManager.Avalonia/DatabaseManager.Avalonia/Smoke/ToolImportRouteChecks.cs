@@ -76,11 +76,11 @@ internal static class ToolImportRouteChecks
             await Until(()=>Get<Button>(ai,"AskButton").IsEnabled,"AI answer");
         }
         await Request();
-        if (!Get<Button>(ai,"CopyButton").IsEnabled || Get<TextBox>(ai,"OperationOutput").Text!="SELECT 29;") throw new Exception("Fresh answer not available.");
+        if (!Get<Button>(ai,"CopyButton").IsEnabled || Get<Controls.ReadOnlyTextView>(ai,"OperationOutput").Text!="SELECT 29;") throw new Exception("Fresh answer not available.");
         Get<TextBox>(ai,"RequestBox").Text="new request";
-        if (Get<Button>(ai,"CopyButton").IsEnabled || Get<TextBox>(ai,"OperationOutput").Text!="") throw new Exception("Edited request retained stale answer.");
+        if (Get<Button>(ai,"CopyButton").IsEnabled || Get<Controls.ReadOnlyTextView>(ai,"OperationOutput").Text!="") throw new Exception("Edited request retained stale answer.");
         await Request(); fake.Error=true; await Request();
-        if (Get<Button>(ai,"CopyButton").IsEnabled || Get<TextBox>(ai,"OperationOutput").Text!="" || fake.Count!=3)
+        if (Get<Button>(ai,"CopyButton").IsEnabled || Get<Controls.ReadOnlyTextView>(ai,"OperationOutput").Text!="" || fake.Count!=3)
             throw new Exception("Failed retry retained the previous answer.");
         ai.Close();
 
@@ -92,7 +92,7 @@ internal static class ToolImportRouteChecks
         await Until(()=>security.OwnedWindows.Any(),"role confirmation"); admin.Database="two";
         var confirm=security.OwnedWindows.Single();
         confirm.GetVisualDescendants().OfType<Button>().Single(b=>Equals(b.Content,"是")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-        await Until(()=>Get<TextBox>(security,"TxtGrants").Text?.Contains("未执行")==true,"changed role target");
+        await Until(()=>Get<Controls.ReadOnlyTextView>(security,"TxtGrants").Text?.Contains("未执行")==true,"changed role target");
         if (guard.Executions!=0) throw new Exception("Changed target reached privilege writer.");
         security.Close();
     }

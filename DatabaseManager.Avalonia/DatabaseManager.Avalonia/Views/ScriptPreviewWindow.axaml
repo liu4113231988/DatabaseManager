@@ -56,25 +56,24 @@
 
                     <!-- 右：SQL 预览 -->
                     <Border Grid.Column="2" Grid.Row="0" BorderBrush="{DynamicResource AppDividerBrush}" BorderThickness="1">
-                        <TextBox Text="{Binding SelectedScriptText, Mode=OneWay}" IsReadOnly="True"
+                        <ctrl:ReadOnlyTextView Text="{Binding SelectedScriptText, Mode=OneWay}"
                                  FontFamily="Consolas,Menlo,monospace" FontSize="12"
                                  TextWrapping="NoWrap"
-                                 ScrollViewer.HorizontalScrollBarVisibility="Auto"
-                                 ScrollViewer.VerticalScrollBarVisibility="Auto" />
+                                 HorizontalScrollBarVisibility="Auto" />
                     </Border>
 
                     <!-- 下：执行日志（跨列） -->
                     <Border Grid.Column="0" Grid.ColumnSpan="3" Grid.Row="2" BorderBrush="{DynamicResource AppDividerBrush}" BorderThickness="1">
-                        <ListBox ItemsSource="{Binding Logs}" IsHitTestVisible="False"
-                                 ScrollViewer.HorizontalScrollBarVisibility="Auto"
+                        <ctrl:ReadOnlyLogList ItemsSource="{Binding Logs}"
+                                 ScrollViewer.HorizontalScrollBarVisibility="Disabled"
                                  ScrollViewer.VerticalScrollBarVisibility="Auto">
                             <ListBox.ItemTemplate>
                                 <DataTemplate>
                                     <TextBlock Text="{Binding}" TextWrapping="Wrap"
-                                               FontFamily="Consolas,Menlo,monospace" FontSize="12" />
+                                               FontFamily="Consolas,Menlo,monospace" FontSize="13" />
                                 </DataTemplate>
                             </ListBox.ItemTemplate>
-                        </ListBox>
+                        </ctrl:ReadOnlyLogList>
                     </Border>
                 </Grid>
             </DockPanel>

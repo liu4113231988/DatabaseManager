@@ -162,7 +162,7 @@ public static class P2SmokeHarness
             var encryptedQuery = new DefaultQueryService(encryptedConnections);
             await VerifySqliteDesignerAndFilesAsync(encrypted, encryptedConnections, encryptedQuery, folder, Capture);
             File.WriteAllText(Path.Combine(output, "passed.txt"), "P2 UI flows passed, including SQLite and SQLCipher table design and file round trips.");
-            string Output(Window window) => window.GetVisualDescendants().OfType<TextBox>().Single(t => t.Name == "OperationOutput").Text ?? "";
+            string Output(Window window) => window.GetVisualDescendants().OfType<Controls.ReadOnlyTextView>().Single(t => t.Name == "OperationOutput").Text ?? "";
             string Status(Window window) => window.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Name == "OperationStatus").Text ?? "";
             async Task Click(Window window, string name)
             {

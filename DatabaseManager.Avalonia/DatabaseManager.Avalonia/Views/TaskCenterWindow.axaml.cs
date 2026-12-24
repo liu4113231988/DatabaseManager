@@ -23,13 +23,19 @@ public partial class TaskCenterWindow : Window
     protected override void OnOpened(EventArgs e)
     {
         base.OnOpened(e);
-        _vm?.Open();
+        if (_vm is not null) { _vm.PropertyChanged += OnTaskSelectionChanged; _vm.Open(); }
     }
 
     protected override void OnClosed(EventArgs e)
     {
-        _vm?.Close();
+        if (_vm is not null) { _vm.PropertyChanged -= OnTaskSelectionChanged; _vm.Close(); }
         base.OnClosed(e);
+    }
+
+    private void OnTaskSelectionChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName == nameof(TaskCenterViewModel.SelectedRun)) LiveLogPanel.ResetView();
+        if (e.PropertyName == nameof(TaskCenterViewModel.SelectedHistory)) HistoryLogPanel.ResetView();
     }
 
     private void BtnClose_Click(object? sender, RoutedEventArgs e)

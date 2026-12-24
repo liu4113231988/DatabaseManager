@@ -1596,30 +1596,7 @@ public partial class MainWindow : Window
     /// <summary>显示「关于」对话框。</summary>
     private async void MenuAbout_Click(object? sender, RoutedEventArgs e)
     {
-        var title = "关于 DatabaseManager";
-        var version = typeof(Program).Assembly.GetName().Version is { } v
-            ? $"{v.Major}.{v.Minor}.{v.Build}"
-            : "1.3.0";
-        var msg =
-@"DatabaseManager
-跨平台数据库管理与迁移工具
-================================
-版本: " + version + @"
-技术栈: .NET 10 + Avalonia
-        主题 Semi.Avalonia / 控件与对话框 Ursa
-许可证: MIT License
-================================
-开源仓库:
-https://github.com/liu4113231988/DatabaseManager
-
-主要功能:
-- 支持 SQL Server / MySQL / Oracle / PostgreSQL / SQLite / KingbaseES / DuckDB / 达梦(DM8)
-- 连接管理 / 对象浏览 / SQL 编辑与执行 / 数据编辑
-- 表设计 / 结构对比 / 数据对比 / 数据库转换
-- 导入导出 / 备份恢复 / 诊断优化 / 统计
-
-感谢使用！";
-        await MessageBox.ShowAsync(this, msg, title, MessageBoxIcon.Information, MessageBoxButton.OK);
+        await new AboutWindow().ShowDialog<object?>(this);
     }
 
     /// <summary>打开脚本文件对话框并加载到查询编辑器。</summary>

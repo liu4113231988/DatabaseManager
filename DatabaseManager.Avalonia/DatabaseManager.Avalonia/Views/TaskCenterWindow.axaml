@@ -14,7 +14,7 @@
                       Subtitle="查看和取消本会话后台任务，跨会话历史记录可追溯执行结果与日志"
                       StatusMessage="任务中心：本会话任务与跨会话历史记录；可取消运行中的查询、调度等操作。">
         <ctrl:DialogFrame.Body>
-            <TabControl>
+            <TabControl x:Name="TaskTabs">
                 <!-- 本会话任务 -->
                 <TabItem Header="本会话任务">
                     <Grid>
@@ -25,7 +25,7 @@
                         </Grid.RowDefinitions>
 
                         <DataGrid Grid.Row="0" ItemsSource="{Binding Runs}"
-                                  SelectedItem="{Binding SelectedRun}"
+                                  SelectedItem="{Binding SelectedRun, Mode=TwoWay}"
                                   AutoGenerateColumns="False" IsReadOnly="True"
                                   GridLinesVisibility="Horizontal" HeadersVisibility="Column"
                                   CanUserResizeColumns="True" FontSize="11"
@@ -46,14 +46,10 @@
                         <DockPanel Grid.Row="2">
                             <TextBlock DockPanel.Dock="Top" Text="任务日志" FontWeight="SemiBold" FontSize="12"
                                        Foreground="{DynamicResource AppTextBrush}" Margin="0,0,0,4" />
-                            <Border BorderBrush="{DynamicResource AppBorderBrush}" BorderThickness="1"
-                                    Background="{DynamicResource AppSurfaceBrush}">
-                                <TextBox Text="{Binding SelectedRun.DisplayLogText, Mode=OneWay}" IsReadOnly="True"
-                                         FontFamily="Consolas,Menlo,monospace" FontSize="12"
-                                         TextWrapping="NoWrap"
-                                         ScrollViewer.HorizontalScrollBarVisibility="Auto"
-                                         ScrollViewer.VerticalScrollBarVisibility="Auto" />
-                            </Border>
+                            <ctrl:ReadOnlyTextView x:Name="LiveLogPanel"
+                                                   Text="{Binding SelectedRun.DisplayLogText, Mode=OneWay, FallbackValue='', TargetNullValue=''}"
+                                                   PlaceholderText="暂无任务日志，请选择任务查看" FontFamily="Consolas,Menlo,monospace"
+                                                   TextWrapping="NoWrap" HorizontalScrollBarVisibility="Auto"/>
                         </DockPanel>
                     </Grid>
                 </TabItem>
@@ -62,7 +58,7 @@
                 <TabItem Header="历史记录" IsVisible="{Binding HasHistory}">
                     <Grid RowDefinitions="*,180">
                     <DataGrid Margin="0,0,0,8" ItemsSource="{Binding History}"
-                              SelectedItem="{Binding SelectedHistory}"
+                              SelectedItem="{Binding SelectedHistory, Mode=TwoWay}"
                               AutoGenerateColumns="False" IsReadOnly="True"
                               GridLinesVisibility="Horizontal" HeadersVisibility="Column"
                               CanUserResizeColumns="True" FontSize="11"
@@ -76,8 +72,14 @@
                             <DataGridTextColumn Header="结果" Binding="{Binding ResultSummary}" Width="260" />
                         </DataGrid.Columns>
                     </DataGrid>
-                    <TextBox Grid.Row="1" Text="{Binding SelectedHistory.LogText, Mode=OneWay}" IsReadOnly="True" AcceptsReturn="True" Classes="multiline"
-                             Background="{DynamicResource AppSurfaceBrush}" BorderBrush="{DynamicResource AppBorderBrush}" BorderThickness="1" />
+                    <DockPanel Grid.Row="1">
+                        <TextBlock DockPanel.Dock="Top" Text="历史任务日志" FontWeight="SemiBold" FontSize="12"
+                                   Foreground="{DynamicResource AppTextBrush}" Margin="0,0,0,4" />
+                        <ctrl:ReadOnlyTextView x:Name="HistoryLogPanel"
+                                                   Text="{Binding SelectedHistory.LogText, Mode=OneWay, FallbackValue='', TargetNullValue=''}"
+                                                   PlaceholderText="暂无历史日志，请选择有日志的任务" FontFamily="Consolas,Menlo,monospace"
+                                                   TextWrapping="NoWrap" HorizontalScrollBarVisibility="Auto"/>
+                    </DockPanel>
                     </Grid>
                 </TabItem>
             </TabControl>

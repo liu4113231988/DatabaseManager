@@ -81,7 +81,7 @@ public static class ResultReadabilityChecks
                 grid.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Key.F4 });
                 await Task.Delay(70);
                 var viewer = window.OwnedWindows.Single(w => w.Title?.Contains("单元格内容") == true);
-                if (viewer.Content is not TextBox { IsReadOnly: true } value || value.Text != raw || tab.Rows[0][1] != raw)
+                if (viewer.Content is not ReadOnlyTextView value || value.Text != raw || tab.Rows[0][1] != raw)
                     throw new InvalidOperationException("The full-value reader must not normalize original line endings or tabs.");
                 viewer.Close();
             }

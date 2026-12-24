@@ -229,11 +229,10 @@ public static class ResultGridHelper
     private static async Task ShowValueAsync(DataGrid grid, string column, string raw)
     {
         if (TopLevel.GetTopLevel(grid) is not Window owner) return;
-        var content = new TextBox { Text = raw, IsReadOnly = true, AcceptsReturn = true, TextWrapping = TextWrapping.Wrap,
+        var content = new ReadOnlyTextView { Text = raw, TextWrapping = TextWrapping.Wrap,
             FontSize = 14, Margin = new Thickness(12) };
         var window = new Window { Title = $"单元格内容 · {column}", Width = 700, Height = 440,
             Icon = owner.Icon, WindowStartupLocation = WindowStartupLocation.CenterOwner, Content = content };
-        window.Opened += (_, _) => content.Focus();
         window.KeyDown += (_, e) => { if (e.Key == Key.Escape) window.Close(); };
         await window.ShowDialog(owner);
     }

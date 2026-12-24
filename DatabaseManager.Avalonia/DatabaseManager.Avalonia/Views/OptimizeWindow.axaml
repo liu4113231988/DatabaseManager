@@ -47,16 +47,16 @@
 
                     <TabItem Header="日志">
                         <Border BorderBrush="{DynamicResource AppDividerBrush}" BorderThickness="1">
-                            <ListBox ItemsSource="{Binding Logs}" IsHitTestVisible="False"
-                                     ScrollViewer.HorizontalScrollBarVisibility="Auto"
+                            <ctrl:ReadOnlyLogList ItemsSource="{Binding Logs}"
+                                     ScrollViewer.HorizontalScrollBarVisibility="Disabled"
                                      ScrollViewer.VerticalScrollBarVisibility="Auto">
                                 <ListBox.ItemTemplate>
                                     <DataTemplate>
                                         <TextBlock Text="{Binding}" TextWrapping="Wrap"
-                                                   FontFamily="Consolas,Menlo,monospace" FontSize="12" />
+                                                   FontFamily="Consolas,Menlo,monospace" FontSize="13" />
                                     </DataTemplate>
                                 </ListBox.ItemTemplate>
-                            </ListBox>
+                            </ctrl:ReadOnlyLogList>
                         </Border>
                     </TabItem>
                 </TabControl>

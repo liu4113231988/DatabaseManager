@@ -34,7 +34,7 @@ internal static class ToolScopeSmokeChecks
         async Task Generate()
         {
             Click(generator,"ReadColumnsButton"); await Wait(() => C<Button>(generator,"ReadColumnsButton").IsEnabled, "Read fields.");
-            Click(generator,"GenerateButton"); await Wait(() => C<TextBox>(generator,"OperationOutput").Text?.Contains("已生成 2 行") == true, "Generate preview.");
+            Click(generator,"GenerateButton"); await Wait(() => C<Controls.ReadOnlyTextView>(generator,"OperationOutput").Text?.Contains("已生成 2 行") == true, "Generate preview.");
         }
         async Task Confirm(bool change)
         {
