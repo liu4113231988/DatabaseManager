@@ -30,6 +30,10 @@ internal static class SqlCompletionSmokeChecks
         AddTable("beta_only", "beta", true);
         AddTable("lazy", "alpha", false);
         AddTable("late", "alpha", false);
+        AddTable("outer_scope", "alpha", true, fields: ["shared","outer_id","left_only"]);
+        AddTable("inner_scope", "alpha", true, fields: ["shared","inner_id","right_only"]);
+        AddTable("join_scope", "alpha", true, fields: ["shared","left_only","right_only"]);
+        AddTable("future_scope", "alpha", true, fields: ["future_id"]);
         for (int i = 0; i < 100; i++) AddTable($"table_{i:000}", "alpha", true);
         var editor = new SqlEditor { ObjectTreeRoots = new[] { root }, ConnectionName = connection.Name, DatabaseName = "alpha" };
         var window = new Window { Content = editor, Width = 900, Height = 500 };
@@ -183,7 +187,33 @@ internal static class SqlCompletionSmokeChecks
             await Show("SELECT * FROM (SELECT id AS item_id,name FROM public.users) t WHERE t.|");
             Check(Items().Select(c=>c.Text).Order().SequenceEqual(new[]{"item_id","name"}),"Derived named output fields.");
             await Show("SELECT * FROM (SELECT * FROM public.users) t WHERE t.|");
-            Check(Popup() is null,"Wildcard output is not guessed.");
+            Check(Items().Select(c=>c.Text).Order().SequenceEqual(new[]{"id","name","order details"}),"Single-source wildcard fields are inherited.");
+            await Show("WITH a AS (SELECT * FROM public.outer_scope), b AS (SELECT * FROM a) SELECT * FROM b t WHERE t.|");
+            Check(Items().Any(c=>c.Text=="outer_id")&&Items().All(c=>c.Text!="inner_id"),"Chained CTE wildcard follows physical source.");
+            await Show("SELECT * FROM (SELECT * FROM public.users u JOIN public.inner_scope i ON true) t WHERE t.|");
+            Check(Popup() is null,"Ambiguous multi-source wildcard is not guessed.");
+            await Show("SELECT * FROM public.outer_scope o WHERE EXISTS (SELECT 1 FROM public.inner_scope i WHERE o.|)");
+            Check(Items().Any(c=>c.Text=="outer_id")&&Items().All(c=>c.Text!="inner_id"),"Correlated outer alias exposes outer fields only.");
+            Accept("outer_id");
+            Check(textEditor.Text.Contains("WHERE o.outer_id)"),"Accept correlated field and preserve inner query suffix.");
+            await Show("SELECT * FROM public.outer_scope o WHERE EXISTS (SELECT 1 FROM public.inner_scope o WHERE o.|)");
+            Check(Items().Any(c=>c.Text=="inner_id")&&Items().All(c=>c.Text!="outer_id"),"Inner alias shadows outer alias.");
+            await Show("SELECT * FROM public.outer_scope o WHERE EXISTS (SELECT 1 FROM public.inner_scope i WHERE out|)");
+            Accept("outer_id","o.outer_id");
+            Check(textEditor.Text.Contains("WHERE o.outer_id)"),"Outer unqualified candidate inserts safe qualifier.");
+            await Show("SELECT * FROM public.outer_scope o JOIN (SELECT o.| FROM public.inner_scope i) d ON true");
+            Check(Popup() is null,"Non-LATERAL derived table cannot see enclosing sources.");
+            await Show("SELECT * FROM public.outer_scope o JOIN public.inner_scope i ON f.| JOIN public.future_scope f ON true");
+            Check(Popup() is null,"Active join ON cannot see subsequent join.");
+            await Show("SELECT outer_id AS \"Display Name\" FROM public.outer_scope ORDER BY Dis|");
+            Accept("Display Name");
+            Check(textEditor.Text.EndsWith("ORDER BY \"Display Name\""),"ORDER BY output alias is accepted using correct quotes.");
+            await Show("SELECT outer_id AS output_id FROM public.outer_scope WHERE out|");
+            Check(Items().All(c=>c.Text!="output_id"),"WHERE cannot see SELECT output aliases.");
+            await Show("SELECT * FROM public.outer_scope o JOIN public.inner_scope i ON true JOIN public.join_scope j USING (|) JOIN public.future_scope f ON true");
+            Check(Items().Select(c=>c.Text).Order().SequenceEqual(new[]{"left_only","right_only"}),"Composite USING excludes ambiguous left names and future joins.");
+            await Show("SELECT * FROM public.outer_scope o JOIN public.inner_scope i ON true JOIN public.join_scope j USING (left_only, |)");
+            Check(Items().Select(c=>c.Text).SequenceEqual(new[]{"right_only"}),"USING excludes existing names.");
             schema.Reset();
             await Show("SELECT * FROM public.unexpanded AS x WHERE x.|");
             await WaitFor(()=>schema.ObjectCalls==1);
@@ -195,6 +225,9 @@ internal static class SqlCompletionSmokeChecks
             await WaitFor(()=>Items().Any(c=>c.Text=="deferred_id"));
             await Show("SELECT * FROM public.unexpanded x WHERE x.def|");
             Check(schema.ObjectCalls==1 && schema.Calls==1 && Items().Any(c=>c.Text=="deferred_id"),"Unexpanded object and its columns are cached.");
+            await Show("WITH a AS (SELECT * FROM public.unexpanded), b AS (SELECT * FROM a) SELECT * FROM b x WHERE x.|");
+            Check(schema.ObjectCalls==1&&schema.Calls==1&&Items().Any(c=>c.Text=="deferred_id"),"Wildcard lineage reuses exact object/column caches.");
+
             await Show("-- SELECT u.|");
             Check(Popup() is null, "No completion in comments.");
             await Show("SELECT 'u.na|");
@@ -216,7 +249,8 @@ internal static class SqlCompletionSmokeChecks
             Check(schema.Calls == 1 && Items().Any(c => c.Text == "lazy_id"), "Reuse loaded alias metadata.");
 
             schema.Reset();
-            await Show("SELECT x.| FROM public.late x");
+            await Show("WITH a AS (SELECT * FROM public.late) SELECT x.| FROM a x");
+            await WaitFor(()=>schema.Calls==1);
             editor.DatabaseName = "beta";
             schema.Pending.SetResult(new[] { Column("stale_alpha_column") });
             await Task.Delay(100);
@@ -259,13 +293,13 @@ internal static class SqlCompletionSmokeChecks
             servicesField.SetValue(app, originalServices);
         }
 
-        void AddTable(string name, string database, bool loaded, string schemaName = "public")
+        void AddTable(string name, string database, bool loaded, string schemaName = "public",string[]? fields=null)
         {
             var table = new DbObjectTreeNode { Name = name, Schema = schemaName, DatabaseName = database,
                 NodeType = DbObjectTreeNodeType.DbObject, DatabaseObjectType = DatabaseObjectType.Table,
                 DbObject = new Table { Name = name, Schema = schemaName } };
             var columns = new DbObjectTreeNode { Name = "Columns", NodeType = DbObjectTreeNodeType.ChildFolder, IsLoaded = loaded };
-            if (loaded) foreach (var column in new[] { "id", "name", "order details" }) columns.AddChild(Column(column));
+            if (loaded) foreach (var column in fields??new[] { "id", "name", "order details" }) columns.AddChild(Column(column));
             table.AddChild(columns);
             connection.AddChild(table);
         }

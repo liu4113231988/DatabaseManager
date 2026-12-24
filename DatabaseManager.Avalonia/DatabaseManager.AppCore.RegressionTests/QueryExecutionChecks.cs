@@ -34,6 +34,16 @@ internal static class QueryExecutionChecks
             finally { connection.Database=path; }
             var inserted = await Execute("INSERT INTO items VALUES (1, 10), (2, 20)");
             Check(inserted.IsNonQuery && inserted.RowCount == 2, "INSERT must report two affected rows.");
+            string correlatedSql="SELECT o.id FROM items o WHERE EXISTS(SELECT 1 FROM named_view i WHERE o.id=i.id) ORDER BY o.id";
+            var context=DatabaseManager.AppCore.Common.SqlCompletion.Analyze(correlatedSql,correlatedSql.IndexOf("o.id=i",StringComparison.Ordinal)+2,DatabaseInterpreter.Model.DatabaseType.Sqlite)!;
+            var source=DatabaseManager.AppCore.Common.SqlCompletion.ReferencesForQualifier(context,"o",DatabaseInterpreter.Model.DatabaseType.Sqlite).Single();
+            var itemNodes=await schemaService.GetCompletionObjectsAsync(expected,path,source.Schema,source.Name);
+            var itemFields=await schemaService.GetCompletionColumnsAsync(expected,path,itemNodes.Single().DbObject!,false);
+            Check(itemFields.Select(c=>c.Name).SequenceEqual(new[]{"id","value"})&&(await Execute(correlatedSql)).Rows.Count==2,"SQLite correlated alias metadata and real query agree.");
+            string wildcardSql="WITH a AS (SELECT v.* FROM named_view v), b AS (SELECT * FROM a) SELECT b.* FROM b ORDER BY id";
+            var wildcard=DatabaseManager.AppCore.Common.SqlCompletion.Analyze(wildcardSql,wildcardSql.IndexOf("b.*",StringComparison.Ordinal)+2,DatabaseInterpreter.Model.DatabaseType.Sqlite)!.Tables.Single();
+            Check(wildcard.WildcardSource?.WildcardSource?.Name=="named_view"&&(await Execute(wildcardSql)).Columns.SequenceEqual(new[]{"id","value"}),"SQLite wildcard CTE lineage matches real projected columns.");
+
             Check(await service.BeginTransactionAsync(connection.Name), "Transaction should begin.");
             Check(service.IsTransactionActive("REGRESSION"), "Transaction names must be case insensitive.");
             await Execute("UPDATE items SET value = value + 1 WHERE id = 1");

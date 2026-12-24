@@ -459,15 +459,32 @@ public partial class SqlEditor : UserControl
         sb.Append('\u001d');
         if(context.CommonTableNames is not null)
             foreach(var name in context.CommonTableNames)sb.Append(name.Length).Append(':').Append(name);
-        foreach (var table in context.Tables)
+        void AppendString(string? value)
         {
-            sb.Append(table.Name).Append('\u001f')
-              .Append(table.Schema).Append('\u001f')
-              .Append(table.Database).Append('\u001f')
-              .Append(table.Alias).Append('\u001e');
-            if(table.OutputColumns is not null)
-                foreach(var column in table.OutputColumns)sb.Append(column.Length).Append(':').Append(column);
+            if(value is null)sb.Append("-:");
+            else sb.Append(value.Length).Append(':').Append(value);
         }
+        void AppendReference(SqlCompletionTable table,int nesting=0)
+        {
+            AppendString(table.Name);AppendString(table.Schema);AppendString(table.Database);AppendString(table.Alias);
+            sb.Append(table.OutputColumns?.Count??-1).Append(':');
+            if(table.OutputColumns is not null)foreach(var column in table.OutputColumns)AppendString(column);
+            if(table.WildcardSource is not null&&nesting<16){sb.Append('*');AppendReference(table.WildcardSource,nesting+1);}
+            else sb.Append(';');
+        }
+        sb.Append(context.RestrictUnboundQualifier?'1':'0');
+        sb.Append(context.Tables.Count).Append(':');
+        foreach(var table in context.Tables)AppendReference(table);
+        if(context.OuterScopes is not null)
+            foreach(var scope in context.OuterScopes)
+            {
+                sb.Append('^').Append(scope.Count).Append(':');
+                foreach(var table in scope)AppendReference(table);
+            }
+        sb.Append('O');
+        if(context.OrderOutputNames is not null)foreach(var column in context.OrderOutputNames)AppendString(column);
+        sb.Append('U');
+        if(context.UsedUsingColumns is not null)foreach(var column in context.UsedUsingColumns)AppendString(column);
         return sb.ToString();
     }
 
@@ -558,13 +575,33 @@ public partial class SqlEditor : UserControl
         ShowCompletion(autoTriggered:true,refresh:true);
     }
 
-    private IEnumerable<string> ReferenceColumns(SqlCompletionTable reference,SqlCompletionContext context,SqlCompletionCatalog? catalog,DatabaseType type)
+    private IReadOnlyList<string>? TryReferenceColumns(SqlCompletionTable reference,SqlCompletionContext context,SqlCompletionCatalog? catalog,DatabaseType type)
     {
+        // Each wildcard points only to a source whose shape has already been
+        // parsed. Bound chains of CTE projections and reuse the ordinary column cache.
+        int nesting=0;
+        while(reference.WildcardSource is { } source)
+        {
+            if(++nesting>16)return null;
+            reference=source;
+        }
         if(reference.OutputColumns is not null)
-            return reference.OutputColumns.Select(c=>SqlCompletion.NormalizeIdentifier(c,type)).Distinct(StringComparer.Ordinal);
-        if(string.IsNullOrEmpty(reference.Name))return Array.Empty<string>();
+            return reference.OutputColumns.Count==0?null:reference.OutputColumns.Select(c=>SqlCompletion.NormalizeIdentifier(c,type)).Distinct(StringComparer.Ordinal).ToArray();
+        if(string.IsNullOrEmpty(reference.Name))return null;
         var table=ResolveReference(reference,context,catalog,type);
-        return table is null?Array.Empty<string>():GetColumnCandidates(table,context,catalog);
+        if(table is null)return null;
+        _=GetColumnCandidates(table,context,catalog);
+        return _columnCompletionCache.TryGetValue(GetColumnCacheKey(table),out var columns)&&columns.Count>0?columns:null;
+    }
+
+    private IEnumerable<string> ReferenceColumns(SqlCompletionTable reference,SqlCompletionContext context,SqlCompletionCatalog? catalog,DatabaseType type)
+        => TryReferenceColumns(reference,context,catalog,type)??Array.Empty<string>();
+
+    private static IEnumerable<IReadOnlyList<SqlCompletionTable>> CompletionScopes(SqlCompletionContext context)
+    {
+        yield return context.Tables;
+        if(context.OuterScopes is not null)
+            foreach(var scope in context.OuterScopes)yield return scope;
     }
 
     private IEnumerable<SqlCompletionData> GetCompletionCandidates(SqlCompletionContext context, SqlCompletionCatalog? catalog)
@@ -576,25 +613,21 @@ public partial class SqlEditor : UserControl
         {
             if(context.Qualifiers.Count==1)
             {
-                var references=context.Tables.Where(t=>SqlCompletion.AliasEquals(t.Alias??t.Name,context.Qualifiers[0],databaseType)).ToArray();
-                if(references.Length>0)
+                var references=SqlCompletion.ReferencesForQualifier(context,context.Qualifiers[0],databaseType);
+                if(references.Count>0)
                 {
-                    if(references.Length==1)
+                    if(references.Count==1)
                         foreach(var column in ReferenceColumns(references[0],context,catalog,databaseType))
                             yield return new(column,$"字段：{references[0].Alias??references[0].Name}.{column}",databaseType);
                     yield break;
                 }
-                if(context.Tables.Count>0)yield break;
+                if(context.Tables.Count>0||context.OuterScopes?.Count>0||context.RestrictUnboundQualifier)yield break;
             }
             if(context.Qualifiers.Count is >0 and <=3)
             {
                 var parts=context.Qualifiers;
                 var reference=new SqlCompletionTable(parts[^1],parts.Count>=2?parts[^2]:null,parts.Count==3?parts[0]:null,null);
-                if(context.Tables.Count>0)
-                {
-                    var expected=SqlCompletion.Lookup(DatabaseName,profile?.Database,databaseType,reference);
-                    if(!context.Tables.Any(t=>t.Alias is null&&SqlCompletion.Lookup(DatabaseName,profile?.Database,databaseType,t)==expected))yield break;
-                }
+                if(!SqlCompletion.QualifiedSourceVisible(context,reference,DatabaseName,profile?.Database,databaseType))yield break;
                 var table=ResolveReference(reference,context,catalog,databaseType);
                 if(table is not null)
                     foreach(var column in GetColumnCandidates(table,context,catalog))
@@ -606,28 +639,52 @@ public partial class SqlEditor : UserControl
         {
             if(context.IsUsing)
             {
-                // Only infer common names for the simple two-source USING form.
-                // A composite joined left-hand side has different visibility rules.
-                if(context.Tables.Count==2)
+                // For a joined left side, only names that occur once in its
+                // fully known physical sources can be proven unambiguous.
+                // Previously merged USING names are intentionally not guessed.
+                if(context.Tables.Count>=2&&(context.Tables.Count==2||
+                    context.Tables.All(t=>t.OutputColumns is null&&t.WildcardSource is null&&t.Name.Length>0)))
                 {
-                    var left=ReferenceColumns(context.Tables[0],context,catalog,databaseType).ToArray();
-                    var right=ReferenceColumns(context.Tables[1],context,catalog,databaseType).ToArray();
-                    foreach(var name in left.Intersect(right,StringComparer.Ordinal))
-                        yield return new(name,"字段：JOIN USING 公共字段",databaseType);
+                    var columns=context.Tables.Select(t=>TryReferenceColumns(t,context,catalog,databaseType)).ToArray();
+                    if(columns.All(c=>c is not null))
+                    {
+                        var comparer=databaseType is DatabaseType.Postgres or DatabaseType.KingbaseES or DatabaseType.Oracle or DatabaseType.DM
+                            ?StringComparer.Ordinal:StringComparer.OrdinalIgnoreCase;
+                        var left=columns.Take(columns.Length-1).SelectMany(c=>c!).GroupBy(n=>n,comparer)
+                            .Where(g=>g.Count()==1).Select(g=>g.Key);
+                        foreach(var name in left.Intersect(columns[^1]!,comparer))
+                            if(context.UsedUsingColumns?.Any(c=>SqlCompletion.IdentifierEquals(name,c,databaseType))!=true)
+                                yield return new(name,"字段：JOIN USING 公共字段",databaseType);
+                    }
                 }
                 yield break;
             }
-            foreach (var reference in context.Tables)
+            if(context.OrderOutputNames is not null)
+                foreach(var output in context.OrderOutputNames)
+                    yield return new(SqlCompletion.NormalizeIdentifier(output,databaseType),"字段：SELECT 输出别名",databaseType);
+            var shadowed=new List<string>();
+            bool outer=false;
+            foreach(var scope in CompletionScopes(context))
             {
-                var alias=reference.Alias??reference.Name;
-                if(!string.IsNullOrEmpty(alias)&&context.Tables.Count(t=>SqlCompletion.AliasEquals(t.Alias??t.Name,alias,databaseType))==1)
-                    yield return new(SqlCompletion.NormalizeIdentifier(alias,databaseType),$"别名：{alias} → {reference.Name}",databaseType,
-                        aliasToken:alias,afterAlias:()=>Dispatcher.UIThread.Post(()=>ShowCompletion(autoTriggered:true,refresh:true)));
-                foreach (var column in ReferenceColumns(reference,context,catalog,databaseType))
-                    yield return new(column, $"字段：{reference.Alias??reference.Name}.{column}", databaseType,
-                        context.Tables.Count > 1 ? reference.Alias ?? string.Join('.',
-                            new[] { reference.Database, reference.Schema, reference.Name }.Where(n => !string.IsNullOrEmpty(n))) : null,
-                        qualifierIsSql: true);
+                foreach(var reference in scope)
+                {
+                    var alias=reference.Alias??reference.Name;
+                    if(string.IsNullOrEmpty(alias)||shadowed.Any(a=>SqlCompletion.AliasEquals(a,alias,databaseType)))continue;
+                    var same=scope.Where(t=>SqlCompletion.AliasEquals(t.Alias??t.Name,alias,databaseType)).ToArray();
+                    if(same.Length==1)
+                        yield return new(SqlCompletion.NormalizeIdentifier(alias,databaseType),$"别名：{alias} → {reference.Name}",databaseType,
+                            aliasToken:alias,afterAlias:()=>Dispatcher.UIThread.Post(()=>ShowCompletion(autoTriggered:true,refresh:true)));
+                    // Repeated explicit aliases and duplicate physical
+                    // references do not form valid qualified field candidates.
+                    if(same.Length>1&&(outer||same.Any(t=>t.Alias is not null)||
+                        same.Count(t=>string.Equals(t.Schema,reference.Schema,StringComparison.Ordinal)&&string.Equals(t.Database,reference.Database,StringComparison.Ordinal))>1))continue;
+                    string? qualifier=outer||scope.Count>1?reference.Alias??string.Join('.',
+                        new[]{reference.Database,reference.Schema,reference.Name}.Where(n=>!string.IsNullOrEmpty(n))):null;
+                    foreach(var column in ReferenceColumns(reference,context,catalog,databaseType))
+                        yield return new(column,$"字段：{(outer?"外层 ":"")}{alias}.{column}",databaseType,qualifier,qualifierIsSql:true);
+                }
+                shadowed.AddRange(scope.Select(t=>t.Alias??t.Name).Where(n=>!string.IsNullOrEmpty(n)));
+                outer=true;
             }
         }
 

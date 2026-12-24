@@ -147,13 +147,13 @@ public sealed class SqlCompletionCatalog
         if (!context.AfterDot || parts.Count is 0 or > 3 || context.ExpectsTable) return null;
         if (parts.Count == 1)
         {
-            var reference = context.Tables.Where(t => SqlCompletion.AliasEquals(t.Alias ?? t.Name, parts[0], databaseType)).ToArray();
-            if (reference.Length > 0) return reference.Length == 1 ? ResolveTable(database, reference[0], databaseType) : null;
-            if (context.Tables.Count > 0) return null;
+            var reference=SqlCompletion.ReferencesForQualifier(context,parts[0],databaseType);
+            if(reference.Count>0)return reference.Count==1?ResolveTable(database,reference[0],databaseType):null;
+            if(context.Tables.Count>0||context.OuterScopes?.Count>0||context.RestrictUnboundQualifier)return null;
         }
-        return ResolveTable(database,
-            new(parts[^1], parts.Count >= 2 ? parts[^2] : null, parts.Count == 3 ? parts[0] : null, null),
-            databaseType);
+        var physical=new SqlCompletionTable(parts[^1],parts.Count>=2?parts[^2]:null,parts.Count==3?parts[0]:null,null);
+        return SqlCompletion.QualifiedSourceVisible(context,physical,database,_connection.Connection?.Database,databaseType)
+            ?ResolveTable(database,physical,databaseType):null;
     }
 
     private static int CompareByName(DbObjectTreeNode left, DbObjectTreeNode right)
