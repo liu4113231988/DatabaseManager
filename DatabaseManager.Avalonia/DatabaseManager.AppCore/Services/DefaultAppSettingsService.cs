@@ -21,12 +21,12 @@ public class DefaultAppSettingsService : IAppSettingsService
 
     public AppSettings Settings { get; private set; }
 
-    public DefaultAppSettingsService()
-    {
-        var dir = Path.Combine(AppContext.BaseDirectory, "Profiles");
-        Directory.CreateDirectory(dir);
-        _filePath = Path.Combine(dir, "app-settings.json");
+    public DefaultAppSettingsService() : this(Path.Combine(AppContext.BaseDirectory, "Profiles", "app-settings.json")) { }
 
+    public DefaultAppSettingsService(string filePath)
+    {
+        _filePath = Path.GetFullPath(filePath);
+        Directory.CreateDirectory(Path.GetDirectoryName(_filePath)!);
         Settings = Load();
     }
 

@@ -178,6 +178,7 @@ static class Program
             && File.Exists(Path.Combine(PathHelper.GetAssemblyFolder(), "Config", "FunctionMapping.xml")),
             "Shared configuration must resolve from an absolute assembly path on every platform.");
         SqlCompletionChecks.Run();
+        SqlCompletionHardeningChecks.RunAsync().GetAwaiter().GetResult();
         TemplateManagerChecks.Run();
         QueryHistoryChecks.RunAsync().GetAwaiter().GetResult();
         TemplateExternalizationChecks.Run();

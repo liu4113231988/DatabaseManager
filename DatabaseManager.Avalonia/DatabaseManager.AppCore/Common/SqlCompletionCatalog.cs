@@ -10,15 +10,13 @@ namespace DatabaseManager.AppCore.Common;
 public sealed class SqlCompletionCatalog
 {
     private readonly DbObjectTreeNode _connection;
-    private readonly DbObjectTreeNode[] _allObjects;
     private readonly Dictionary<string, DbObjectTreeNode[]> _objectsByDatabase;
     private readonly Dictionary<(string Database,string? Schema,DatabaseType Type),bool> _completedScopes = new();
 
     private SqlCompletionCatalog(DbObjectTreeNode connection,
-        DbObjectTreeNode[] allObjects, Dictionary<string, DbObjectTreeNode[]> objectsByDatabase)
+        Dictionary<string, DbObjectTreeNode[]> objectsByDatabase)
     {
         _connection = connection;
-        _allObjects = allObjects;
         _objectsByDatabase = objectsByDatabase;
     }
 
@@ -30,10 +28,9 @@ public sealed class SqlCompletionCatalog
         var connection = SqlCompletion.Connection(roots, connectionName);
         if (connection is null) return null;
 
-        bool caseSensitive = connection.Connection?.DatabaseType is DatabaseTypeNames.Postgres or DatabaseTypeNames.KingbaseES;
-        var groups = new Dictionary<string, List<DbObjectTreeNode>>(
-            caseSensitive ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase);
-        var all = new List<DbObjectTreeNode>();
+        // Catalog names come from the actual tree; never merge case-distinct
+        // databases when collation/session rules are not known.
+        var groups = new Dictionary<string, List<DbObjectTreeNode>>(StringComparer.Ordinal);
 
         foreach (var node in Descendants(connection))
         {
@@ -41,30 +38,27 @@ public sealed class SqlCompletionCatalog
             if (node.DatabaseObjectType is not (DatabaseObjectType.Table or DatabaseObjectType.View
                 or DatabaseObjectType.Procedure or DatabaseObjectType.Function or DatabaseObjectType.Sequence)) continue;
 
-            all.Add(node);
             string database = node.DatabaseName ?? string.Empty;
             if (!groups.TryGetValue(database, out var list))
                 groups[database] = list = new List<DbObjectTreeNode>();
             list.Add(node);
         }
 
-        all.Sort(CompareByName);
-        var byDatabase = new Dictionary<string, DbObjectTreeNode[]>(
-            groups.Count, caseSensitive ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase);
+        var byDatabase = new Dictionary<string, DbObjectTreeNode[]>(groups.Count,StringComparer.Ordinal);
         foreach (var (database, list) in groups)
         {
             list.Sort(CompareByName);
             byDatabase[database] = list.ToArray();
         }
 
-        return new SqlCompletionCatalog(connection, all.ToArray(), byDatabase);
+        return new SqlCompletionCatalog(connection,byDatabase);
     }
 
-    /// <summary>获取指定数据库的候选对象（已按名称排序）；databaseName 为空时回退到连接默认数据库，默认数据库也为空时返回全部对象。</summary>
+    /// <summary>获取指定数据库的候选对象（已按名称排序）；databaseName 为空时回退到连接默认数据库，默认数据库也为空时不猜测对象。</summary>
     public IReadOnlyList<DbObjectTreeNode> Objects(string? databaseName)
     {
         string? database = string.IsNullOrWhiteSpace(databaseName) ? _connection.Connection?.Database : databaseName;
-        if (string.IsNullOrWhiteSpace(database)) return _allObjects;
+        if (string.IsNullOrWhiteSpace(database)) return Array.Empty<DbObjectTreeNode>();
         return _objectsByDatabase.TryGetValue(database, out var objects)
             ? objects : Array.Empty<DbObjectTreeNode>();
     }
@@ -94,7 +88,7 @@ public sealed class SqlCompletionCatalog
         }
         var databases=Directories(_connection).Where(n=>n.NodeType==DbObjectTreeNodeType.Database).ToArray();
         if(databases.Length==0)return true;
-        var comparison=type is DatabaseType.Postgres or DatabaseType.KingbaseES?StringComparison.Ordinal:StringComparison.OrdinalIgnoreCase;
+        var comparison=StringComparison.Ordinal;
         var db=databases.FirstOrDefault(n=>string.Equals(n.DatabaseName??n.Name,database,comparison));
         if(db is null || !db.IsLoaded)return false;
         var scopes=Directories(db).Where(n=>n.NodeType==DbObjectTreeNodeType.Schema).ToArray();

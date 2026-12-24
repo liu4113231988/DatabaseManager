@@ -30,6 +30,7 @@ internal static class SqlCompletionSmokeChecks
         AddTable("beta_only", "beta", true);
         AddTable("lazy", "alpha", false);
         AddTable("late", "alpha", false);
+        AddTable("settings_lazy", "alpha", false);
         AddTable("outer_scope", "alpha", true, fields: ["shared","outer_id","left_only"]);
         AddTable("inner_scope", "alpha", true, fields: ["shared","inner_id","right_only"]);
         AddTable("join_scope", "alpha", true, fields: ["shared","left_only","right_only"]);
@@ -42,7 +43,12 @@ internal static class SqlCompletionSmokeChecks
         var servicesField = typeof(App).GetField("_services", BindingFlags.Instance | BindingFlags.NonPublic)!;
         var originalServices = app.Services;
         var schema = new CompletionSchema();
-        using var services = new ServiceCollection().AddSingleton<IDbSchemaService>(schema).BuildServiceProvider();
+        var settingsPath=Path.Combine(output,"completion-settings-fixture.json");
+        var settingsService=new DefaultAppSettingsService(settingsPath);
+        settingsService.Settings.SqlCompletionMode=SqlCompletionModes.Automatic;
+        settingsService.Settings.SqlCompletionReadMetadata=true;
+        using var services = new ServiceCollection().AddSingleton<IDbSchemaService>(schema)
+            .AddSingleton<IAppSettingsService>(settingsService).BuildServiceProvider();
         servicesField.SetValue(app, services);
         try
         {
@@ -368,12 +374,87 @@ internal static class SqlCompletionSmokeChecks
             editor.DatabaseName = "alpha";
             schema.Reset();
             await Show("SELECT x.| FROM public.late x");
+            await WaitFor(()=>schema.Calls==1);
             textEditor.TextArea.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Key.Escape });
             schema.Pending.SetResult(new[] { Column("late_id") });
             await Task.Delay(100);
             Check(Popup() is null, "Escape must suppress a pending completion popup.");
+            schema.Reset();
             await Show("SELECT x.| FROM public.late x");
-            Check(Items().Any(c => c.Text == "late_id"), "Manual completion after Escape can reuse metadata.");
+            await WaitFor(()=>schema.Calls==1);
+            schema.Pending.SetResult(new[] { Column("fresh_id") });
+            await WaitFor(()=>Items().Any(c=>c.Text=="fresh_id"));
+            Check(Items().All(c=>c.Text!="late_id"),"Canceled metadata must not populate a later completion.");
+            Popup()?.Close();
+
+            // Exercise the actual settings window and editor TextInput / Ctrl+Space.
+            var second=new SqlEditor{ObjectTreeRoots=new[]{root},ConnectionName=connection.Name,DatabaseName="alpha"};
+            var secondWindow=new Window{Content=second,Width=500,Height=300};
+            secondWindow.Show();
+            await Task.Delay(50);
+            try
+            {
+                async Task SetMode(string mode,bool read)
+                {
+                    var settings=new global::DatabaseManager.Avalonia.Views.SettingsWindow(settingsService);
+                    settings.Show();await Task.Delay(50);
+                    var combo=settings.FindControl<ComboBox>("CmbSqlCompletion")!;
+                    combo.SelectedItem=combo.Items.OfType<ComboBoxItem>().Single(x=>Equals(x.Tag,mode));
+                    settings.FindControl<CheckBox>("ChkSqlCompletionMetadata")!.IsChecked=read;
+                    settings.GetVisualDescendants().OfType<Button>().Single(b=>Equals(b.Content,"保存"))
+                        .RaiseEvent(new global::Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+                    Check(settings.Saved,"Real settings save.");
+                    var restored=new DefaultAppSettingsService(settingsPath).Settings;
+                    Check(restored.SqlCompletionMode==mode&&restored.SqlCompletionReadMetadata==read,"Persistent completion mode.");
+                }
+                void TypeAt(string sql,string input)
+                {
+                    int caret=sql.IndexOf('|');editor.SqlText=sql.Remove(caret,1);
+                    textEditor.CaretOffset=caret;textEditor.Focus();
+                    textEditor.TextArea.RaiseEvent(new TextInputEventArgs{RoutedEvent=InputElement.TextInputEvent,Text=input});
+                }
+
+                schema.Reset();
+                await SetMode(SqlCompletionModes.Manual,true);
+                TypeAt("SELECT x| FROM public.settings_lazy x",".");
+                await Task.Delay(100);
+                Check(Popup() is null&&schema.Calls==0&&schema.ObjectCalls==0,"Manual mode must not read on ordinary input.");
+                KeyPress(Key.Space);await WaitFor(()=>schema.Calls==1);
+                var pending=schema.Pending;
+                await SetMode(SqlCompletionModes.Disabled,true);
+                pending.SetResult(new[]{Column("stale_setting")});
+                await Task.Delay(100);
+                KeyPress(Key.Space);await Task.Delay(50);
+                Check(Popup() is null&&schema.Calls==1,"Disabled mode must reject manual and delayed metadata.");
+                var secondText=second.FindControl<TextEditor>("PART_TextEditor")!;
+                second.SqlText="SEL";secondText.CaretOffset=3;
+                secondText.TextArea.RaiseEvent(new KeyEventArgs{RoutedEvent=InputElement.KeyDownEvent,Key=Key.Space,KeyModifiers=KeyModifiers.Control});
+                Check(typeof(SqlEditor).GetField("_completionWindow",BindingFlags.Instance|BindingFlags.NonPublic)!.GetValue(second) is null,"Settings affect other open tabs.");
+                schema.Reset();
+                await SetMode(SqlCompletionModes.Automatic,false);
+                await Show("SELECT u.| FROM public.users u");
+                Check(Items().Any(c=>c.Text=="name"),"Loaded fields remain available with metadata disabled.");
+                await Show("SELECT x.| FROM public.settings_lazy x");
+                Check(schema.Calls==0&&schema.ObjectCalls==0,"Disabling background metadata also suppresses manual network requests.");
+                await SetMode(SqlCompletionModes.Automatic,true);
+                TypeAt("SELECT x| FROM public.settings_lazy x",".");
+                await WaitFor(()=>schema.Calls==1);
+                schema.Pending.SetResult(new[]{Column("enabled_field")});
+                await WaitFor(()=>Items().Any(c=>c.Text=="enabled_field"));
+                schema.Reset();
+                second.SqlText="SELECT x. FROM public.lazy x";
+                secondText.CaretOffset="SELECT x.".Length;
+                secondText.TextArea.RaiseEvent(new KeyEventArgs{RoutedEvent=InputElement.KeyDownEvent,Key=Key.Space,KeyModifiers=KeyModifiers.Control});
+                await WaitFor(()=>schema.Calls==1);
+                var closingRead=schema.Pending;
+                secondWindow.Close();
+                closingRead.SetResult(new[]{Column("closed_tab_field")});
+                await Task.Delay(100);
+                Check(typeof(SqlEditor).GetField("_completionWindow",BindingFlags.Instance|BindingFlags.NonPublic)!.GetValue(second) is null,"Closing a tab invalidates its pending metadata.");
+
+            }
+            finally{if(secondWindow.IsVisible)secondWindow.Close();}
+            Console.WriteLine("Completion modes, persistent settings, cross-editor invalidation, keyboard trigger and late provider passed.");
 
             CompletionWindow? Popup() => (CompletionWindow?)typeof(SqlEditor).GetField("_completionWindow", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(editor);
             ICompletionData[] Items() => Popup()?.CompletionList.CompletionData.ToArray() ?? Array.Empty<ICompletionData>();

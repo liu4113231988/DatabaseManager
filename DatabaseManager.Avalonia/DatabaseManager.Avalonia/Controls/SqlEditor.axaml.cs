@@ -98,7 +98,11 @@ public partial class SqlEditor : UserControl
     private readonly Dictionary<SqlCompletionLookup,DbObjectTreeNode[]> _completionObjects = new();
     private readonly HashSet<SqlCompletionLookup> _loadingObjects = new();
     private CancellationTokenSource _completionMetadataLifetime = new();
-    private readonly SemaphoreSlim _completionMetadataGate = new(4);
+    private AppSettings? CompletionSettings => ((Application.Current as global::DatabaseManager.Avalonia.App)?.Services?
+        .GetService(typeof(IAppSettingsService)) as IAppSettingsService)?.Settings;
+    private string CompletionMode => CompletionSettings?.SqlCompletionMode ?? SqlCompletionModes.Automatic;
+    private bool CanReadCompletionMetadata => CompletionMode!=SqlCompletionModes.Disabled &&
+        CompletionSettings?.SqlCompletionReadMetadata!=false && _completionRequested;
     private SqlCompletionContext? _activeCompletionContext;
     private SqlCompletionCatalog? _completionCatalog;
     private int _completionCatalogVersion = -1;
@@ -256,6 +260,7 @@ public partial class SqlEditor : UserControl
     private void ScheduleFunctionHint()
     {
         if(_functionHintTimer is null||!this.IsAttachedToVisualTree())return;
+        if(CompletionMode!=SqlCompletionModes.Automatic){ClearFunctionHint();return;}
         _functionHintTimer.Stop();
         _functionHintTimer.Start();
     }
@@ -270,6 +275,7 @@ public partial class SqlEditor : UserControl
     private void RefreshFunctionHint()
     {
         if(_editor is null||_functionHintPanel is null||_functionHintText is null||!this.IsAttachedToVisualTree())return;
+        if(CompletionMode==SqlCompletionModes.Disabled){ClearFunctionHint();return;}
         var help=_editor.SelectionLength==0?SqlCompletion.AnalyzeFunctionHelp(_editor.Text,_editor.CaretOffset,CompletionDialect()):null;
         if(help is null){ClearFunctionHint();return;}
         _functionHintText.Text=help.Text;
@@ -302,7 +308,7 @@ public partial class SqlEditor : UserControl
     private void OnDocumentShortcut(object? sender, KeyEventArgs e)
     {
         if (IsFromSearchPanel(e) || e.Handled) { _chordUntil = 0; return; }
-        if(e.Key==Key.Escape)ClearFunctionHint();
+        if(e.Key==Key.Escape){ClearFunctionHint();CancelPendingCompletion();}
         bool primary = e.KeyModifiers == KeyModifiers.Control ||
             (OperatingSystem.IsMacOS() && e.KeyModifiers == KeyModifiers.Meta);
         bool pending = _chordUntil > Environment.TickCount64;
@@ -336,6 +342,7 @@ public partial class SqlEditor : UserControl
 
         if (e.Key == Key.Space && e.KeyModifiers.HasFlag(KeyModifiers.Control))
         {
+            if(CompletionMode==SqlCompletionModes.Disabled)return;
             ShowCompletion(autoTriggered: false);
             e.Handled = true;
             return;
@@ -416,7 +423,20 @@ public partial class SqlEditor : UserControl
 
     private void ShowCompletion(bool autoTriggered, bool refresh = false)
     {
-        if (_editor is null || _editor.SelectionLength>0) return;
+        if (_editor is null || _editor.SelectionLength>0 || !this.IsAttachedToVisualTree() || CompletionMode==SqlCompletionModes.Disabled) return;
+        if(autoTriggered&&CompletionMode==SqlCompletionModes.Manual&&(!refresh||!_completionRequested))return;
+        if(!autoTriggered)
+        {
+            // Explicit retry can recover from transient timeout or queue
+            // pressure; normal typing does not repeatedly retry denials.
+            bool cleared=false;
+            foreach(var key in _completionObjects.Where(kv=>kv.Value.Length==0).Select(kv=>kv.Key).ToArray())
+                cleared|=_completionObjects.Remove(key);
+            foreach(var key in _columnCompletionCache.Where(kv=>kv.Value.Count==0).Select(kv=>kv.Key).ToArray())
+                cleared|=_columnCompletionCache.Remove(key);
+            if(cleared)_completionCandidateCache.Clear();
+            RefreshFunctionHint();
+        }
         if (_completionWindow is not null && autoTriggered && !refresh) return;
         var context = AnalyzeCompletion();
         if (context is null)
@@ -439,8 +459,7 @@ public partial class SqlEditor : UserControl
         {
             candidates = GetCompletionCandidates(context, catalog)
                 .DistinctBy(c => (c.Text, c.Qualifier, c.IsAlias,c.IsFunction)).ToArray();
-            if (_completionCandidateCache.Count >= 32) _completionCandidateCache.Clear();
-            _completionCandidateCache[candidateKey] = candidates;
+            PutBounded(_completionCandidateCache,candidateKey,candidates,value=>value.Length,32);
         }
 
         int matchCount = 0;
@@ -571,7 +590,8 @@ public partial class SqlEditor : UserControl
         var key=SqlCompletion.Lookup(DatabaseName,profile?.Database,type,reference);
         if(key is null)return null;
         var broad=new SqlCompletionLookup(key.Database,key.Schema,null);
-        if(_completionObjects.TryGetValue(key,out var exact)||_completionObjects.TryGetValue(broad,out exact))
+        if(_completionObjects.TryGetValue(key,out var exact)||
+            _completionObjects.TryGetValue(broad,out exact)&&exact.Length>0)
         {
             var found=exact.Where(n=>SqlCompletion.IdentifierEquals(n.Name,reference.Name,type) &&
                 (key.Schema is null||string.Equals(n.Schema,key.Schema,type is DatabaseType.Postgres or DatabaseType.KingbaseES or DatabaseType.Oracle or DatabaseType.DM?StringComparison.Ordinal:StringComparison.OrdinalIgnoreCase))).Take(2).ToArray();
@@ -586,16 +606,38 @@ public partial class SqlEditor : UserControl
 
     private void RequestObjects(SqlCompletionLookup key,ConnectionItem profile,SqlCompletionContext context)
     {
-        if(_completionObjects.ContainsKey(key)||!_loadingObjects.Add(key))return;
+        if(!CanReadCompletionMetadata||_loadingObjects.Count>=16||_completionObjects.ContainsKey(key)||!_loadingObjects.Add(key))return;
         _=LoadObjectsAsync(key,profile.Clone(),_completionContextVersion,_completionMetadataLifetime.Token);
     }
 
-    private async Task<IReadOnlyList<DbObjectTreeNode>> ReadCompletionMetadataAsync(
-        Func<Task<IReadOnlyList<DbObjectTreeNode>>> read,CancellationToken token)
+    private static Task<IReadOnlyList<DbObjectTreeNode>> ReadCompletionMetadataAsync(
+        Func<CancellationToken,Task<IReadOnlyList<DbObjectTreeNode>>> read,CancellationToken token)
+        => SqlCompletionMetadataBudget.Shared.ReadAsync(read,token);
+
+    private void CacheObjects(SqlCompletionLookup key,DbObjectTreeNode[] nodes)
     {
-        await _completionMetadataGate.WaitAsync(token);
-        try { return await Task.Run(read,token); }
-        finally { _completionMetadataGate.Release(); }
+        PutBounded(_completionObjects,key,nodes,value=>value.Length,128);
+    }
+
+    private void CacheColumns((string Connection,string? Database,string? Schema,string Table,DatabaseObjectType Kind) key,IReadOnlyList<string> columns)
+    {
+        PutBounded(_columnCompletionCache,key,columns,value=>value.Count,128);
+    }
+
+    private static void PutBounded<TKey,TValue>(Dictionary<TKey,TValue> cache,TKey key,TValue value,Func<TValue,int> size,int maxKeys) where TKey:notnull
+    {
+        const int maxItems=10000;
+        cache.Remove(key);
+        int count=size(value);
+        if(count>maxItems)return;
+        int items=cache.Values.Sum(size);
+        while(cache.Count>0&&(cache.Count>=maxKeys||items+count>maxItems))
+        {
+            var oldest=cache.First();
+            items-=size(oldest.Value);
+            cache.Remove(oldest.Key);
+        }
+        cache[key]=value;
     }
 
     private async Task LoadObjectsAsync(SqlCompletionLookup key,ConnectionItem expected,int version,CancellationToken token)
@@ -604,11 +646,10 @@ public partial class SqlEditor : UserControl
         {
             var service=(Application.Current as global::DatabaseManager.Avalonia.App)?.Services?.GetService(typeof(IDbSchemaService)) as IDbSchemaService;
             if(service is null)return;
-            var nodes=await ReadCompletionMetadataAsync(()=>service.GetCompletionObjectsAsync(expected,key.Database,key.Schema,key.Name,token),token);
+            var nodes=await ReadCompletionMetadataAsync(ct=>service.GetCompletionObjectsAsync(expected,key.Database,key.Schema,key.Name,ct),token);
             if(version!=_completionContextVersion||token.IsCancellationRequested)return;
-            if(_completionObjects.Count>=128)_completionObjects.Clear();
-            _completionObjects[key]=nodes.Where(n=>!n.IsPlaceholder&&n.DatabaseObjectType is DatabaseObjectType.Table or DatabaseObjectType.View
-                && string.Equals(n.DatabaseName,key.Database,StringComparison.Ordinal)).ToArray();
+            CacheObjects(key,nodes.Count>5000?Array.Empty<DbObjectTreeNode>():nodes.Where(n=>!n.IsPlaceholder&&n.DatabaseObjectType is DatabaseObjectType.Table or DatabaseObjectType.View
+                && string.Equals(n.DatabaseName,key.Database,StringComparison.Ordinal)).ToArray());
             _completionCandidateCache.Clear();
             RefreshActiveCompletion();
         }
@@ -616,7 +657,7 @@ public partial class SqlEditor : UserControl
         {
             // Avoid retry storms on an unavailable/denied metadata source. Refreshing
             // the tree or changing the connection clears negative results.
-            if(version==_completionContextVersion&&!token.IsCancellationRequested)_completionObjects[key]=Array.Empty<DbObjectTreeNode>();
+            if(version==_completionContextVersion&&!token.IsCancellationRequested)CacheObjects(key,Array.Empty<DbObjectTreeNode>());
         }
         finally{if(version==_completionContextVersion)_loadingObjects.Remove(key);}
     }
@@ -793,7 +834,7 @@ public partial class SqlEditor : UserControl
                 !string.Equals(database,string.IsNullOrWhiteSpace(DatabaseName)?profile.Database:DatabaseName,StringComparison.Ordinal)))
         {
             var key=new SqlCompletionLookup(database,databaseType==DatabaseType.Sqlite && string.Equals(schemaName,"main",StringComparison.OrdinalIgnoreCase)?null:schemaName,null);
-            if(_completionObjects.TryGetValue(key,out var discovered))objects=discovered;
+            if(_completionObjects.TryGetValue(key,out var discovered)){if(discovered.Length>0)objects=discovered;}
             else if(catalog?.IsScopeComplete(database,schemaName,databaseType)!=true || !objects.Any())
                 RequestObjects(key,profile,context);
         }
@@ -828,11 +869,11 @@ public partial class SqlEditor : UserControl
         {
             var columns = folder.Children.Where(n => n.NodeType == DbObjectTreeNodeType.ChildObject && !n.IsPlaceholder)
                 .Select(n => n.Name).Where(n => !string.IsNullOrWhiteSpace(n)).Distinct(StringComparer.Ordinal).ToArray();
-            _columnCompletionCache[cacheKey] = columns;
+            CacheColumns(cacheKey,columns);
             _completionCandidateCache.Clear();
             return columns;
         }
-        if (_loadingColumnCompletions.Add(cacheKey))
+        if (CanReadCompletionMetadata && _loadingColumnCompletions.Count<16 && _loadingColumnCompletions.Add(cacheKey))
             _ = LoadColumnCompletionAsync(table, cacheKey, _completionContextVersion,_completionMetadataLifetime.Token);
         return Array.Empty<string>();
     }
@@ -848,11 +889,11 @@ public partial class SqlEditor : UserControl
             var schema = (Application.Current as global::DatabaseManager.Avalonia.App)?.Services?.GetService(typeof(IDbSchemaService)) as IDbSchemaService;
             var expected=SqlCompletion.Connection(ObjectTreeRoots,ConnectionName)?.Connection?.Clone();
             if (schema is null || expected is null || table.DbObject is null || string.IsNullOrWhiteSpace(table.DatabaseName)) return;
-            var nodes = await ReadCompletionMetadataAsync(()=>schema.GetCompletionColumnsAsync(expected,table.DatabaseName,
-                table.DbObject,table.DatabaseObjectType==DatabaseObjectType.View,token),token);
+            var nodes = await ReadCompletionMetadataAsync(ct=>schema.GetCompletionColumnsAsync(expected,table.DatabaseName,
+                table.DbObject,table.DatabaseObjectType==DatabaseObjectType.View,ct),token);
             if (version != _completionContextVersion || token.IsCancellationRequested) return;
-            _columnCompletionCache[cacheKey] = nodes.Where(n => !n.IsPlaceholder && !string.IsNullOrWhiteSpace(n.Name))
-                .Select(n => n.Name).Distinct(StringComparer.Ordinal).ToArray();
+            CacheColumns(cacheKey,nodes.Count>5000?Array.Empty<string>():nodes.Where(n => !n.IsPlaceholder && !string.IsNullOrWhiteSpace(n.Name))
+                .Select(n => n.Name).Distinct(StringComparer.Ordinal).ToArray());
             _completionCandidateCache.Clear();
             RefreshActiveCompletion();
         }
@@ -861,7 +902,7 @@ public partial class SqlEditor : UserControl
             // Cache negative results until a tree/target refresh; do not retry
             // a denied column read for each adjacent caret position.
             if(version==_completionContextVersion&&!token.IsCancellationRequested)
-                _columnCompletionCache[cacheKey]=Array.Empty<string>();
+                CacheColumns(cacheKey,Array.Empty<string>());
         }
         finally
         {
@@ -950,9 +991,8 @@ public partial class SqlEditor : UserControl
         }
     }
 
-    private void ResetCompletionMetadata()
+    private void CancelPendingCompletion()
     {
-        ClearFunctionHint();
         _completionContextVersion++;
         _completionRequested=false;
         _activeCompletionContext=null;
@@ -960,11 +1000,23 @@ public partial class SqlEditor : UserControl
         _completionMetadataLifetime.Cancel();
         _completionMetadataLifetime.Dispose();
         _completionMetadataLifetime=new CancellationTokenSource();
-        _columnCompletionCache.Clear();
         _loadingColumnCompletions.Clear();
-        _completionObjects.Clear();
         _loadingObjects.Clear();
         _completionCandidateCache.Clear();
+    }
+
+    private void ResetCompletionMetadata()
+    {
+        ClearFunctionHint();
+        CancelPendingCompletion();
+        _columnCompletionCache.Clear();
+        _completionObjects.Clear();
+    }
+
+    public void NotifyCompletionSettingsChanged()
+    {
+        ResetCompletionMetadata();
+        if(CompletionMode==SqlCompletionModes.Automatic)ScheduleFunctionHint();
     }
 
     protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
@@ -994,8 +1046,7 @@ public partial class SqlEditor : UserControl
         if (_editor.Document.Text == newText)
             return;
 
-        _completionRequested = false;
-        _completionWindow?.Close();
+        CancelPendingCompletion();
         _syncing = true;
         try
         {

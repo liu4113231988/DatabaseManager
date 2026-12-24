@@ -27,6 +27,9 @@ namespace DatabaseInterpreter.Model
         public bool AllowSqlServerDefaultDatabaseFallback { get; set; } = true;
         public bool? IncludeBuiltinDatabases { get; set; }
         public bool RequireInfoMessage { get; set; }
+        // Independent catalog reads can apply a per-interpreter budget.
+        public int? MetadataCommandTimeoutSeconds { get; set; }
+        public System.Threading.CancellationToken MetadataCancellationToken { get; set; }
         public bool BulkCopy { get; set; }       
         public bool IncludePrimaryKeyWhenGetTableIndex { get; set; }
     }

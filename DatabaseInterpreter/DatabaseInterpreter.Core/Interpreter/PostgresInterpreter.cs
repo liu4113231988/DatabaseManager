@@ -218,7 +218,7 @@ namespace DatabaseInterpreter.Core
                 LEFT JOIN pg_catalog.pg_attribute a ON a.attrelid=dc.oid AND d.refobjsubid=a.attnum");
             }
 
-            sb.Append($"WHERE UPPER(sequence_catalog)=UPPER('{this.ConnectionInfo.Database}')");
+            sb.Append($"WHERE UPPER(sequence_catalog)=UPPER({this.QuoteMetadataLiteral(this.ConnectionInfo.Database)})");
             sb.Append(this.GetFilterSchemaCondition(filter, "sequence_schema"));
             sb.Append(this.GetFilterNamesCondition(filter, filter?.SequenceNames, "s.sequence_name"));
 
@@ -310,7 +310,7 @@ namespace DatabaseInterpreter.Core
                         LEFT JOIN pg_description d ON d.objoid = c.oid AND d.objsubid=0");
             }
 
-            sb.Append($"WHERE t.table_type='BASE TABLE' AND UPPER(t.table_catalog)=UPPER('{this.ConnectionInfo.Database}')");
+            sb.Append($"WHERE t.table_type='BASE TABLE' AND UPPER(t.table_catalog)=UPPER({this.QuoteMetadataLiteral(this.ConnectionInfo.Database)})");
 
             sb.Append(this.GetExcludeSystemSchemasCondition("t.table_schema"));
             sb.Append(this.GetFilterSchemaCondition(filter, "t.table_schema"));
@@ -372,7 +372,7 @@ namespace DatabaseInterpreter.Core
                         LEFT JOIN pg_catalog.pg_namespace n ON n.oid=pt.typnamespace
                         {descriptionJoin}");
 
-            sb.Append($"WHERE UPPER(c.table_catalog)=UPPER('{this.ConnectionInfo.Database}')");
+            sb.Append($"WHERE UPPER(c.table_catalog)=UPPER({this.QuoteMetadataLiteral(this.ConnectionInfo.Database)})");
             sb.Append(this.GetExcludeSystemSchemasCondition("c.table_schema"));
             sb.Append(this.GetFilterSchemaCondition(filter, "c.table_schema"));
             sb.Append(this.GetFilterNamesCondition(filter, filter?.TableNames, "c.table_name"));
@@ -407,7 +407,7 @@ namespace DatabaseInterpreter.Core
                             ON kcu.constraint_catalog=tc.constraint_catalog AND kcu.constraint_schema=tc.constraint_schema AND kcu.constraint_name=tc.constraint_name
                             WHERE tc.constraint_type='PRIMARY KEY'");
 
-            sb.Append($"AND UPPER(col.table_catalog)=UPPER('{this.ConnectionInfo.Database}')");
+            sb.Append($"AND UPPER(col.table_catalog)=UPPER({this.QuoteMetadataLiteral(this.ConnectionInfo.Database)})");
             sb.Append(this.GetFilterSchemaCondition(filter, "col.table_schema"));
             sb.Append(this.GetFilterNamesCondition(filter, filter?.TableNames, "col.table_name"));
 
@@ -473,7 +473,7 @@ namespace DatabaseInterpreter.Core
                         JOIN pg_catalog.pg_class c ON con.connamespace=c.relnamespace AND c.oid=con.conrelid
                         JOIN pg_catalog.pg_namespace n ON c.relnamespace=n.oid
                         JOIN information_schema.constraint_column_usage ccu ON ccu.table_schema=n.nspname AND con.conname=ccu.constraint_name
-                        WHERE con.contype NOT IN('c','f') {(includePrimaryKey ? "" : "AND con.contype<>'p'")} AND ccu.table_catalog='{this.ConnectionInfo.Database}'");
+                        WHERE con.contype NOT IN('c','f') {(includePrimaryKey ? "" : "AND con.contype<>'p'")} AND ccu.table_catalog={this.QuoteMetadataLiteral(this.ConnectionInfo.Database)}");
 
             sb.Append(this.GetFilterSchemaCondition(filter, "n.nspname"));
             sb.Append(this.GetFilterNamesCondition(filter, filter?.TableNames, "ccu.table_name"));
@@ -518,7 +518,7 @@ namespace DatabaseInterpreter.Core
                          ({(isSimpleMode ? "''" : $@"CONCAT('CREATE TRIGGER ""',trigger_name,'"" ',action_timing,' ', array_to_string(array_agg(event_manipulation),' OR '),
                         ' ON ',event_object_schema,'.""',event_object_table,'""{Environment.NewLine}FOR EACH ',action_orientation, '{Environment.NewLine}',action_statement)")}:: CHARACTER VARYING) AS ""Definition""
                         FROM information_schema.triggers
-                        WHERE UPPER(trigger_catalog) = UPPER('{this.ConnectionInfo.Database}')");
+                        WHERE UPPER(trigger_catalog) = UPPER({this.QuoteMetadataLiteral(this.ConnectionInfo.Database)})");
 
             if (filter != null)
             {
@@ -558,7 +558,7 @@ namespace DatabaseInterpreter.Core
             sb.Append($@"SELECT cc.constraint_schema AS ""Schema"",cc.constraint_name AS ""Name"",tc.table_name AS ""TableName"",cc.check_clause AS ""Definition""
                             FROM information_schema.check_constraints cc 
                             JOIN information_schema.table_constraints tc ON cc.constraint_catalog=tc.constraint_catalog AND cc.constraint_schema=tc.constraint_schema AND cc.constraint_name=tc.constraint_name
-                            WHERE UPPER(cc.constraint_catalog) = UPPER('{this.ConnectionInfo.Database}') 
+                            WHERE UPPER(cc.constraint_catalog) = UPPER({this.QuoteMetadataLiteral(this.ConnectionInfo.Database)})
                             AND tc.constraint_name NOT LIKE '%_not_null'");
 
             sb.Append(this.GetFilterSchemaCondition(filter, "cc.constraint_schema"));
@@ -614,7 +614,7 @@ namespace DatabaseInterpreter.Core
 
             sb.Append($@"SELECT v.table_schema AS ""Schema"",v.table_name AS ""Name""{definition}
                          FROM information_schema.views v
-                         WHERE UPPER(v.table_catalog) = UPPER('{this.ConnectionInfo.Database}')");
+                         WHERE UPPER(v.table_catalog) = UPPER({this.QuoteMetadataLiteral(this.ConnectionInfo.Database)})");
 
             sb.Append(this.GetExcludeSystemSchemasCondition("v.table_schema"));
 
@@ -722,7 +722,7 @@ namespace DatabaseInterpreter.Core
                 sb.Append($@"SELECT r.routine_schema AS ""Schema"", r.routine_name AS ""Name"",r.data_type AS ""DataType"",
                          CASE WHEN r.data_type='trigger' THEN 1 ELSE 0 END AS ""IsTriggerFunction""
                          FROM information_schema.routines r
-                         WHERE r.routine_type='{type}' AND UPPER(r.routine_catalog)=UPPER('{this.ConnectionInfo.Database}')");
+                         WHERE r.routine_type='{type}' AND UPPER(r.routine_catalog)=UPPER({this.QuoteMetadataLiteral(this.ConnectionInfo.Database)})");
 
                 sb.Append(this.GetExcludeSystemSchemasCondition("r.routine_schema"));
 
@@ -742,7 +742,7 @@ namespace DatabaseInterpreter.Core
                         {(isFunction ? "' RETURNS ',r.data_type" : "")},CHR(10),'LANGUAGE ''plpgsql''',CHR(10),'AS ','$$',CHR(10),r.routine_definition,CHR(10),'$$;') AS ""Definition""
                         FROM information_schema.routines r
                         LEFT JOIN information_schema.parameters p ON p.specific_name=r.specific_name
-                        WHERE r.routine_type='{type}' AND UPPER(r.routine_catalog)=UPPER('{this.ConnectionInfo.Database}')
+                        WHERE r.routine_type='{type}' AND UPPER(r.routine_catalog)=UPPER({this.QuoteMetadataLiteral(this.ConnectionInfo.Database)})
                         {this.GetExcludeSystemSchemasCondition("r.routine_schema")} {strNamesCondition}");
 
                 appendCondition();
@@ -803,7 +803,7 @@ namespace DatabaseInterpreter.Core
                         CASE p.parameter_mode WHEN 'IN' THEN 0 ELSE 1 END AS ""IsOutput""
                         FROM information_schema.parameters p
                         JOIN information_schema.routines r ON p.specific_schema = r.specific_schema AND p.specific_name = r.specific_name
-                        WHERE UPPER(p.specific_catalog) = UPPER('{this.ConnectionInfo.Database}') AND r.routine_type='{routineType}'");
+                        WHERE UPPER(p.specific_catalog) = UPPER({this.QuoteMetadataLiteral(this.ConnectionInfo.Database)}) AND r.routine_type='{routineType}'");
 
             sb.Append(this.GetExcludeSystemSchemasCondition("p.specific_schema"));
 
@@ -1030,7 +1030,7 @@ JOIN pg_catalog.pg_namespace n2 ON c.relnamespace=n2.oid");
             sb.Append($@"SELECT vt.view_catalog AS ""ObjectCatalog"", vt.view_schema AS ""ObjectSchema"",vt.view_name AS ""ObjectName"",
                         vt.table_catalog AS ""RefObjectCatalog"", vt.table_schema AS ""RefObjectSchema"", vt.table_name AS ""RefObjectName""
                         FROM INFORMATION_SCHEMA.VIEW_TABLE_USAGE vt
-                        WHERE UPPER(vt.view_catalog) = UPPER('{this.ConnectionInfo.Database}')");
+                        WHERE UPPER(vt.view_catalog) = UPPER({this.QuoteMetadataLiteral(this.ConnectionInfo.Database)})");
 
             string schemaColumn = !isFilterForReferenced ? "vt.view_schema" : "vt.table_schema";
 
@@ -1060,7 +1060,7 @@ JOIN pg_catalog.pg_namespace n2 ON c.relnamespace=n2.oid");
             sb.Append($@"SELECT vc.view_catalog AS ""ObjectCatalog"", vc.view_schema AS ""ObjectSchema"",vc.view_name AS ""ObjectName"",
                         vc.table_catalog AS ""RefObjectCatalog"", vc.table_schema AS ""RefObjectSchema"", vc.table_name AS ""RefObjectName"",vc.column_name AS ""ColumnName""
                         FROM INFORMATION_SCHEMA.VIEW_COLUMN_USAGE vc
-                        WHERE UPPER(vc.view_catalog) = UPPER('{this.ConnectionInfo.Database}')");
+                        WHERE UPPER(vc.view_catalog) = UPPER({this.QuoteMetadataLiteral(this.ConnectionInfo.Database)})");
 
             sb.Append(this.GetExcludeSystemSchemasCondition("vc.view_schema"));
 

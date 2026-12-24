@@ -1,4 +1,3 @@
-using System.Text.RegularExpressions;
 using DatabaseInterpreter.Model;
 using DatabaseManager.AppCore.Models;
 
@@ -29,9 +28,6 @@ public sealed record SqlCompletionContext(int StartOffset, int EndOffset, string
 /// <summary>不执行 SQL 的补全上下文分析；只从当前语句的查询作用域解析物理表。</summary>
 public static partial class SqlCompletion
 {
-    private static readonly Regex Tokens = new("""
-        (?<line>--[^\r\n]*)|(?<block>/\*)|(?<literal>'(?:''|[^'])*(?:'|$)|\$(?<tag>[A-Za-z_][A-Za-z_0-9]*|)\$[\s\S]*?(?:\$\k<tag>\$|$))|(?<id>\[(?:\]\]|[^\]])*(?:\]|$)|"(?:""|[^"])*(?:"|$)|`(?:``|[^`])*(?:`|$)|[\p{L}_][\p{L}\p{N}_$#]*)|(?<number>\d+(?:\.\d+)?)|(?<symbol>\S)
-        """, RegexOptions.CultureInvariant);
     private static readonly HashSet<string> Clauses = new(StringComparer.OrdinalIgnoreCase)
     {
         "SELECT", "FROM", "JOIN", "APPLY", "WHERE", "ON", "USING", "GROUP", "ORDER", "HAVING", "UPDATE",
@@ -56,39 +52,36 @@ public static partial class SqlCompletion
     private static bool SetOperator(string value) => value.Equals("UNION", StringComparison.OrdinalIgnoreCase)
         || value.Equals("EXCEPT", StringComparison.OrdinalIgnoreCase) || value.Equals("INTERSECT", StringComparison.OrdinalIgnoreCase);
 
-    private static List<Token>? ReadStatementTokens(string sql,int caret,int statementStart,int statementEnd,bool allowLiteralCaret=false)
+    private static List<Token>? ReadStatementTokens(string sql,int caret,int statementStart,int statementEnd,DatabaseType type,bool allowLiteralCaret=false)
     {
-        var tokens = new List<Token>();
-        int skippedUntil = 0, depth = 0;
-        foreach (Match match in Tokens.Matches(sql, statementStart))
+        var tokens=new List<Token>();
+        int depth=0;
+        for(int i=statementStart;i<statementEnd;)
         {
-            if (match.Index >= statementEnd) break;
-            if (match.Index < skippedUntil) continue;
-            int end = match.Index + match.Length;
-            bool ignored = match.Groups["line"].Success || match.Groups["literal"].Success || match.Groups["block"].Success;
-            if (match.Groups["block"].Success)
+            var lexeme=ReadLexeme(sql,i,type);
+            int end=lexeme.End;
+            if(lexeme.Kind==LexKind.Ambiguous)return null;
+            if(lexeme.Kind is LexKind.Comment or LexKind.Literal)
             {
-                int nesting = 1;
-                while (end < sql.Length && nesting > 0)
-                {
-                    if (end + 1 < sql.Length && sql[end] == '/' && sql[end + 1] == '*') { nesting++; end += 2; }
-                    else if (end + 1 < sql.Length && sql[end] == '*' && sql[end + 1] == '/') { nesting--; end += 2; }
-                    else end++;
-                }
-                skippedUntil = end;
+                if(caret>i && caret<=end && !(allowLiteralCaret&&lexeme.Kind==LexKind.Literal))return null;
+                if(lexeme.Kind==LexKind.Literal)tokens.Add(new("<literal>",i,end,depth,false));
             }
-            if (ignored)
+            else if(lexeme.Kind!=LexKind.Space)
             {
-                if (caret > match.Index && caret <= end && !(allowLiteralCaret&&match.Groups["literal"].Success)) return null;
-                // Preserve expression shape without exposing literal contents.
-                if (match.Groups["literal"].Success) tokens.Add(new("<literal>",match.Index,end,depth,false));
-                continue;
+                string text=sql[i..end];
+                if(text==")")depth=Math.Max(0,depth-1);
+                // IS [NOT] DISTINCT FROM is an expression, never a relation source.
+                if(text.Equals("FROM",StringComparison.OrdinalIgnoreCase)&&tokens.Count>=2&&
+                    tokens[^1].Depth==depth&&tokens[^1].Text.Equals("DISTINCT",StringComparison.OrdinalIgnoreCase)&&
+                    tokens[^2].Depth==depth&&(tokens[^2].Text.Equals("IS",StringComparison.OrdinalIgnoreCase)||
+                    tokens.Count>=3&&tokens[^2].Text.Equals("NOT",StringComparison.OrdinalIgnoreCase)&&
+                    tokens[^3].Depth==depth&&tokens[^3].Text.Equals("IS",StringComparison.OrdinalIgnoreCase)))
+                    text="<predicate-from>";
+                tokens.Add(new(text,i,end,depth,lexeme.Kind==LexKind.Identifier&&text!="<predicate-from>"));
+                if(text=="(")depth++;
             }
-            if (match.Value == ")") depth = Math.Max(0, depth - 1);
-            tokens.Add(new(match.Value, match.Index, end, depth, match.Groups["id"].Success));
-            if (match.Value == "(") depth++;
+            i=end;
         }
-
         return tokens;
     }
 
@@ -97,8 +90,8 @@ public static partial class SqlCompletion
     public static SqlFunctionHelp? AnalyzeFunctionHelp(string sql,int caret,DatabaseType type)
     {
         if(caret<=0||caret>sql.Length||sql.LastIndexOf('(',caret-1)<0)return null;
-        var (statementStart,_)=StatementRange(sql,caret);
-        var tokens=ReadStatementTokens(sql,caret,statementStart,caret,allowLiteralCaret:true);
+        if(StatementRange(sql,caret,type) is not { } range)return null;
+        var tokens=ReadStatementTokens(sql,caret,range.Start,caret,type,allowLiteralCaret:true);
         return tokens is null?null:FindFunctionHelp(tokens,caret,type);
     }
 
@@ -178,8 +171,9 @@ public static partial class SqlCompletion
     {
         if (caret < 0 || caret > sql.Length) throw new ArgumentOutOfRangeException(nameof(caret));
         // 先线性定位当前语句，避免为历史脚本的每个标记创建正则对象。
-        var (statementStart, statementEnd) = StatementRange(sql, caret);
-        var tokens=ReadStatementTokens(sql,caret,statementStart,statementEnd);
+        if(StatementRange(sql,caret,databaseType) is not { } range)return null;
+        var (statementStart,statementEnd)=range;
+        var tokens=ReadStatementTokens(sql,caret,statementStart,statementEnd,databaseType);
         if(tokens is null)return null;
 
         var word = tokens.FirstOrDefault(t => t.Identifier && t.Start < caret && caret <= t.End);
@@ -235,7 +229,7 @@ public static partial class SqlCompletion
         string previousText = before >= 0 ? tokens[before].Text.ToUpperInvariant() : "";
         bool autoBoundary = (expectsTable || expectsColumn) && previousText is "SELECT" or "FROM" or "JOIN" or "APPLY" or "LATERAL" or "UPDATE" or "INTO"
             or "WHERE" or "ON" or "BY" or "HAVING" or "SET" or "RETURNING" or "AND" or "OR" or "NOT" or "WHEN" or "THEN"
-            or "ELSE" or "DISTINCT" or "ALL" or "IS" or "LIKE" or "ILIKE" or "IN" or "BETWEEN" or "," or "(" or "=" or "<" or ">" or "+" or "-" or "*" or "/";
+            or "ELSE" or "DISTINCT" or "ALL" or "IS" or "LIKE" or "ILIKE" or "IN" or "BETWEEN" or "," or "(" or "=" or "<" or ">" or "+" or "-" or "*" or "/" or "<PREDICATE-FROM>";
 
         int ClosingParen(int open)
         {
@@ -659,78 +653,16 @@ public static partial class SqlCompletion
         return ordinary;
     }
 
-    private static (int Start, int End) StatementRange(string sql, int caret)
-    {
-        int start = 0;
-        for (int i = 0; i < sql.Length;)
-        {
-            char c = sql[i];
-            if (c == '-' && i + 1 < sql.Length && sql[i + 1] == '-')
-            {
-                while (i < sql.Length && sql[i] is not ('\r' or '\n')) i++;
-                continue;
-            }
-            if (c == '/' && i + 1 < sql.Length && sql[i + 1] == '*')
-            {
-                int nesting = 1;
-                i += 2;
-                while (i < sql.Length && nesting > 0)
-                {
-                    if (i + 1 < sql.Length && sql[i] == '/' && sql[i + 1] == '*') { nesting++; i += 2; }
-                    else if (i + 1 < sql.Length && sql[i] == '*' && sql[i + 1] == '/') { nesting--; i += 2; }
-                    else i++;
-                }
-                continue;
-            }
-            if (c is '\'' or '"' or '[' or '`')
-            {
-                char close = c == '[' ? ']' : c;
-                i++;
-                while (i < sql.Length)
-                {
-                    if (sql[i++] != close) continue;
-                    if (i < sql.Length && sql[i] == close) { i++; continue; }
-                    break;
-                }
-                continue;
-            }
-            if (char.IsLetter(c) || c == '_')
-            {
-                do { i++; } while (i < sql.Length && (char.IsLetterOrDigit(sql[i]) || sql[i] is '_' or '$' or '#'));
-                continue;
-            }
-            if (c == '$')
-            {
-                int tagEnd = i + 1;
-                while (tagEnd < sql.Length && (char.IsAsciiLetterOrDigit(sql[tagEnd]) || sql[tagEnd] == '_')) tagEnd++;
-                if (tagEnd < sql.Length && sql[tagEnd] == '$'
-                    && (tagEnd == i + 1 || char.IsAsciiLetter(sql[i + 1]) || sql[i + 1] == '_'))
-                {
-                    var tag = sql[i..(tagEnd + 1)];
-                    int end = sql.IndexOf(tag, tagEnd + 1, StringComparison.Ordinal);
-                    i = end < 0 ? sql.Length : end + tag.Length;
-                    continue;
-                }
-            }
-            if (c == ';')
-            {
-                if (i >= caret) return (start, i);
-                start = i + 1;
-            }
-            i++;
-        }
-        return (start, sql.Length);
-    }
-
     public static IEnumerable<DbObjectTreeNode> Objects(IEnumerable<DbObjectTreeNode>? roots, string connectionName, string? databaseName)
     {
         if (roots is null || string.IsNullOrWhiteSpace(connectionName)) return Enumerable.Empty<DbObjectTreeNode>();
         var connection = Connection(roots, connectionName);
         if (connection is null) return Enumerable.Empty<DbObjectTreeNode>();
         string? database = string.IsNullOrWhiteSpace(databaseName) ? connection.Connection?.Database : databaseName;
-        var comparison = connection.Connection?.DatabaseType is DatabaseTypeNames.Postgres or DatabaseTypeNames.KingbaseES ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
+        if(string.IsNullOrWhiteSpace(database))return Enumerable.Empty<DbObjectTreeNode>();
+        var comparison=StringComparison.Ordinal;
         return Descendants(connection).Where(n => n.NodeType == DbObjectTreeNodeType.DbObject && !n.IsPlaceholder
-            && (string.IsNullOrWhiteSpace(database) || string.Equals(n.DatabaseName, database, comparison)));
+            && string.Equals(n.DatabaseName,database,comparison));
     }
 
     public static DbObjectTreeNode? Connection(IEnumerable<DbObjectTreeNode>? roots, string connectionName)
@@ -862,6 +794,7 @@ public static partial class SqlCompletion
         {
             DatabaseType.Postgres or DatabaseType.KingbaseES => string.Equals(value, identifier.ToLowerInvariant(), StringComparison.Ordinal),
             DatabaseType.Oracle or DatabaseType.DM => string.Equals(value, identifier.ToUpperInvariant(), StringComparison.Ordinal),
+            DatabaseType.MySql => string.Equals(value,identifier,StringComparison.Ordinal),
             _ => string.Equals(value, identifier, StringComparison.OrdinalIgnoreCase),
         };
     }

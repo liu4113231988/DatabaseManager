@@ -3,7 +3,7 @@
         xmlns:ctrl="using:DatabaseManager.Avalonia.Controls"
         x:Class="DatabaseManager.Avalonia.Views.SettingsWindow"
         Title="设置"
-        Width="560" Height="560"
+        Width="630" Height="660" MinWidth="480" MinHeight="430"
         Icon="/Assets/database-manager.ico"
         WindowStartupLocation="CenterOwner">
 
@@ -62,6 +62,21 @@
                         <TextBlock Grid.Row="2" Grid.Column="0" Text="危险 SQL 确认" VerticalAlignment="Center" FontSize="12" />
                         <CheckBox Grid.Row="2" Grid.Column="1" x:Name="ChkDangerousConfirm" VerticalAlignment="Center" FontSize="12"
                                   Content="新建查询时默认启用危险 SQL 执行前确认" />
+                    </Grid>
+
+                    <TextBlock Text="SQL 编辑器" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource AppTextBrush}" />
+                    <Grid ColumnDefinitions="190,*" RowDefinitions="Auto,Auto,Auto" RowSpacing="10">
+                        <TextBlock Text="智能提示" VerticalAlignment="Center" FontSize="12" />
+                        <ComboBox Grid.Column="1" x:Name="CmbSqlCompletion" HorizontalAlignment="Stretch">
+                            <ComboBoxItem Content="自动提示（默认）" Tag="Automatic" />
+                            <ComboBoxItem Content="仅手动（Ctrl+Space）" Tag="Manual" />
+                            <ComboBoxItem Content="关闭" Tag="Disabled" />
+                        </ComboBox>
+                        <TextBlock Grid.Row="1" Text="按需读取元数据" VerticalAlignment="Center" FontSize="12" />
+                        <CheckBox Grid.Row="1" Grid.Column="1" x:Name="ChkSqlCompletionMetadata" FontSize="12"
+                                  Content="允许智能提示读取数据库目录" />
+                        <TextBlock Grid.Row="2" Grid.ColumnSpan="2" Text="关闭目录读取后仍可提示已展开的表和字段、SQL 关键字及内建函数。仅手动模式不会在普通输入时后台读取；设置保存后立即作用于所有编辑器。"
+                                   FontSize="11" Opacity="0.7" TextWrapping="Wrap" />
                     </Grid>
 
                     <TextBlock Text="提示：查询标签仍可在「查询」菜单中单独调整危险 SQL 确认与自动提交；此处仅提供默认值。"

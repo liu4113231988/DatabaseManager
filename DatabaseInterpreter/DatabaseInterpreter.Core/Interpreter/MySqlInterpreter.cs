@@ -156,7 +156,7 @@ namespace DatabaseInterpreter.Core
             {
                 sb.Append($@"SELECT ROUTINE_NAME AS `Name`, ROUTINE_SCHEMA AS `Schema`                        
                         FROM INFORMATION_SCHEMA.`ROUTINES`
-                        WHERE ROUTINE_TYPE = '{type}' AND ROUTINE_SCHEMA = '{this.ConnectionInfo.Database}'");
+                        WHERE ROUTINE_TYPE = '{type}' AND ROUTINE_SCHEMA = {this.QuoteMetadataLiteral(this.ConnectionInfo.Database)}");
 
                 sb.Append(this.GetFilterNamesCondition(filter, objectNames, "ROUTINE_NAME"));
 
@@ -173,7 +173,7 @@ namespace DatabaseInterpreter.Core
                         ') '{functionReturns}, CHAR(10), ROUTINE_DEFINITION) USING utf8)  AS `Definition` 
                         FROM information_schema.Routines r
                         LEFT JOIN information_schema.`PARAMETERS` p ON r.`ROUTINE_SCHEMA`= p.`SPECIFIC_SCHEMA` AND r.`ROUTINE_NAME`= p.`SPECIFIC_NAME`
-                        WHERE r.ROUTINE_TYPE = '{type}' AND ROUTINE_SCHEMA = '{this.ConnectionInfo.Database}'");
+                        WHERE r.ROUTINE_TYPE = '{type}' AND ROUTINE_SCHEMA = {this.QuoteMetadataLiteral(this.ConnectionInfo.Database)}");
 
                 sb.Append(this.GetFilterNamesCondition(filter, objectNames, "r.ROUTINE_NAME"));
 
@@ -204,7 +204,7 @@ namespace DatabaseInterpreter.Core
 
             sb.Append($@"SELECT TABLE_SCHEMA AS `Schema`, TABLE_NAME AS `Name` {(isSimpleMode ? "" : ", TABLE_COMMENT AS `Comment`, 1 AS `IdentitySeed`, 1 AS `IdentityIncrement`")}
                         FROM INFORMATION_SCHEMA.`TABLES`
-                        WHERE TABLE_TYPE ='BASE TABLE' AND TABLE_SCHEMA ='{this.ConnectionInfo.Database}'");
+                        WHERE TABLE_TYPE ='BASE TABLE' AND TABLE_SCHEMA ={this.QuoteMetadataLiteral(this.ConnectionInfo.Database)}");
 
             sb.Append(this.GetFilterNamesCondition(filter, filter?.TableNames, "TABLE_NAME"));
             sb.Append("ORDER BY TABLE_NAME");
@@ -236,7 +236,7 @@ namespace DatabaseInterpreter.Core
 
             bool supportComputeColumn = this.IsSupportComputeColumn();
 
-            string computeExp = !supportComputeColumn ? "NULL":$"REPLACE(REPLACE(REPLACE(C.GENERATION_EXPRESSION,'\\\\',''),(SELECT CONCAT('_',DEFAULT_CHARACTER_SET_NAME) FROM INFORMATION_SCHEMA.SCHEMATA WHERE SCHEMA_NAME = \"INFORMATION_SCHEMA\"),''),\r\n                        (SELECT CONCAT('_',DEFAULT_CHARACTER_SET_NAME) FROM INFORMATION_SCHEMA.SCHEMATA WHERE SCHEMA_NAME = '{this.ConnectionInfo.Database}'),'')";
+            string computeExp = !supportComputeColumn ? "NULL":$"REPLACE(REPLACE(REPLACE(C.GENERATION_EXPRESSION,'\\\\',''),(SELECT CONCAT('_',DEFAULT_CHARACTER_SET_NAME) FROM INFORMATION_SCHEMA.SCHEMATA WHERE SCHEMA_NAME = \"INFORMATION_SCHEMA\"),''),\r\n                        (SELECT CONCAT('_',DEFAULT_CHARACTER_SET_NAME) FROM INFORMATION_SCHEMA.SCHEMATA WHERE SCHEMA_NAME = {this.QuoteMetadataLiteral(this.ConnectionInfo.Database)}),'')";
             bool isMariaDb = this.GetDbVersion()?.IndexOf("MariaDB", StringComparison.OrdinalIgnoreCase) >= 0;
             string detailColums = (isForView || isSimpleMode) ? "" : $@",COLUMN_DEFAULT AS `DefaultValue`, CASE WHEN EXTRA LIKE '%DEFAULT_GENERATED%' THEN 1 ELSE 0 END AS `IsDefaultExpression`, {(isMariaDb ? 1 : 0)} AS `IsDefaultSqlLiteral`, EXTRA AS `ColumnExtra`, COLUMN_TYPE AS `NativeColumnType`,
                 CHARACTER_SET_NAME AS `CharacterSet`, COLLATION_NAME AS `Collation`, COLUMN_COMMENT AS `Comment`, {computeExp} AS `ComputeExp`";
@@ -256,7 +256,7 @@ namespace DatabaseInterpreter.Core
                         {detailColums} 
                         FROM INFORMATION_SCHEMA.`COLUMNS` AS C
                         {joinTable}
-                        WHERE C.TABLE_SCHEMA ='{this.ConnectionInfo.Database}'");
+                        WHERE C.TABLE_SCHEMA ={this.QuoteMetadataLiteral(this.ConnectionInfo.Database)}");
 
             sb.Append(this.GetFilterNamesCondition(filter, filter?.TableNames, "C.TABLE_NAME"));
 
@@ -292,7 +292,7 @@ namespace DatabaseInterpreter.Core
                         JOIN INFORMATION_SCHEMA.KEY_COLUMN_USAGE AS K ON C.CONSTRAINT_CATALOG = K.CONSTRAINT_CATALOG AND C.CONSTRAINT_SCHEMA = K.CONSTRAINT_SCHEMA AND C.TABLE_NAME = K.TABLE_NAME AND C.CONSTRAINT_NAME = K.CONSTRAINT_NAME
                         {commentJoin}
                         WHERE C.CONSTRAINT_TYPE = 'PRIMARY KEY'
-                        AND K.TABLE_SCHEMA ='{this.ConnectionInfo.Database}'");
+                        AND K.TABLE_SCHEMA ={this.QuoteMetadataLiteral(this.ConnectionInfo.Database)}");
 
             sb.Append(this.GetFilterNamesCondition(filter, filter?.TableNames, "C.TABLE_NAME"));
 
@@ -330,7 +330,7 @@ namespace DatabaseInterpreter.Core
                         JOIN INFORMATION_SCHEMA.REFERENTIAL_CONSTRAINTS RC ON RC.CONSTRAINT_SCHEMA=C.CONSTRAINT_SCHEMA AND RC.CONSTRAINT_NAME=C.CONSTRAINT_NAME AND C.TABLE_NAME=RC.TABLE_NAME                        
                         {commentJoin}
                         WHERE C.CONSTRAINT_TYPE = 'FOREIGN KEY'
-                        AND K.`TABLE_SCHEMA` ='{this.ConnectionInfo.Database}'");
+                        AND K.`TABLE_SCHEMA` ={this.QuoteMetadataLiteral(this.ConnectionInfo.Database)}");
 
             sb.Append(this.GetFilterNamesCondition(filter, filter?.TableNames, tableForFilter));
 
@@ -368,7 +368,7 @@ namespace DatabaseInterpreter.Core
 	                    FROM INFORMATION_SCHEMA.STATISTICS S       
                         LEFT JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS TC ON S.TABLE_SCHEMA=TC.TABLE_SCHEMA AND S.TABLE_NAME=TC.TABLE_NAME AND S.INDEX_NAME=TC.CONSTRAINT_NAME
                         WHERE TC.CONSTRAINT_TYPE NOT IN('PRIMARY KEY','FOREIGN KEY')	                                    
-	                    AND S.TABLE_SCHEMA = '{this.ConnectionInfo.Database}'");
+	                    AND S.TABLE_SCHEMA = {this.QuoteMetadataLiteral(this.ConnectionInfo.Database)}");
 
             sb.Append(this.GetFilterNamesCondition(filter, filter?.TableNames, "S.TABLE_NAME"));
 
@@ -398,7 +398,7 @@ namespace DatabaseInterpreter.Core
             sb.Append($@"SELECT TRIGGER_NAME AS `Name`, TRIGGER_SCHEMA AS `Schema`, EVENT_OBJECT_TABLE AS `TableName`, 
                          {(isSimpleMode ? "''" : definitionClause)} AS `Definition`
                         FROM INFORMATION_SCHEMA.`TRIGGERS`
-                        WHERE TRIGGER_SCHEMA = '{this.ConnectionInfo.Database}'");
+                        WHERE TRIGGER_SCHEMA = {this.QuoteMetadataLiteral(this.ConnectionInfo.Database)}");
 
             if (filter != null)
             {
@@ -450,13 +450,13 @@ namespace DatabaseInterpreter.Core
             {
                 sb.Append($@"SELECT TC.CONSTRAINT_SCHEMA AS `Schema`,TC.TABLE_NAME AS `TableName`, TC.CONSTRAINT_NAME AS `Name`,
                          REPLACE(REPLACE(REPLACE(C.CHECK_CLAUSE,'\\',''),(SELECT CONCAT('_',DEFAULT_CHARACTER_SET_NAME) FROM INFORMATION_SCHEMA.SCHEMATA WHERE SCHEMA_NAME = ""INFORMATION_SCHEMA""),''),
-                         (SELECT CONCAT('_',DEFAULT_CHARACTER_SET_NAME) FROM INFORMATION_SCHEMA.SCHEMATA WHERE SCHEMA_NAME = '{this.ConnectionInfo.Database}'),'') AS `Definition`
+                         (SELECT CONCAT('_',DEFAULT_CHARACTER_SET_NAME) FROM INFORMATION_SCHEMA.SCHEMATA WHERE SCHEMA_NAME = {this.QuoteMetadataLiteral(this.ConnectionInfo.Database)}),'') AS `Definition`
                          FROM INFORMATION_SCHEMA.TABLE_CONSTRAINTS TC
                          JOIN INFORMATION_SCHEMA.CHECK_CONSTRAINTS C ON TC.CONSTRAINT_CATALOG=C.CONSTRAINT_CATALOG AND TC.CONSTRAINT_SCHEMA=C.CONSTRAINT_SCHEMA AND TC.CONSTRAINT_NAME=C.CONSTRAINT_NAME
                          WHERE CONSTRAINT_TYPE='CHECK'");
             }
 
-            sb.Append($"AND TC.CONSTRAINT_SCHEMA='{this.ConnectionInfo.Database}'");
+            sb.Append($"AND TC.CONSTRAINT_SCHEMA={this.QuoteMetadataLiteral(this.ConnectionInfo.Database)}");
 
             sb.Append(this.GetFilterNamesCondition(filter, filter?.TableNames, "TC.TABLE_NAME"));
 
@@ -487,7 +487,7 @@ namespace DatabaseInterpreter.Core
 
             sb.Append($@"SELECT TABLE_SCHEMA AS `Schema`,TABLE_NAME AS `Name`, {(isSimpleMode ? "''" : createViewClause)} AS `Definition` 
                         FROM INFORMATION_SCHEMA.`VIEWS`
-                        WHERE TABLE_SCHEMA = '{this.ConnectionInfo.Database}'");
+                        WHERE TABLE_SCHEMA = {this.QuoteMetadataLiteral(this.ConnectionInfo.Database)}");
 
             sb.Append(this.GetFilterNamesCondition(filter, filter?.ViewNames, "TABLE_NAME"));
 
@@ -541,7 +541,7 @@ namespace DatabaseInterpreter.Core
                         p.`DATA_TYPE` AS `DataType`,p.`CHARACTER_MAXIMUM_LENGTH` AS `MaxLength`, p.`NUMERIC_PRECISION` AS `Precision`,p.`NUMERIC_SCALE` AS `Scale`,p.`ORDINAL_POSITION` AS `Order`,
                         CASE WHEN p.`PARAMETER_MODE` ='IN' THEN 0 ELSE 1 END AS `IsOutput`
                         FROM INFORMATION_SCHEMA.`PARAMETERS` p
-                        WHERE p.`PARAMETER_NAME` IS NOT NULL AND p.`SPECIFIC_SCHEMA` = '{this.ConnectionInfo.Database}'");
+                        WHERE p.`PARAMETER_NAME` IS NOT NULL AND p.`SPECIFIC_SCHEMA` = {this.QuoteMetadataLiteral(this.ConnectionInfo.Database)}");
 
             sb.Append(this.GetFilterNamesCondition(filter, routineNames, "p.`SPECIFIC_NAME`"));
 

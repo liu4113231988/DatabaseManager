@@ -28,7 +28,7 @@ namespace DatabaseInterpreter.Core
         /// <summary>逐行构造对象列表。</summary>
         public static async Task<List<T>> ReadObjectsAsync<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicProperties)] T>(
             DbConnection connection, string sql, Func<DbConnection, Task> openConnection = null,
-            IList<(string Name, object Value)> parameters = null, CancellationToken cancellationToken = default) where T : new()
+            IList<(string Name, object Value)> parameters = null, CancellationToken cancellationToken = default, int? commandTimeoutSeconds = null) where T : new()
         {
             var results = new List<T>();
 
@@ -39,6 +39,7 @@ namespace DatabaseInterpreter.Core
 
             using (DbCommand command = CreateCommand(connection, sql, parameters))
             {
+                if (commandTimeoutSeconds.HasValue) command.CommandTimeout = commandTimeoutSeconds.Value;
                 await EnsureOpenAsync(connection, openConnection, cancellationToken);
 
                 using (DbDataReader reader = await command.ExecuteReaderAsync(cancellationToken))

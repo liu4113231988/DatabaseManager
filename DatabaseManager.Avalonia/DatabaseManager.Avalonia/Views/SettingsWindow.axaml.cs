@@ -45,6 +45,8 @@ public partial class SettingsWindow : Window
         ChkDeleteConfirm.IsChecked = settings.RequireDeleteNameConfirmation;
         ChkAutoSaveSession.IsChecked = settings.AutoSaveSession;
         ChkDangerousConfirm.IsChecked = settings.ConfirmDangerousSql;
+        SelectByTag(CmbSqlCompletion, settings.SqlCompletionMode);
+        ChkSqlCompletionMetadata.IsChecked = settings.SqlCompletionReadMetadata;
         TxtMaxRows.Text = settings.QueryResultMaxRows.ToString(CultureInfo.InvariantCulture);
         TxtCommandTimeout.Text = settings.QueryCommandTimeoutSeconds.ToString(CultureInfo.InvariantCulture);
     }
@@ -88,6 +90,8 @@ public partial class SettingsWindow : Window
         settings.RequireDeleteNameConfirmation = ChkDeleteConfirm.IsChecked == true;
         settings.AutoSaveSession = ChkAutoSaveSession.IsChecked == true;
         settings.ConfirmDangerousSql = ChkDangerousConfirm.IsChecked == true;
+        settings.SqlCompletionMode = ReadTag(CmbSqlCompletion) ?? SqlCompletionModes.Automatic;
+        settings.SqlCompletionReadMetadata = ChkSqlCompletionMetadata.IsChecked == true;
         settings.QueryResultMaxRows = maxRows;
         settings.QueryCommandTimeoutSeconds = timeout;
         settings.Normalize();
@@ -100,6 +104,8 @@ public partial class SettingsWindow : Window
             return;
         }
         Saved = true;
+        foreach(var editor in global::DatabaseManager.Avalonia.Controls.SqlEditor.LiveInstances)
+            editor.NotifyCompletionSettingsChanged();
         Close();
     }
 

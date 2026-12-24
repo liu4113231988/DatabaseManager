@@ -78,6 +78,28 @@ internal static class SqlCompletionChecks
         Check(Context("SELECT d.| FROM (SELECT * FROM public.users JOIN public.orders ON true) d").Tables.Single().ProjectionParts?.Single().Sources?.Count==2,"Explicit JOIN wildcard preserves ordered sources.");
         Check(Context("WITH RECURSIVE r AS (SELECT * FROM r) SELECT r.| FROM r").Tables.Single().WildcardSource is null,"Recursive wildcard cannot resolve to a physical table.");
         var pg=DatabaseType.Postgres;
+        SqlCompletionContext? Lex(string s,DatabaseType dialect)=>SqlCompletion.Analyze(s.Remove(s.IndexOf('|'),1),s.IndexOf('|'),dialect);
+        Check(Lex("SELECT E'prefix\\' FROM public.fake f WHERE f.|' AS t",pg) is null,"PG E escape literal must not expose fake tables.");
+        Check(Lex("SELECT 'prefix\\' FROM fake f WHERE f.|' AS t",DatabaseType.MySql) is null,"MySQL mode-dependent escape is opaque.");
+        Check(Lex("SELECT 'prefix\\' FROM fake f WHERE f.|' AS t",pg) is null,"PG unknown standard_conforming_strings must fail closed.");
+        Check(Lex("SELECT 1; # SELECT f.| FROM fake f",DatabaseType.MySql) is null,"MySQL hash comment is opaque.");
+        Check(Lex("SELECT q'[it's FROM fake f WHERE f.|]' FROM dual",DatabaseType.Oracle) is null,"Oracle alternative quote is opaque.");
+        Check(Lex("SELECT E'prefix\\' ; text' AS literal; SELECT u.| FROM public.users u",pg)!.Tables.Single().Name=="users","PG escaped quote and semicolon preserve real statement.");
+        Check(Lex("SELECT a.| FROM dbo.alpha a\nGO 2 -- batch\nSELECT a.id FROM dbo.beta a",DatabaseType.SqlServer)!.Tables.Single().Name=="alpha","SQL Server GO isolates next batch.");
+        Check(Lex("SELECT a.id FROM dbo.alpha a\nGO\nSELECT a.| FROM dbo.beta a",DatabaseType.SqlServer)!.Tables.Single().Name=="beta","SQL Server GO isolates previous batch.");
+        Check(Lex("SELECT a.| FROM dbo.alpha a\nSELECT a.id FROM dbo.beta a",DatabaseType.SqlServer)!.Tables.Single().Name=="alpha","Consecutive T-SQL SELECTs stay isolated.");
+        Check(Lex("SELECT a.| FROM dbo.alpha a WHERE a.x='\nGO\n' UNION ALL SELECT b.id FROM dbo.beta b",DatabaseType.SqlServer)!.Tables.Single().Name=="alpha","Do not split GO in literal or SELECT in set operation.");
+        Check(Lex("SELECT a.| FROM #alpha a",DatabaseType.SqlServer)!.Tables.Single().Name=="#alpha","T-SQL temporary identifier is not MySQL comment.");
+        Check(Lex("SELECT a.| FROM dbo.alpha a\nUPDATE dbo.beta SET x=2",DatabaseType.SqlServer)!.Tables.Single().Name=="alpha","Next T-SQL DML cannot leak into prior SELECT.");
+        Check(Lex("SELECT $标签$ FROM fake f WHERE f.| $标签$",pg) is null,"Unicode dollar tag is opaque.");
+        Check(Lex("DELIMITER //\nSELECT f.| FROM fake f//",DatabaseType.MySql) is null,"Unknown client delimiter is fail-closed.");
+        foreach(string op in new[]{"IS DISTINCT FROM","IS NOT DISTINCT FROM"})
+        {
+            var predicate=Lex("SELECT u.id FROM public.users u JOIN public.orders o ON u.id "+op+" o.|",pg)!;
+            Check(!predicate.ExpectsTable&&predicate.ExpectsColumn&&predicate.Tables.Count==2&&SqlCompletion.ReferencesForQualifier(predicate,"o",pg).Single().Name=="orders","DISTINCT FROM is predicate not source.");
+            Check(Lex("SELECT * FROM public.users u WHERE u.id "+op+" |",pg)!.TriggerAtBoundary,"DISTINCT FROM operand triggers fields.");
+        }
+
         SqlCompletionContext Dialect(string sql,DatabaseType type)
             => SqlCompletion.Analyze(sql.Remove(sql.IndexOf('|'),1),sql.IndexOf('|'),type)!;
         string[]? Physical(SqlCompletionTable t)=>t.Name switch {"users"=>["name","id"],"orders"=>["id","amount"],_=>null};
@@ -217,6 +239,10 @@ internal static class SqlCompletionChecks
         Resolve("SELECT beta.public.users.|", SqlCompletion.Objects(roots, "server", "beta").Single());
         connection.Connection.DatabaseType = "MySql";
         Resolve("SELECT u.| FROM beta.users u", SqlCompletion.Objects(roots, "server", "beta").Single());
+        var otherCase=Table("case_only","public","BETA");
+        var exactCatalog=SqlCompletionCatalog.Build(roots,"server")!;
+        Check(exactCatalog.Objects("beta").All(n=>!ReferenceEquals(n,otherCase))&&exactCatalog.Objects("BETA").Single()==otherCase,"Never merge differently cased MySQL catalogs.");
+
         connection.Connection.DatabaseType = "Postgres";
         Resolve("SELECT u.| FROM (SELECT id FROM public.orders) u", null);
         Resolve("WITH users AS (SELECT id FROM public.orders) SELECT u.| FROM users u", null);

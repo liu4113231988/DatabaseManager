@@ -259,7 +259,14 @@ public class DefaultDbSchemaService : IDbSchemaService
         var saved=await _connectionService.GetConnectionByIdAsync(expected.Id,ct);
         if(saved is null || !ScheduleConnectionBinding.Matches(saved,expected.Id,ScheduleConnectionBinding.Capture(expected)))
             throw new InvalidOperationException("补全连接已变更，请刷新连接。");
-        if (string.IsNullOrWhiteSpace(database) || (ConnectionHelper.IsFileDatabase(ParseDatabaseType(saved.DatabaseType)) && !string.Equals(saved.Database,database,StringComparison.Ordinal)))
+        if(string.IsNullOrWhiteSpace(database))throw new InvalidOperationException("补全数据库为空。");
+        var dbType=ParseDatabaseType(saved.DatabaseType);
+        // These connection builders currently trim their database names;
+        // never silently connect completion to a different quoted catalog.
+        if(dbType is DatabaseType.Postgres or DatabaseType.KingbaseES or DatabaseType.MySql or DatabaseType.SqlServer &&
+            !string.Equals(database,database.Trim(),StringComparison.Ordinal))
+            throw new InvalidOperationException("补全数据库名称包含连接驱动会裁剪的首尾空白。");
+        if (string.IsNullOrWhiteSpace(database) || (ConnectionHelper.IsFileDatabase(dbType) && !string.Equals(saved.Database,database,StringComparison.Ordinal)))
             throw new InvalidOperationException("补全数据库与文件连接不匹配。");
         return saved.Clone();
     }
@@ -271,20 +278,26 @@ public class DefaultDbSchemaService : IDbSchemaService
         var interpreter=CreateInterpreter(connection,database);
         interpreter.Option.AllowSqlServerDefaultDatabaseFallback=false;
         interpreter.Option.ThrowExceptionWhenErrorOccurs=true;
+        interpreter.Option.MetadataCommandTimeoutSeconds=8;
+        interpreter.Option.MetadataCancellationToken=cancellationToken;
         var filter=new SchemaInfoFilter
         {
             Strict=true,Schema=schema,DatabaseObjectType=DatabaseObjectType.Table,
             TableNames=name is null?null:[name]
         };
-        var tables=await WaitWithTokenAsync(interpreter.GetTablesAsync(filter),cancellationToken);
+        var tables=await interpreter.GetTablesAsync(filter);
+        cancellationToken.ThrowIfCancellationRequested();
         filter.DatabaseObjectType=DatabaseObjectType.View;
         filter.ViewNames=name is null?null:[name];
-        var views=await WaitWithTokenAsync(interpreter.GetViewsAsync(filter),cancellationToken);
-        var comparison=ParseDatabaseType(connection.DatabaseType) is DatabaseType.Postgres or DatabaseType.KingbaseES or DatabaseType.Oracle or DatabaseType.DM
+        var views=await interpreter.GetViewsAsync(filter);
+        cancellationToken.ThrowIfCancellationRequested();
+        var dbType=ParseDatabaseType(connection.DatabaseType);
+        var comparison=dbType is DatabaseType.Postgres or DatabaseType.KingbaseES or DatabaseType.Oracle or DatabaseType.DM or DatabaseType.MySql
             ?StringComparison.Ordinal:StringComparison.OrdinalIgnoreCase;
         return tables.Cast<DatabaseObject>().Concat(views)
             .Where(o=>(schema is null || string.Equals(o.Schema,schema,comparison)) &&
-                (name is null || string.Equals(o.Name,name,comparison)))
+                (name is null || string.Equals(o.Name,name,comparison)) &&
+                (dbType!=DatabaseType.MySql || string.Equals(o.Schema,database,StringComparison.Ordinal)))
             .Select(o=>ToNode(o,database,schema)).ToArray();
     }
 
@@ -318,6 +331,8 @@ public class DefaultDbSchemaService : IDbSchemaService
         {
             interpreter.Option.AllowSqlServerDefaultDatabaseFallback=false;
             interpreter.Option.ThrowExceptionWhenErrorOccurs=true;
+            interpreter.Option.MetadataCommandTimeoutSeconds=8;
+            interpreter.Option.MetadataCancellationToken=cancellationToken;
         }
         var schema = tableOrView.Schema;
 
@@ -343,14 +358,26 @@ public class DefaultDbSchemaService : IDbSchemaService
             filter.IsForView = true;
         }
 
-        var schemaInfo = await WaitWithTokenAsync(interpreter.GetSchemaInfoAsync(filter), cancellationToken);
+        // Do not abandon the provider task: the shared completion budget owns its slot.
+        var schemaInfo = strictTarget ? await interpreter.GetSchemaInfoAsync(filter)
+            : await WaitWithTokenAsync(interpreter.GetSchemaInfoAsync(filter), cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
 
         List<DbObjectTreeNode> nodes = new();
 
         switch (childFolderType)
         {
             case DbObjectChildType.Column:
-                nodes.AddRange(schemaInfo.TableColumns
+                var columns=schemaInfo.TableColumns.AsEnumerable();
+                if(strictTarget)
+                {
+                    // This object is already resolved from the actual catalog, not
+                    // a user-typed name. Exact casing avoids merging case-distinct
+                    // objects in databases with case-sensitive collations.
+                    columns=columns.Where(c=>string.Equals(c.TableName,tableOrView.Name,StringComparison.Ordinal) &&
+                        string.Equals(c.Schema??string.Empty,schema??string.Empty,StringComparison.Ordinal));
+                }
+                nodes.AddRange(columns
                     .OrderBy(c => c.Order)
                     .Select(c => CreateChildNode(c, c.Name, GetColumnText(c), DbObjectChildType.Column)));
                 break;

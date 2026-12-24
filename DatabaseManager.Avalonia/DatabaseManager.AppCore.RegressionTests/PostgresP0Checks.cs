@@ -51,10 +51,46 @@ internal static class PostgresP0Checks
             await Run($"CREATE TABLE {schema}.parents(id integer PRIMARY KEY); INSERT INTO {schema}.parents VALUES(10),(20); CREATE TABLE {schema}.items(id integer PRIMARY KEY, parent_id integer REFERENCES {schema}.parents(id), name text, payload bytea); INSERT INTO {schema}.items VALUES(1,10,'alpha',decode('0102','hex'))");
             await Run($"CREATE TABLE {schema}.\"search.dot\" (name text, uid uuid, detail jsonb); INSERT INTO {schema}.\"search.dot\" VALUES ('literal%_','12345678-1234-1234-1234-123456789abc','{{\"x\":\"literal%_\"}}'), ('literalXX','12345678-1234-1234-1234-123456789abd','{{\"x\":\"literalXX\"}}')");
             var expectedProfile=connection.Clone();
+            if(Environment.GetEnvironmentVariable("DBM_TEST_TEMP_DATABASES")=="1")
+            {
+                string specialDb="dbm_cmp_"+Guid.NewGuid().ToString("N")+"'\\Quoted";
+                string quotedDb="\""+specialDb+"\"";
+                await Run($"CREATE DATABASE {quotedDb}");
+                try
+                {
+                    var specialBuilder=new NpgsqlConnectionStringBuilder(builder.ConnectionString){Database=specialDb};
+                    await using var specialConnection=new NpgsqlConnection(specialBuilder.ConnectionString);
+                    await specialConnection.OpenAsync();
+                    await using(var create=new NpgsqlCommand("CREATE TABLE public.\"name'\\value\"(actual_column int)",specialConnection))
+                        await create.ExecuteNonQueryAsync();
+                    var specialProfile=connection.Clone();specialProfile.Database=specialDb;
+                    var specialService=new DefaultDbSchemaService(new QueryExecutionChecks.Connections(specialProfile));
+                    var specialNode=(await specialService.GetCompletionObjectsAsync(specialProfile,specialDb,"public","name'\\value")).Single();
+                    Check((await specialService.GetCompletionColumnsAsync(specialProfile,specialDb,specialNode.DbObject!,false)).Select(c=>c.Name).SequenceEqual(new[]{"actual_column"}),"PG quoted database/catalog and table metadata.");
+                }
+                finally{await Run($"DROP DATABASE {quotedDb} WITH (FORCE)");}
+            }
+
             var discovered=await schemaService.GetCompletionObjectsAsync(expectedProfile,connection.Database,schema,"search.dot");
             Check(discovered.Count==1 && discovered[0].Name=="search.dot" && discovered[0].Schema==schema,"PG exact metadata discovery, including a dot-containing identifier.");
             var fields=await schemaService.GetCompletionColumnsAsync(expectedProfile,connection.Database,discovered[0].DbObject!,false);
             Check(fields.Select(c=>c.Name).Order().SequenceEqual(new[]{"detail","name","uid"}),"PG exact completion fields.");
+            // Two schemas differing only in case, with apostrophe/backslash
+            // in the quoted owner. No cross-owner column mixing is permitted.
+            string special=schema+"_'\\Case";
+            string other=special.ToLowerInvariant();
+            string Quote(string name)=>"\""+name.Replace("\"","\"\"")+"\"";
+            try
+            {
+                await Run($"CREATE SCHEMA {Quote(special)}; CREATE SCHEMA {Quote(other)}; CREATE TABLE {Quote(special)}.sample(exact_col int); CREATE TABLE {Quote(other)}.sample(wrong_col int)");
+                var specialNode=(await schemaService.GetCompletionObjectsAsync(expectedProfile,connection.Database,special,"sample")).Single();
+                var specialFields=await schemaService.GetCompletionColumnsAsync(expectedProfile,connection.Database,specialNode.DbObject!,false);
+                Check(specialFields.Select(c=>c.Name).SequenceEqual(new[]{"exact_col"}),"Quoted PG schema and strict column identity.");
+                var distinctSql=$"SELECT p.id FROM {schema}.parents p JOIN {schema}.items i ON p.id IS NOT DISTINCT FROM i.parent_id";
+                var distinctContext=DatabaseManager.AppCore.Common.SqlCompletion.Analyze(distinctSql,distinctSql.IndexOf("i.parent_id",StringComparison.Ordinal)+2,DatabaseInterpreter.Model.DatabaseType.Postgres)!;
+                Check(!distinctContext.ExpectsTable&&distinctContext.Tables.Count==2&&(await query.ExecuteStandaloneAsync(connection,distinctSql)).IsSuccess,"Actual PG DISTINCT FROM predicate agrees with completion.");
+            }
+            finally {await Run($"DROP SCHEMA IF EXISTS {Quote(special)} CASCADE; DROP SCHEMA IF EXISTS {Quote(other)} CASCADE");}
             Check((await schemaService.GetCompletionObjectsAsync(expectedProfile,connection.Database,schema,"missing_object")).Count==0,"No match must not introduce an unrelated object.");
             const string outerName="p";
             string correlatedSql=$"SELECT p.id FROM {schema}.parents p WHERE EXISTS (SELECT 1 FROM {schema}.items i WHERE p.id=i.parent_id)";
