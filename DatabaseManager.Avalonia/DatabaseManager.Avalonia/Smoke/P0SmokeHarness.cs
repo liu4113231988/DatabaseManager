@@ -425,7 +425,8 @@ public static class P0SmokeHarness
                 await Task.Delay(200);
                 window.FindControl<TextBox>("TxtName")!.Text = "更新计划";
                 ClickSchedule("重新绑定步骤连接");
-                var desktop = (global::Avalonia.Controls.ApplicationLifetimes.IClassicDesktopStyleApplicationLifetime)Application.Current!.ApplicationLifetime!;
+                if (Application.Current?.ApplicationLifetime is not global::Avalonia.Controls.ApplicationLifetimes.IClassicDesktopStyleApplicationLifetime desktop)
+                    throw new InvalidOperationException("UI smoke requires a classic desktop lifetime.");
                 var binding = desktop.Windows.Single(w => w.Title == "重新绑定步骤连接");
                 var bindingSource = binding.GetVisualDescendants().OfType<ComboBox>().Single();
                 if (bindingSource.SelectedItem is not null)

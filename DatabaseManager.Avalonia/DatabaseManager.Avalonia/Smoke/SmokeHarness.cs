@@ -58,7 +58,8 @@ public static class SmokeHarness
 
         var app = (App)Application.Current!;
         var services = app.Services ?? throw new InvalidOperationException("DI 容器未初始化。");
-        var lifetime = (IClassicDesktopStyleApplicationLifetime)app.ApplicationLifetime!;
+        if (app.ApplicationLifetime is not IClassicDesktopStyleApplicationLifetime lifetime)
+            throw new InvalidOperationException("UI smoke requires a classic desktop lifetime.");
         var main = lifetime.MainWindow as MainWindow
                    ?? throw new InvalidOperationException("主窗口未创建。");
 

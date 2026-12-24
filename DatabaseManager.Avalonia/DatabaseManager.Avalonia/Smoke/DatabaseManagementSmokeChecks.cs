@@ -17,7 +17,8 @@ internal static class DatabaseManagementSmokeChecks
 {
     public static async Task RunAsync(string output, MainWindowViewModel vm, IDbConnectionService connections, ConnectionItem fileConnection)
     {
-        var desktop = (IClassicDesktopStyleApplicationLifetime)Application.Current!.ApplicationLifetime!;
+        if (Application.Current?.ApplicationLifetime is not IClassicDesktopStyleApplicationLifetime desktop)
+            throw new InvalidOperationException("UI smoke requires a classic desktop lifetime.");
         var root = vm.ObjectsExplorer.FindConnectionNode("数据库切换测试")!;
         var node = new DbObjectTreeNode { Name = "report_db", NodeType = DbObjectTreeNodeType.Database, Parent = root };
         Task? action = null;
