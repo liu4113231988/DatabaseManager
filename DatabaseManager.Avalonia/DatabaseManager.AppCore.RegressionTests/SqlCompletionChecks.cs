@@ -32,6 +32,30 @@ internal static class SqlCompletionChecks
         Check(Context("SELECT * FROM public.users ORDER BY na|").ExpectsColumn, "ORDER BY expects columns.");
         Check(Context("SELECT * FROM public.users u, |").ExpectsTable, "Comma-separated FROM tables.");
 
+        Resolve("SELECT * FROM public.users u WHERE u.|",users);
+        Resolve("SELECT * FROM public.users AS u WHERE (u.na| IS NOT NULL)",users);
+        Resolve("SELECT * FROM public.users u JOIN public.orders o ON o.|",orders);
+        Resolve("SELECT * FROM public.users AS \"user alias\" WHERE \"user alias\".|",users);
+        Resolve("SELECT * FROM public.users u WHERE u.id IN (1,2) AND u.|",users);
+        Resolve("SELECT * FROM public.users u INTERSECT SELECT * FROM public.orders o WHERE o.|",orders);
+        Resolve("SELECT * FROM public.users u EXCEPT SELECT * FROM public.orders o WHERE o.|",orders);
+        Resolve("SELECT * FROM public.users u JOIN public.orders o ON true, public.\"Users\" t WHERE t.|",upper);
+        Check(Context("SELECT * FROM public.users u WHERE |").TriggerAtBoundary,"WHERE space must trigger contextual completion.");
+        Check(Context("SELECT * FROM public.users u JOIN public.orders o ON |").TriggerAtBoundary,"ON space must trigger contextual completion.");
+        Check(Context("SELECT * FROM public.users u JOIN public.orders o USING (id, |)").IsUsing &&
+            !Context("SELECT * FROM public.users u JOIN public.orders o USING (id, |)").ExpectsTable,"USING column list must not look like a new source.");
+        Check(Context("SELECT * FROM public.users WHERE id > |").TriggerAtBoundary,"Comparison-operator completion.");
+        Check(Context("UPDATE public.users u SET |").ExpectsColumn,"UPDATE SET fields.");
+        Check(Context("SELECT * FROM public.users GROUP BY |").ExpectsColumn &&
+            Context("SELECT * FROM public.users HAVING |").ExpectsColumn &&
+            Context("SELECT * FROM public.users ORDER BY |").ExpectsColumn,"Grouping/ordering fields.");
+        var cte=Context("WITH r AS (SELECT id, upper(name) AS label FROM public.orders) SELECT r.| FROM r");
+        Check(cte.Tables.Single().OutputColumns!.SequenceEqual(new[]{"id","label"}),"Named CTE projection.");
+        Check(Context("WITH r(a,b) AS (SELECT * FROM public.orders) SELECT r.| FROM r").Tables.Single().OutputColumns!.SequenceEqual(new[]{"a","b"}),"Explicit CTE output names.");
+        Check(Context("WITH r AS (SELECT id FROM public.orders) SELECT * FROM |").CommonTableNames!.Contains("r"),"CTE name candidate.");
+        Check(Context("SELECT s.| FROM (SELECT o.id, count(*) AS total FROM public.orders o GROUP BY o.id) s").Tables.Single().OutputColumns!.SequenceEqual(new[]{"id","total"}),"Derived table explicit projection.");
+        Check(Context("SELECT s.| FROM (SELECT * FROM public.orders) s").Tables.Single().OutputColumns!.Count==0,"Wildcard projection must remain unknown.");
+        Check(Context("SELECT s.| FROM (SELECT id,id FROM public.orders) s").Tables.Single().OutputColumns!.Count==0,"Duplicate derived names must not be guessed.");
         Resolve("SELECT u.na| FROM public.users AS u", users);
         Resolve("SELECT o.| FROM public.users u JOIN public.orders o ON u.id=o.id", orders);
         Resolve("SELECT u.| FROM public.users u; SELECT u.id FROM public.orders u", users);

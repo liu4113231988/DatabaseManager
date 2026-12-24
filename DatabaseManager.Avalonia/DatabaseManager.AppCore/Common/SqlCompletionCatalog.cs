@@ -12,6 +12,7 @@ public sealed class SqlCompletionCatalog
     private readonly DbObjectTreeNode _connection;
     private readonly DbObjectTreeNode[] _allObjects;
     private readonly Dictionary<string, DbObjectTreeNode[]> _objectsByDatabase;
+    private readonly Dictionary<(string Database,string? Schema,DatabaseType Type),bool> _completedScopes = new();
 
     private SqlCompletionCatalog(DbObjectTreeNode connection,
         DbObjectTreeNode[] allObjects, Dictionary<string, DbObjectTreeNode[]> objectsByDatabase)
@@ -66,6 +67,47 @@ public sealed class SqlCompletionCatalog
         if (string.IsNullOrWhiteSpace(database)) return _allObjects;
         return _objectsByDatabase.TryGetValue(database, out var objects)
             ? objects : Array.Empty<DbObjectTreeNode>();
+    }
+
+    /// <summary>Real database trees may contain unexpanded Schema/type folders.
+    /// A direct list of already loaded objects (used by independent editor fixtures) is complete for its known entries.</summary>
+    public bool IsScopeComplete(string database, string? schema, DatabaseType type)
+    {
+        var key=(database,schema,type);
+        if(_completedScopes.TryGetValue(key,out var result))return result;
+        return _completedScopes[key]=ReadScopeComplete(database,schema,type);
+    }
+
+    private bool ReadScopeComplete(string database,string? schema,DatabaseType type)
+    {
+        // Metadata completeness only depends on directory levels, never on
+        // individual tables, columns, indexes or other leaf descendants.
+        static IEnumerable<DbObjectTreeNode> Directories(DbObjectTreeNode node)
+        {
+            foreach(var child in node.Children)
+            {
+                if(child.NodeType is not (DbObjectTreeNodeType.Database or DbObjectTreeNodeType.Schema or DbObjectTreeNodeType.Folder))continue;
+                yield return child;
+                if(child.DatabaseObjectType is DatabaseObjectType.Table or DatabaseObjectType.View)continue;
+                foreach(var nested in Directories(child))yield return nested;
+            }
+        }
+        var databases=Directories(_connection).Where(n=>n.NodeType==DbObjectTreeNodeType.Database).ToArray();
+        if(databases.Length==0)return true;
+        var comparison=type is DatabaseType.Postgres or DatabaseType.KingbaseES?StringComparison.Ordinal:StringComparison.OrdinalIgnoreCase;
+        var db=databases.FirstOrDefault(n=>string.Equals(n.DatabaseName??n.Name,database,comparison));
+        if(db is null || !db.IsLoaded)return false;
+        var scopes=Directories(db).Where(n=>n.NodeType==DbObjectTreeNodeType.Schema).ToArray();
+        if(schema is not null)
+        {
+            var matches=scopes.Where(n=>string.Equals(n.Schema??n.Name,schema,comparison)).ToArray();
+            if(matches.Length>0 && matches.Any(n=>!n.IsLoaded))return false;
+        }
+        else if(scopes.Any(n=>!n.IsLoaded)) return false;
+        var folders=Directories(db).Where(n=>n.NodeType==DbObjectTreeNodeType.Folder &&
+            n.DatabaseObjectType is DatabaseObjectType.Table or DatabaseObjectType.View &&
+            (schema is null || string.Equals(n.Schema,schema,comparison))).ToArray();
+        return folders.Length>0 && folders.All(n=>n.IsLoaded);
     }
 
     /// <summary>在目录中定位 FROM/JOIN 引用的物理表；重名（无法消歧）时返回 null。</summary>

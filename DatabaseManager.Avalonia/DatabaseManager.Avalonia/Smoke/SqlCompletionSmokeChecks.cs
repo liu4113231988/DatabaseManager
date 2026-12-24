@@ -158,6 +158,43 @@ internal static class SqlCompletionSmokeChecks
             await Show("SELECT i| FROM public.users JOIN sales.users ON true");
             Accept("id", "sales.users.id");
             Check(textEditor.Text == "SELECT sales.users.id FROM public.users JOIN sales.users ON true", "Same-name tables must retain their schema qualification.");
+            await Show("SELECT * FROM public.users u WHERE u.|");
+            Check(Items().Any(c=>c.Text=="name"),"WHERE alias field completion.");
+            await Show("SELECT * FROM public.users u WHERE na|");
+            Check(Items().Any(c=>c.Text=="name"),"Unqualified WHERE field completion.");
+            await Show("SELECT * FROM public.users u JOIN public.table_001 t ON t.|");
+            Check(Items().Any(c=>c.Text=="name"),"JOIN ON alias completion.");
+            await Show("SELECT * FROM public.users AS \"User Alias\" WHERE \"User Alias\".|");
+            Check(Items().Any(c=>c.Text=="name"),"Quoted alias completion.");
+            Popup()?.Close();
+            editor.SqlText="SELECT * FROM public.users u WHERE";
+            textEditor.CaretOffset=textEditor.Text.Length;
+            textEditor.Focus();
+            textEditor.TextArea.RaiseEvent(new TextInputEventArgs{RoutedEvent=InputElement.TextInputEvent,Text=" "});
+            await WaitFor(()=>Items().Any(c=>c.Text=="name"));
+            Check(Items().Any(c=>c.Text=="u" && Equals(c.Content,"u.")),"WHERE whitespace triggers columns and alias.");
+            Accept("u","u.");
+            await WaitFor(()=>Items().Any(c=>c.Text=="name"));
+            Check(textEditor.Text.EndsWith("WHERE u.") && Items().All(c=>c.Text!="WHERE"),"Accept alias immediately opens fields.");
+            await Show("SELECT * FROM public.users u JOIN public.table_001 t USING (|)");
+            Check(Items().Select(c=>c.Text).Order().SequenceEqual(new[]{"id","name","order details"}),"USING common fields only.");
+            await Show("WITH r AS (SELECT id,name AS label FROM public.users) SELECT * FROM r t WHERE t.|");
+            Check(Items().Select(c=>c.Text).Order().SequenceEqual(new[]{"id","label"}),"CTE named output fields.");
+            await Show("SELECT * FROM (SELECT id AS item_id,name FROM public.users) t WHERE t.|");
+            Check(Items().Select(c=>c.Text).Order().SequenceEqual(new[]{"item_id","name"}),"Derived named output fields.");
+            await Show("SELECT * FROM (SELECT * FROM public.users) t WHERE t.|");
+            Check(Popup() is null,"Wildcard output is not guessed.");
+            schema.Reset();
+            await Show("SELECT * FROM public.unexpanded AS x WHERE x.|");
+            await WaitFor(()=>schema.ObjectCalls==1);
+            Check(Popup() is null,"Unknown table must not guess fields while exact metadata loads.");
+            schema.ObjectPending.SetResult(new[]{new DbObjectTreeNode{Name="unexpanded",Schema="public",DatabaseName="alpha",
+                NodeType=DbObjectTreeNodeType.DbObject,DatabaseObjectType=DatabaseObjectType.Table,DbObject=new Table{Name="unexpanded",Schema="public"}}});
+            await WaitFor(()=>schema.Calls==1);
+            schema.Pending.SetResult(new[]{Column("deferred_id")});
+            await WaitFor(()=>Items().Any(c=>c.Text=="deferred_id"));
+            await Show("SELECT * FROM public.unexpanded x WHERE x.def|");
+            Check(schema.ObjectCalls==1 && schema.Calls==1 && Items().Any(c=>c.Text=="deferred_id"),"Unexpanded object and its columns are cached.");
             await Show("-- SELECT u.|");
             Check(Popup() is null, "No completion in comments.");
             await Show("SELECT 'u.na|");
@@ -165,6 +202,7 @@ internal static class SqlCompletionSmokeChecks
 
             schema.Reset();
             await Show("SELECT x.| FROM public.lazy AS x");
+            await WaitFor(()=>schema.Calls==1);
             Check(schema.Calls == 1 && Popup() is null, "Column loading must be asynchronous and single-flight.");
             schema.Pending.SetResult(new[] { Column("lazy_id") });
             await WaitFor(() => Items().Any(c => c.Text == "lazy_id"));
@@ -245,7 +283,15 @@ internal static class SqlCompletionSmokeChecks
     {
         public TaskCompletionSource<IReadOnlyList<DbObjectTreeNode>> Pending { get; private set; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public int Calls { get; private set; }
-        public void Reset() { Pending = new(TaskCreationOptions.RunContinuationsAsynchronously); Calls = 0; }
+        public TaskCompletionSource<IReadOnlyList<DbObjectTreeNode>> ObjectPending { get; private set; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public int ObjectCalls { get; private set; }
+        public void Reset() { Pending = new(TaskCreationOptions.RunContinuationsAsynchronously); Calls = 0; ObjectPending=new(TaskCreationOptions.RunContinuationsAsynchronously); ObjectCalls=0; }
+        public Task<IReadOnlyList<DbObjectTreeNode>> GetCompletionObjectsAsync(ConnectionItem expected,string database,string? schema,string? name,CancellationToken ct=default)
+        {
+            if(name!="unexpanded") return Task.FromResult<IReadOnlyList<DbObjectTreeNode>>(Array.Empty<DbObjectTreeNode>());
+            Check(database=="alpha" && schema=="public","Exact object request must use the query target.");
+            ObjectCalls++; return ObjectPending.Task;
+        }
         public Task<IReadOnlyList<DbObjectTreeNode>> GetTableChildNodesAsync(string c, string db, DbObjectChildType kind, DatabaseObject table, bool view = false, CancellationToken ct = default)
         { Calls++; return Pending.Task; }
         public IReadOnlyList<string> GetSupportedDatabaseTypes() => new[] { "Postgres" };

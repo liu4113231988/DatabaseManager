@@ -253,6 +253,48 @@ public class DefaultDbSchemaService : IDbSchemaService
         return nodes;
     }
 
+    private async Task<ConnectionItem> VerifyCompletionProfileAsync(ConnectionItem expected,string database,CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(expected.Id)) throw new InvalidOperationException("未绑定补全连接。");
+        var saved=await _connectionService.GetConnectionByIdAsync(expected.Id,ct);
+        if(saved is null || !ScheduleConnectionBinding.Matches(saved,expected.Id,ScheduleConnectionBinding.Capture(expected)))
+            throw new InvalidOperationException("补全连接已变更，请刷新连接。");
+        if (string.IsNullOrWhiteSpace(database) || (ConnectionHelper.IsFileDatabase(ParseDatabaseType(saved.DatabaseType)) && !string.Equals(saved.Database,database,StringComparison.Ordinal)))
+            throw new InvalidOperationException("补全数据库与文件连接不匹配。");
+        return saved.Clone();
+    }
+
+    public async Task<IReadOnlyList<DbObjectTreeNode>> GetCompletionObjectsAsync(ConnectionItem expected,string database,
+        string? schema,string? name,CancellationToken cancellationToken=default)
+    {
+        var connection=await VerifyCompletionProfileAsync(expected,database,cancellationToken);
+        var interpreter=CreateInterpreter(connection,database);
+        interpreter.Option.AllowSqlServerDefaultDatabaseFallback=false;
+        interpreter.Option.ThrowExceptionWhenErrorOccurs=true;
+        var filter=new SchemaInfoFilter
+        {
+            Strict=true,Schema=schema,DatabaseObjectType=DatabaseObjectType.Table,
+            TableNames=name is null?null:[name]
+        };
+        var tables=await WaitWithTokenAsync(interpreter.GetTablesAsync(filter),cancellationToken);
+        filter.DatabaseObjectType=DatabaseObjectType.View;
+        filter.ViewNames=name is null?null:[name];
+        var views=await WaitWithTokenAsync(interpreter.GetViewsAsync(filter),cancellationToken);
+        var comparison=ParseDatabaseType(connection.DatabaseType) is DatabaseType.Postgres or DatabaseType.KingbaseES or DatabaseType.Oracle or DatabaseType.DM
+            ?StringComparison.Ordinal:StringComparison.OrdinalIgnoreCase;
+        return tables.Cast<DatabaseObject>().Concat(views)
+            .Where(o=>(schema is null || string.Equals(o.Schema,schema,comparison)) &&
+                (name is null || string.Equals(o.Name,name,comparison)))
+            .Select(o=>ToNode(o,database,schema)).ToArray();
+    }
+
+    public async Task<IReadOnlyList<DbObjectTreeNode>> GetCompletionColumnsAsync(ConnectionItem expected,string database,
+        DatabaseObject tableOrView,bool isView,CancellationToken cancellationToken=default)
+    {
+        var connection=await VerifyCompletionProfileAsync(expected,database,cancellationToken);
+        return await ReadTableChildNodesAsync(connection,database,DbObjectChildType.Column,tableOrView,isView,cancellationToken,true);
+    }
+
     public async Task<IReadOnlyList<DbObjectTreeNode>> GetTableChildNodesAsync(
         string connectionName,
         string databaseName,
@@ -265,7 +307,18 @@ public class DefaultDbSchemaService : IDbSchemaService
         if (connection is null)
             return new List<DbObjectTreeNode>();
 
+        return await ReadTableChildNodesAsync(connection,databaseName,childFolderType,tableOrView,isForView,cancellationToken,false);
+    }
+
+    private async Task<IReadOnlyList<DbObjectTreeNode>> ReadTableChildNodesAsync(ConnectionItem connection,string databaseName,
+        DbObjectChildType childFolderType,DatabaseObject tableOrView,bool isForView,CancellationToken cancellationToken,bool strictTarget)
+    {
         var interpreter = CreateInterpreter(connection, databaseName);
+        if(strictTarget)
+        {
+            interpreter.Option.AllowSqlServerDefaultDatabaseFallback=false;
+            interpreter.Option.ThrowExceptionWhenErrorOccurs=true;
+        }
         var schema = tableOrView.Schema;
 
         var filter = new SchemaInfoFilter

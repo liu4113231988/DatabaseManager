@@ -50,6 +50,12 @@ internal static class PostgresP0Checks
             await Run($"CREATE SCHEMA {schema}"); created = true;
             await Run($"CREATE TABLE {schema}.parents(id integer PRIMARY KEY); INSERT INTO {schema}.parents VALUES(10),(20); CREATE TABLE {schema}.items(id integer PRIMARY KEY, parent_id integer REFERENCES {schema}.parents(id), name text, payload bytea); INSERT INTO {schema}.items VALUES(1,10,'alpha',decode('0102','hex'))");
             await Run($"CREATE TABLE {schema}.\"search.dot\" (name text, uid uuid, detail jsonb); INSERT INTO {schema}.\"search.dot\" VALUES ('literal%_','12345678-1234-1234-1234-123456789abc','{{\"x\":\"literal%_\"}}'), ('literalXX','12345678-1234-1234-1234-123456789abd','{{\"x\":\"literalXX\"}}')");
+            var expectedProfile=connection.Clone();
+            var discovered=await schemaService.GetCompletionObjectsAsync(expectedProfile,connection.Database,schema,"search.dot");
+            Check(discovered.Count==1 && discovered[0].Name=="search.dot" && discovered[0].Schema==schema,"PG exact metadata discovery, including a dot-containing identifier.");
+            var fields=await schemaService.GetCompletionColumnsAsync(expectedProfile,connection.Database,discovered[0].DbObject!,false);
+            Check(fields.Select(c=>c.Name).Order().SequenceEqual(new[]{"detail","name","uid"}),"PG exact completion fields.");
+            Check((await schemaService.GetCompletionObjectsAsync(expectedProfile,connection.Database,schema,"missing_object")).Count==0,"No match must not introduce an unrelated object.");
             var dataSearch = await new DefaultFullDataSearchService().SearchAsync(connection,"literal%_",new FullDataSearchOptions {Database=connection.Database,Schema=schema});
             var match = dataSearch.Tables.SingleOrDefault(t=>t.TableName=="search.dot");
             Check(dataSearch.Error is null && match?.Error is null && match?.Rows.Count==1, "PG search must handle UUID/jsonb, wildcard text and dot-containing identifier");

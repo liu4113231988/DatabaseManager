@@ -6,7 +6,7 @@ internal static class QueryExecutionChecks
     public static async Task RunAsync()
     {
         var path = Path.Combine(Path.GetTempPath(), $"database-manager-query-{Guid.NewGuid():N}.db");
-        var connection = new ConnectionItem { Name = "Regression", DatabaseType = "Sqlite", Database = path };
+        var connection = new ConnectionItem { Id=Guid.NewGuid().ToString(), Name = "Regression", DatabaseType = "Sqlite", Database = path };
         var service = new DefaultQueryService(new Connections(connection));
         try
         {
@@ -14,6 +14,24 @@ internal static class QueryExecutionChecks
             Check(!await service.BeginTransactionAsync(connection.Name), "Disconnected connections cannot begin transactions.");
             service.NotifyConnected(connection.Name);
             await Execute("CREATE TABLE items (id INTEGER PRIMARY KEY, value INTEGER)");
+            await Execute("CREATE TABLE \"orders.with.dot\" (\"where value\" INTEGER); CREATE VIEW named_view AS SELECT id,value FROM items");
+            var schemaService=new DefaultDbSchemaService(new Connections(connection));
+            var expected=connection.Clone();
+            var discovered=await schemaService.GetCompletionObjectsAsync(expected,path,null,"orders.with.dot");
+            Check(discovered.Count==1 && discovered[0].Name=="orders.with.dot","SQLite exact completion object with dot in identifier.");
+            var fields=await schemaService.GetCompletionColumnsAsync(expected,path,discovered[0].DbObject!,false);
+            Check(fields.Select(c=>c.Name).SequenceEqual(new[]{"where value"}),"SQLite exact completion fields.");
+            var views=await schemaService.GetCompletionObjectsAsync(expected,path,null,"named_view");
+            Check(views.Count==1 && views[0].DatabaseObjectType==DatabaseInterpreter.Model.DatabaseObjectType.View,"SQLite exact completion view.");
+            Check((await schemaService.GetCompletionColumnsAsync(expected,path,views[0].DbObject!,true)).Select(c=>c.Name).Order().SequenceEqual(new[]{"id","value"}),"SQLite completion view fields.");
+            connection.Database=path+".other";
+            try
+            {
+                bool rejected=false;
+                try { await schemaService.GetCompletionObjectsAsync(expected,path,null,null); } catch(InvalidOperationException){rejected=true;}
+                Check(rejected && !File.Exists(connection.Database),"Changed file profile must fail closed before metadata access.");
+            }
+            finally { connection.Database=path; }
             var inserted = await Execute("INSERT INTO items VALUES (1, 10), (2, 20)");
             Check(inserted.IsNonQuery && inserted.RowCount == 2, "INSERT must report two affected rows.");
             Check(await service.BeginTransactionAsync(connection.Name), "Transaction should begin.");
