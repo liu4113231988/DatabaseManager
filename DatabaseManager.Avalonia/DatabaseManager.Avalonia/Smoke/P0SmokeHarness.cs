@@ -62,6 +62,73 @@ public static class P0SmokeHarness
                         throw new InvalidOperationException("Diagnosis result columns did not render their bound values.");
                     return Task.CompletedTask;
                 });
+            // Open every database-menu child using the actual MainWindow click handler.
+            var menuSchema = new DefaultDbSchemaService(connections);
+            var menuVm = new MainWindowViewModel(menuSchema, connections, query, new DefaultDataEditService(connections),
+                new ObjectsExplorerViewModel(menuSchema), new QueryEditorViewModel(query));
+            var menuShell = new MainWindow { DataContext = menuVm };
+            menuShell.Show();
+            try
+            {
+                await Task.Delay(300);
+                var menu = menuShell.GetVisualDescendants().OfType<Menu>()
+                    .SelectMany(m => m.Items.OfType<MenuItem>()).Single(m => Equals(m.Header, "数据库"));
+                var expected = new[] { typeof(ConvertWindow), typeof(SchemaCompareWindow), typeof(DataCompareWindow), typeof(DiagnoseWindow),
+                    typeof(OptimizeWindow), typeof(DependencyWindow), typeof(StatisticWindow), typeof(IndexFragmentationWindow),
+                    typeof(BackupWindow), typeof(ExportWindow), typeof(ImportWindow) };
+                var children = menu.Items.OfType<MenuItem>().ToArray();
+                if (children.Length != expected.Length) throw new InvalidOperationException("Database menu coverage matrix is out of date.");
+                var desktop = (Application.Current?.ApplicationLifetime as global::Avalonia.Controls.ApplicationLifetimes.IClassicDesktopStyleApplicationLifetime)
+                    ?? throw new InvalidOperationException("Desktop lifetime missing.");
+                for (int i=0;i<children.Length;i++)
+                {
+                    children[i].RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+                    using var wait = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+                    Window? modal = null;
+                    while ((modal = desktop.Windows.FirstOrDefault(w => w.Owner == menuShell && w.IsVisible)) is null)
+                        await Task.Delay(30,wait.Token);
+                    if (modal.GetType() != expected[i]) throw new InvalidOperationException($"Wrong menu child {children[i].Header}: {modal.GetType().Name}.");
+                    Console.WriteLine($"Database menu: {children[i].Header} → {modal.GetType().Name}");
+                    modal.Close(); await Task.Delay(50);
+                }
+            }
+            finally { menuShell.Close(); }
+
+            // Actual selection and confirmation path: row selection must never mean all indexes.
+            var indexTarget = new ConnectionItem { Id="dbmenu-index-a", Name="索引夹具", DatabaseType="Postgres", Server="fixture-only", Database="db_a" };
+            var secondTarget = indexTarget.Clone(); secondTarget.Id="dbmenu-index-b"; secondTarget.Database="db_b";
+            var indexProfiles = new FixtureConnections(indexTarget, secondTarget);
+            var indexFixture = new MenuIndexFixture();
+            var indexVm = new IndexFragmentationViewModel(indexProfiles, indexFixture);
+            var indexWindow = new IndexFragmentationWindow(indexVm);
+            await Capture(indexWindow, "index-selection", verify: async () =>
+            {
+                indexWindow.FindControl<ComboBox>("ComboConnection")!.SelectedItem=indexTarget;
+                await indexVm.AnalyzeCommand.ExecuteAsync(null);
+                await Task.Delay(80);
+                var grid=indexWindow.GetVisualDescendants().OfType<DataGrid>().Single();
+                if (indexVm.Results.Count!=2 || indexVm.Results.Any(x=>x.IsSelected) || grid.GetVisualDescendants().OfType<CheckBox>().Count()<2)
+                    throw new InvalidOperationException("The index grid must expose actual checkboxes and no implicit bulk selection.");
+                grid.SelectedIndex=1; await Task.Delay(80);
+                if (indexVm.SelectedResult?.IndexName!="ix_second") throw new InvalidOperationException($"Grid selection not propagated: {indexVm.SelectedResult?.IndexName ?? "none"}");
+                var button=indexWindow.GetVisualDescendants().OfType<Button>().Single(b=>Equals(b.Content,"重建选中索引"));
+                if (!button.IsEnabled || button.Command is null || !button.Command.CanExecute(button.CommandParameter)) throw new InvalidOperationException("Rebuild button must have an active command.");
+                button.Command.Execute(button.CommandParameter);
+                await Task.Delay(150);
+                var desktop=Application.Current?.ApplicationLifetime as global::Avalonia.Controls.ApplicationLifetimes.IClassicDesktopStyleApplicationLifetime;
+                var confirm=desktop!.Windows.SingleOrDefault(w=>w.Title=="确认索引整理") ?? throw new InvalidOperationException($"Index confirmation not shown: {indexVm.StatusMessage}, busy={indexVm.IsBusy}, selection={indexVm.SelectedResult?.IndexName ?? "none"}");
+                var text=string.Join("\n",confirm.GetVisualDescendants().OfType<TextBlock>().Select(b=>b.Text));
+                if (!text.Contains("ix_second") || text.Contains("ix_first")) throw new InvalidOperationException("Confirmation must name only the selected index.");
+                confirm.GetVisualDescendants().OfType<Button>().Single(b=>Equals(b.Content,"是")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                await Task.Delay(100);
+                if (!indexFixture.Rebuilt.SequenceEqual(new[]{"ix_second"}) || indexVm.Results.Count!=0)
+                    throw new InvalidOperationException("Only the selected row may be rebuilt, followed by invalidation.");
+                await indexVm.AnalyzeCommand.ExecuteAsync(null);
+                indexWindow.FindControl<ComboBox>("ComboConnection")!.SelectedItem=secondTarget;
+                await indexVm.RebuildCommand.ExecuteAsync(null);
+                if (indexVm.Results.Count!=0 || indexFixture.Rebuilt.Count!=1)
+                    throw new InvalidOperationException("Switching databases must invalidate all old index rows.");
+            });
             await SqlCompletionSmokeChecks.RunAsync(output);
             var templateVm = new TemplateManagerViewModel(new DatabaseManager.AppCore.Templating.DefaultTemplateStore(), new DatabaseManager.AppCore.Templating.TemplateEngine());
             await Capture(new TemplateManagerWindow(templateVm), "sql-template-manager", null, async () =>
@@ -786,6 +853,17 @@ public static class P0SmokeHarness
             Columns = new[] { "QUERY PLAN" }, Rows = new[] { new[] { "[{\"Plan\":{\"Node Type\":\"Index Scan\",\"Relation Name\":\"sample\",\"Total Cost\":8.2,\"Actual Total Time\":0.03}}]" } },
         });
     }
+    private sealed class MenuIndexFixture : IIndexFragmentationService
+    {
+        public List<string> Rebuilt { get; } = [];
+        public Task<IReadOnlyList<IndexFragmentationItem>> GetIndexFragmentationsAsync(ConnectionItem c, IProgress<string>? p=null,CancellationToken ct=default)
+            => Task.FromResult<IReadOnlyList<IndexFragmentationItem>>([new(new DatabaseManager.Core.Model.IndexFragmentation{Schema="main",TableName="sample",IndexName="ix_first"},c.Database),new(new DatabaseManager.Core.Model.IndexFragmentation{Schema="main",TableName="sample",IndexName="ix_second"},c.Database)]);
+        public Task<IReadOnlyList<IndexRebuildResult>> RebuildIndexesAsync(ConnectionItem c,IReadOnlyList<IndexFragmentationItem> rows,CancellationToken ct=default)
+        {
+            Rebuilt.AddRange(rows.Select(r=>r.IndexName));
+            return Task.FromResult<IReadOnlyList<IndexRebuildResult>>(rows.Select(r=>new IndexRebuildResult(r.Schema,r.TableName,r.IndexName,true,"fixture")).ToArray());
+        }
+    }
     private sealed class FixtureConnections(ConnectionItem item, params ConnectionItem[] otherItems) : IDbConnectionService
     {
         public TaskCompletionSource? ReadGate { get; init; }
@@ -796,7 +874,7 @@ public static class P0SmokeHarness
             return [.. otherItems, item];
         }
         public IReadOnlyList<ConnectionItem> GetConnections(string type) => GetConnections();
-        public ConnectionItem? GetConnectionById(string id) => item;
+        public ConnectionItem? GetConnectionById(string id) => new[]{item}.Concat(otherItems).FirstOrDefault(c=>c.Id==id);
         public async Task<IReadOnlyList<ConnectionItem>> GetConnectionsAsync(CancellationToken cancellationToken = default)
         {
             if (ReadGate is not null)

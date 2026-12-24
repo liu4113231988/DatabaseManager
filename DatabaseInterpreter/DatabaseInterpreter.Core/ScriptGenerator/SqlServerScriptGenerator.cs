@@ -312,7 +312,7 @@ REFERENCES {this.GetQuotedDbObjectNameWithSchema(foreignKey.ReferencedSchema, fo
         {
             string tableName = this.GetQuotedDbObjectNameWithSchema(index.Schema, index.TableName);
 
-            return new AlterDbObjectScript<TableIndex>($"ALTER INDEX {index.Name} ON {tableName} REBUILD;");
+            return new AlterDbObjectScript<TableIndex>($"ALTER INDEX {this.GetQuotedString(index.Name)} ON {tableName} REBUILD;");
         }
 
         #endregion

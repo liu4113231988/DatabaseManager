@@ -23,6 +23,14 @@ public partial class ImportViewModel : ToolViewModelBase
     /// <summary>快速切换连接时，淘汰过期的异步加载结果（竞态防护）。</summary>
     private int _loadTableVersion;
     private int _previewVersion;
+    private (string Path, long Length, DateTime Modified)? _previewFile;
+    private bool _closed;
+    public void Close() { _closed = true; _previewVersion++; CancelConnectionRefresh(); }
+    private static (string Path, long Length, DateTime Modified)? ReadFileStamp(string path)
+    {
+        try { var f = new FileInfo(path); return f.Exists ? (f.FullName, f.Length, f.LastWriteTimeUtc) : null; }
+        catch (Exception) { return null; }
+    }
     private sealed record ImportTarget(string Id, string Route, string Database, string? Schema, string? Table);
     private ImportTarget? _requested;
 
@@ -258,7 +266,7 @@ public partial class ImportViewModel : ToolViewModelBase
         PreviewColumns.Clear();
         PreviewRows.Clear();
         ColumnMappings.Clear();
-        HasPreview = false;
+        HasPreview = false; _previewFile = null;
 
         string path = FilePath;
         if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
@@ -267,13 +275,15 @@ public partial class ImportViewModel : ToolViewModelBase
             return;
         }
 
+        var stamp = ReadFileStamp(path);
         bool hasHeader = FirstRowIsColumnName;
         string encoding = SelectedEncoding;
         IsPreviewLoading = true;
         try
         {
             var preview = await Task.Run(() => _exportImportService.PreviewFileAsync(path, hasHeader, encoding));
-            if (version != _previewVersion) return;
+            if (version != _previewVersion || _closed) return;
+            if (stamp is null || stamp != ReadFileStamp(path)) { StatusMessage = "文件已变化，请重新预览。"; return; }
 
             if (!preview.IsSuccess)
             {
@@ -285,6 +295,7 @@ public partial class ImportViewModel : ToolViewModelBase
             PreviewRows.ReplaceRange(preview.SampleRows.Select(row => new DataRowItem(row)).ToList());
 
             HasPreview = PreviewColumns.Count > 0;
+            if (HasPreview) _previewFile = stamp;
 
             // 按文件真实表头自动匹配映射。
             if (UseColumnMapping && HasPreview)
@@ -368,6 +379,7 @@ public partial class ImportViewModel : ToolViewModelBase
     [RelayCommand]
     private async Task ImportAsync()
     {
+        if (IsBusy || _closed) return;
         if (IsTablesLoading)
         {
             StatusMessage = "正在加载表列表，请稍候。";
@@ -397,6 +409,10 @@ public partial class ImportViewModel : ToolViewModelBase
             StatusMessage = "正在读取文件列，请稍候。";
             return;
         }
+
+        var fileStamp = ReadFileStamp(FilePath);
+        if (fileStamp is null || (UseColumnMapping && (!HasPreview || _previewFile != fileStamp)))
+        { StatusMessage = "导入文件已变化或未完成预览，请重新预览并确认列映射。"; return; }
 
         // Freeze explicit mappings before the worker starts, and never fall back to auto-mapping.
         IReadOnlyList<ColumnMappingItem>? mappings = null;
@@ -437,6 +453,18 @@ public partial class ImportViewModel : ToolViewModelBase
             { IsBusy = false; StatusMessage = "目标表或连接配置已变更，不会导入。请重新打开目标。"; return; }
             connection = saved.Clone(); connection.Database = target.Database;
         }
+        else
+        {
+            ConnectionItem? saved;
+            try { saved = string.IsNullOrWhiteSpace(connection.Id) ? null : await _connectionService.GetConnectionByIdAsync(connection.Id); }
+            catch (Exception) { IsBusy = false; StatusMessage = "无法核对已保存的连接，不会导入。"; return; }
+            if (saved is null || !connection.HasSameExecutionTarget(saved))
+            { IsBusy = false; StatusMessage = "连接配置已变更，请重新选择目标。"; return; }
+            connection = saved.Clone();
+        }
+        if (_closed || !ReferenceEquals(selected, SelectedConnection) || !ReferenceEquals(table, SelectedTable) ||
+            !Tables.Contains(table) || ReadFileStamp(filePath) != fileStamp || !string.Equals(FilePath, filePath, StringComparison.Ordinal))
+        { IsBusy = false; StatusMessage = "目标或导入文件已变更，未执行。"; return; }
         StatusMessage = string.Empty;
         Logs.Clear(); ErrorRows.Clear(); HasErrors = false;
 

@@ -1385,7 +1385,7 @@ namespace DatabaseInterpreter.Core
         {
             if (filter != null && !string.IsNullOrEmpty(filter.Schema))
             {
-                return $"AND {columnName}='{filter.Schema}'";
+                return $"AND {columnName}={QuoteMetadataLiteral(filter.Schema)}";
             }
 
             return string.Empty;
@@ -1395,12 +1395,24 @@ namespace DatabaseInterpreter.Core
         {
             if (filter != null && names != null && names.Any())
             {
-                string strNames = StringHelper.GetSingleQuotedString(names);
+                string strNames = string.Join(",", names.Select(QuoteMetadataLiteral));
 
                 return $"AND {columnName} IN ({strNames})";
             }
 
             return string.Empty;
+        }
+
+        protected string QuoteMetadataLiteral(string value)
+        {
+            value ??= "";
+            var escaped = value.Replace("'", "''");
+            // MySQL SQL modes disagree on backslash escapes; a UTF-8 hex literal has no such ambiguity.
+            if (DatabaseType == DatabaseType.MySql)
+                return $"CONVERT(X'{Convert.ToHexString(System.Text.Encoding.UTF8.GetBytes(value))}' USING utf8mb4)";
+            if (DatabaseType is DatabaseType.Postgres or DatabaseType.KingbaseES)
+                return "E'" + escaped.Replace("\\", "\\\\") + "'";
+            return (DatabaseType == DatabaseType.SqlServer ? "N'" : "'") + escaped + "'";
         }
 
         protected string GetExcludeBuiltinDbNamesCondition(string columnName, bool isFirstCondition = true)

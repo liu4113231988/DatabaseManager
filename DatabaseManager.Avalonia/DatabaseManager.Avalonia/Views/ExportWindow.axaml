@@ -53,7 +53,7 @@
                         </StackPanel>
                         <StackPanel Orientation="Horizontal" Spacing="4">
                             <TextBlock Text="起始页：" VerticalAlignment="Center" FontSize="12"
-                                       ToolTip.Tip="大于 1 时跳过前面的页从该页续传导出（CSV/Excel 全量导出）" />
+                                       ToolTip.Tip="大于 1 时跳过前面的页从该页另存剩余数据，不追加原文件" />
                             <TextBox Text="{Binding StartPageNumber}" Width="60" VerticalContentAlignment="Center" FontSize="12" />
                         </StackPanel>
                     </StackPanel>

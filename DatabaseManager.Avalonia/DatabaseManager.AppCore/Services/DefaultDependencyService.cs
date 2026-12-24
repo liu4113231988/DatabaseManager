@@ -28,22 +28,39 @@ public class DefaultDependencyService : IDependencyService
 
             var interpreter = DbInterpreterHelper.GetDbInterpreter(
                 dbType, ConnectionHelper.ToConnectionInfo(connection),
-                new DbInterpreterOption { ObjectFetchMode = DatabaseObjectFetchMode.Simple });
+                new DbInterpreterOption { ObjectFetchMode = DatabaseObjectFetchMode.Simple, ThrowExceptionWhenErrorOccurs = true, AllowSqlServerDefaultDatabaseFallback = false });
 
             var dbObject = CreateDatabaseObject(objectType, schema, objectName);
+            using var metadataConnection = interpreter.CreateConnection();
+            IEnumerable<DatabaseObject> candidates = dbObject switch
+            {
+                Table => await interpreter.GetTablesAsync(metadataConnection, new SchemaInfoFilter { Schema = schema, TableNames = [objectName] }),
+                View => await interpreter.GetViewsAsync(metadataConnection, new SchemaInfoFilter { Schema = schema, ViewNames = [objectName] }),
+                Function => await interpreter.GetFunctionsAsync(metadataConnection, new SchemaInfoFilter { Schema = schema, FunctionNames = [objectName] }),
+                Procedure => await interpreter.GetProceduresAsync(metadataConnection, new SchemaInfoFilter { Schema = schema, ProcedureNames = [objectName] }),
+                _ => throw new NotSupportedException(objectType)
+            };
+            var matches = candidates.Where(c => c.Name == objectName &&
+                (string.IsNullOrWhiteSpace(schema) || c.Schema == schema)).Take(2).ToArray();
+            if (matches.Length != 1)
+                throw new InvalidOperationException(matches.Length == 0 ? "未找到指定对象，请核对 Schema、名称和类型。"
+                    : "存在多个同名对象或重载，请明确唯一对象后再分析。");
+            dbObject = matches[0];
+            cancellationToken.ThrowIfCancellationRequested();
 
             var fetcher = new DepencencyFetcher(interpreter);
 
             var usages = await fetcher.Fetch(dbObject, dependOnThis);
+            cancellationToken.ThrowIfCancellationRequested();
 
             // 语义修正：
-            // dependOnThis = true  → 查询「哪些对象依赖于此对象」，结果展示引用方（RefObject 侧）。
-            // dependOnThis = false → 查询「此对象依赖于哪些对象」，结果展示被引用方（Object 侧）。
+            // dependOnThis = true  → 查询「哪些对象依赖于此对象」，结果展示引用方（Object 侧）。
+            // dependOnThis = false → 查询「此对象依赖于哪些对象」，结果展示被引用方（RefObject 侧）。
             var nodes = usages
                 .Select(u => new DependencyNode(
-                    dependOnThis ? u.RefObjectType : u.ObjectType,
-                    dependOnThis ? u.RefObjectSchema : u.ObjectSchema,
-                    dependOnThis ? u.RefObjectName : u.ObjectName))
+                    dependOnThis ? u.ObjectType : u.RefObjectType,
+                    dependOnThis ? u.ObjectSchema : u.RefObjectSchema,
+                    dependOnThis ? u.ObjectName : u.RefObjectName))
                 .Where(n => !string.IsNullOrWhiteSpace(n.ObjectName))
                 .GroupBy(n => (n.ObjectType, n.Schema, n.ObjectName))
                 .Select(g => g.First())

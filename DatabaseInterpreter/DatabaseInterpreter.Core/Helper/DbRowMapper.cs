@@ -6,6 +6,7 @@ using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Linq;
 using System.Reflection;
+using System.Threading;
 using System.Threading.Tasks;
 
 namespace DatabaseInterpreter.Core
@@ -27,7 +28,7 @@ namespace DatabaseInterpreter.Core
         /// <summary>逐行构造对象列表。</summary>
         public static async Task<List<T>> ReadObjectsAsync<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicProperties)] T>(
             DbConnection connection, string sql, Func<DbConnection, Task> openConnection = null,
-            IList<(string Name, object Value)> parameters = null) where T : new()
+            IList<(string Name, object Value)> parameters = null, CancellationToken cancellationToken = default) where T : new()
         {
             var results = new List<T>();
 
@@ -38,13 +39,13 @@ namespace DatabaseInterpreter.Core
 
             using (DbCommand command = CreateCommand(connection, sql, parameters))
             {
-                await EnsureOpenAsync(connection, openConnection);
+                await EnsureOpenAsync(connection, openConnection, cancellationToken);
 
-                using (DbDataReader reader = await command.ExecuteReaderAsync())
+                using (DbDataReader reader = await command.ExecuteReaderAsync(cancellationToken))
                 {
                     MapEntry[] plan = BuildPlan(typeof(T), reader);
 
-                    while (await reader.ReadAsync())
+                    while (await reader.ReadAsync(cancellationToken))
                     {
                         results.Add(ReadObject<T>(reader, plan));
                     }
@@ -114,7 +115,7 @@ namespace DatabaseInterpreter.Core
         /// <summary>执行非查询命令（替代 Dapper 的 <c>ExecuteAsync</c>）。</summary>
         public static async Task<int> ExecuteNonQueryAsync(DbConnection connection, string sql,
             Func<DbConnection, Task> openConnection = null, IList<(string Name, object Value)> parameters = null,
-            DbTransaction transaction = null)
+            DbTransaction transaction = null, CancellationToken cancellationToken = default)
         {
             using (DbCommand command = CreateCommand(connection, sql, parameters))
             {
@@ -123,9 +124,9 @@ namespace DatabaseInterpreter.Core
                     command.Transaction = transaction;
                 }
 
-                await EnsureOpenAsync(connection, openConnection);
-
-                return await command.ExecuteNonQueryAsync();
+                await EnsureOpenAsync(connection, openConnection, cancellationToken);
+                cancellationToken.ThrowIfCancellationRequested();
+                return await command.ExecuteNonQueryAsync(cancellationToken);
             }
         }
 
@@ -146,7 +147,7 @@ namespace DatabaseInterpreter.Core
             return command;
         }
 
-        private static async Task EnsureOpenAsync(DbConnection connection, Func<DbConnection, Task> openConnection)
+        private static async Task EnsureOpenAsync(DbConnection connection, Func<DbConnection, Task> openConnection, CancellationToken cancellationToken = default)
         {
             if (connection.State == ConnectionState.Closed)
             {
@@ -156,7 +157,7 @@ namespace DatabaseInterpreter.Core
                 }
                 else
                 {
-                    await connection.OpenAsync();
+                    await connection.OpenAsync(cancellationToken);
                 }
             }
         }

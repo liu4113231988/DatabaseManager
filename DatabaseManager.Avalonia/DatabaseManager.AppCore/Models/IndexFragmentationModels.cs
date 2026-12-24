@@ -25,7 +25,7 @@ public partial class IndexFragmentationItem : ObservableObject
 
     /// <summary>UI 多选是否勾选。</summary>
     [ObservableProperty]
-    private bool _isSelected = true;
+    private bool _isSelected;
 
     /// <summary>展示用表名（含 Schema）。</summary>
     public string DisplayTableName =>

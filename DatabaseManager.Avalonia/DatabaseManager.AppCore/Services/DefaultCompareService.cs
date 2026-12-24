@@ -551,7 +551,7 @@ public class DefaultCompareService : ICompareService
             ScriptOutputMode = GenerateScriptOutputMode.WriteToString,
             SortObjectsByReference = true,
             GetTableAllObjects = true,
-            ThrowExceptionWhenErrorOccurs = true,
+            ThrowExceptionWhenErrorOccurs = true, AllowSqlServerDefaultDatabaseFallback = false,
             QuoteAndQualifyExportIdentifiers = true,
             TreatBytesAsHexStringForFile = true,
         };
@@ -595,7 +595,7 @@ public class DefaultCompareService : ICompareService
             ScriptOutputMode = GenerateScriptOutputMode.WriteToString,
             SortObjectsByReference = true,
             GetTableAllObjects = objectType.HasFlag(DatabaseObjectType.Table),
-            ThrowExceptionWhenErrorOccurs = true,
+            ThrowExceptionWhenErrorOccurs = true, AllowSqlServerDefaultDatabaseFallback = false,
         };
 
         return DbInterpreterHelper.GetDbInterpreter(dbType, connectionInfo, option);

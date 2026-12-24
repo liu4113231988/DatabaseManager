@@ -90,6 +90,18 @@ public class DefaultExportImportService : IExportImportService
         {
             cancellationToken.ThrowIfCancellationRequested();
             string destination = Path.GetFullPath(filePath);
+            if (ConnectionHelper.IsFileDatabase(ConnectionHelper.ParseDatabaseType(connection.DatabaseType)) &&
+                !string.IsNullOrWhiteSpace(connection.Database) && connection.Database != ":memory:")
+            {
+                var source = Path.GetFullPath(connection.Database);
+                var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+                if (new[] { source, source+"-wal", source+"-shm", source+"-journal", source+".wal" }.Any(protectedPath => string.Equals(protectedPath, destination, comparison)))
+                    throw new InvalidOperationException("不能将导出文件写入源数据库或其日志文件。");
+            }
+            var original = new FileInfo(destination);
+            (long Length, DateTime Modified)? originalStamp = original.Exists ? (original.Length, original.LastWriteTimeUtc) : null;
+            if (startPageNumber > 1 && original.Exists)
+                throw new InvalidOperationException("从指定页导出的只是剩余数据，请另存新文件。");
             // Keeping the staging file alongside the destination makes the final replacement
             // a rename on the same volume, not a copy that can leave a partial output.
             stagingPath = Path.Combine(Path.GetDirectoryName(destination)!,
@@ -172,7 +184,11 @@ public class DefaultExportImportService : IExportImportService
             if (exportResult.IsOK)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                File.Move(stagingPath, destination, overwrite: true);
+                var current = new FileInfo(destination);
+                (long Length, DateTime Modified)? currentStamp = current.Exists ? (current.Length, current.LastWriteTimeUtc) : null;
+                if (currentStamp != originalStamp)
+                    throw new IOException("导出目标文件在写入过程中发生变化，已保留现有文件。");
+                File.Move(stagingPath, destination, overwrite: originalStamp.HasValue);
                 result.IsSuccess = true;
                 result.FilePath = filePath;
                 result.Message = $"导出成功：{filePath}";
@@ -395,6 +411,8 @@ public class DefaultExportImportService : IExportImportService
         {
             ObjectFetchMode = DatabaseObjectFetchMode.Simple,
             ShowTextForGeometry = true,
+            AllowSqlServerDefaultDatabaseFallback = false,
+            ThrowExceptionWhenErrorOccurs = true,
         };
 
         return DbInterpreterHelper.GetDbInterpreter(dbType, connectionInfo, option);

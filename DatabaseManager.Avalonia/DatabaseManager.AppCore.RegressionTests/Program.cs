@@ -162,6 +162,7 @@ static class Program
 
     private static int Main()
     {
+        if (Environment.GetEnvironmentVariable("DBM_TEST_DATABASE_MENU_ONLY") == "1") { DatabaseMenuChecks.RunAsync().GetAwaiter().GetResult(); return 0; }
         if (Environment.GetEnvironmentVariable("DBM_TEST_TRANSLATION_ONLY") == "1")
         {
             TranslationChecks.Run();
@@ -225,6 +226,7 @@ static class Program
         ObjectTreeFilterPerformanceChecks.Run();
         SecondaryPerformanceChecks.RunAsync().GetAwaiter().GetResult();
         P0FeatureChecks.RunAsync().GetAwaiter().GetResult();
+        DatabaseMenuChecks.RunAsync().GetAwaiter().GetResult();
         TransferOutcomeChecks.RunAsync().GetAwaiter().GetResult();
         ImportMappingChecks.RunAsync().GetAwaiter().GetResult();
         RowEditConcurrencyChecks.RunAsync().GetAwaiter().GetResult();

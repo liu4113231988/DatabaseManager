@@ -315,33 +315,18 @@ namespace DatabaseInterpreter.Core
 
         private string GetSqlForTableColumns(SchemaInfoFilter filter = null)
         {
-            SqlBuilder sb = new SqlBuilder();
-
-            string[] tableNames = filter?.TableNames;
-
-            if (tableNames != null)
-            {
-                for (int i = 0; i < tableNames.Length; i++)
-                {
-                    string tableName = tableNames[i];
-
-                    if (i > 0)
-                    {
-                        sb.Append("UNION ALL");
-                    }
-
-                    sb.Append($@"SELECT name AS Name,'{tableName}' AS TableName,
-                                type AS DataType,
-                                CASE WHEN INSTR(UPPER(type),'NUMERIC')>=1 AND INSTR(type,'(')>0 THEN CAST(TRIM(SUBSTR(type,INSTR(type,'(')+1,IIF(INSTR(type,',')==0, INSTR(type,')'),INSTR(type,','))-INSTR(type,'(')-1)) AS INTEGER) ELSE NULL END AS Precision,
-                                CASE WHEN INSTR(UPPER(type),'NUMERIC')>=1 AND INSTR(type,',')>0 THEN CAST(TRIM(SUBSTR(type,INSTR(type,',')+1,INSTR(type,')')-INSTR(type,',')-1)) AS INTEGER) ELSE NULL END AS Scale,
-                                CASE WHEN type='INTEGER' AND pk=1 AND EXISTS( SELECT 1 FROM sqlite_master WHERE  name = '{tableName}' AND sql LIKE '%AUTOINCREMENT%') THEN 1 ELSE 0 END AS IsIdentity,
-                                CASE WHEN ""notnull""=1 THEN 0 ELSE 1 END AS IsNullable,
-                                dflt_value AS DefaultValue, cid AS ""Order""
-                                FROM PRAGMA_TABLE_XINFO('{tableName}')");
-                }
-            }
-
-            return sb.Content;
+            if (filter?.TableNames is not { Length: > 0 }) return "";
+            // A single catalog/PRAGMA join avoids SQLite's 500 compound SELECT limit.
+            return $@"SELECT c.name AS Name,m.name AS TableName,
+                      c.type AS DataType,
+                      CASE WHEN INSTR(UPPER(c.type),'NUMERIC')>=1 AND INSTR(c.type,'(')>0 THEN CAST(TRIM(SUBSTR(c.type,INSTR(c.type,'(')+1,IIF(INSTR(c.type,',')==0,INSTR(c.type,')'),INSTR(c.type,','))-INSTR(c.type,'(')-1)) AS INTEGER) ELSE NULL END AS Precision,
+                      CASE WHEN INSTR(UPPER(c.type),'NUMERIC')>=1 AND INSTR(c.type,',')>0 THEN CAST(TRIM(SUBSTR(c.type,INSTR(c.type,',')+1,INSTR(c.type,')')-INSTR(c.type,',')-1)) AS INTEGER) ELSE NULL END AS Scale,
+                      CASE WHEN c.type='INTEGER' AND c.pk=1 AND m.sql LIKE '%AUTOINCREMENT%' THEN 1 ELSE 0 END AS IsIdentity,
+                      CASE WHEN c.""notnull""=1 THEN 0 ELSE 1 END AS IsNullable,
+                      c.dflt_value AS DefaultValue,c.cid AS ""Order""
+                      FROM sqlite_master m JOIN PRAGMA_TABLE_XINFO(m.name) c
+                      WHERE m.type IN ('table','view') {GetFilterNamesCondition(filter, filter.TableNames, "m.name")}
+                      ORDER BY m.name,c.cid";
         }
         #endregion
 
@@ -392,8 +377,8 @@ namespace DatabaseInterpreter.Core
                         sb.Append("UNION ALL");
                     }
 
-                    sb.Append($@"SELECT '{tableName}' as TableName, name AS ColumnName
-                        FROM PRAGMA_TABLE_XINFO('{tableName}')
+                    sb.Append($@"SELECT {this.QuoteMetadataLiteral(tableName)} as TableName, name AS ColumnName
+                        FROM PRAGMA_TABLE_XINFO({this.QuoteMetadataLiteral(tableName)})
                         WHERE pk>0");
                 }
             }
@@ -602,7 +587,8 @@ namespace DatabaseInterpreter.Core
                 DeleteCascade = reader.GetBoolean(5),
             });
 
-            await this.MakeupTableChildrenNames(dbConnection, foreignKeyItems, filter);
+            await this.MakeupTableChildrenNames(dbConnection, foreignKeyItems, isFilterForReferenced
+                ? new SchemaInfoFilter { TableNames = foreignKeyItems.Select(x => x.TableName).Distinct().ToArray() } : filter);
 
             return foreignKeyItems;
         }
@@ -623,33 +609,14 @@ namespace DatabaseInterpreter.Core
 
         private string GetSqlForForeignKeys(SchemaInfoFilter filter = null, bool isFilterForReferenced = false)
         {
-            SqlBuilder sb = new SqlBuilder();
-
-            if (!isFilterForReferenced)
-            {
-                string[] tableNames = filter?.TableNames;
-
-                if (tableNames != null)
-                {
-                    for (int i = 0; i < tableNames.Length; i++)
-                    {
-                        string tableName = tableNames[i];
-
-                        if (i > 0)
-                        {
-                            sb.Append("UNION ALL");
-                        }
-
-                        sb.Append($@"SELECT ""table"" AS ReferencedTableName, ""to"" AS ReferencedColumnName,
-                                '{tableName}' AS TableName, ""from"" AS ColumnName,
-                                CASE WHEN on_update='CASCADE' THEN 1 ELSE 0 END AS UpdateCascade,
-                                CASE WHEN on_delete='CASCADE' THEN 1 ELSE 0 END AS DeleteCascade
-                                FROM PRAGMA_foreign_key_list('{tableName}')");
-                    }
-                }
-            }
-
-            return sb.Content;
+            if (filter?.TableNames is not { Length: > 0 }) return "";
+            return $@"SELECT f.""table"" AS ReferencedTableName,f.""to"" AS ReferencedColumnName,
+                      m.name AS TableName,f.""from"" AS ColumnName,
+                      CASE WHEN f.on_update='CASCADE' THEN 1 ELSE 0 END AS UpdateCascade,
+                      CASE WHEN f.on_delete='CASCADE' THEN 1 ELSE 0 END AS DeleteCascade
+                      FROM sqlite_master m JOIN PRAGMA_foreign_key_list(m.name) f
+                      WHERE m.type='table' {GetFilterNamesCondition(filter, filter.TableNames, isFilterForReferenced ? "f.\"table\"" : "m.name")}
+                      ORDER BY m.name,f.id,f.seq";
         }
         #endregion
 
@@ -743,7 +710,7 @@ namespace DatabaseInterpreter.Core
                     sb.Append("UNION ALL");
                 }
 
-                sb.Append($"SELECT '{item.Name}' AS Name, name AS ColumnName FROM PRAGMA_INDEX_INFO('{item.Name}')");
+                sb.Append($"SELECT {this.QuoteMetadataLiteral(item.Name)} AS Name, name AS ColumnName FROM PRAGMA_INDEX_INFO({this.QuoteMetadataLiteral(item.Name)})");
 
                 i++;
             }

@@ -23,7 +23,7 @@
 
                     <Grid ColumnDefinitions="90,*">
                         <TextBlock Grid.Column="0" Text="统计类型" VerticalAlignment="Center" />
-                        <ComboBox x:Name="ComboStatisticType" Grid.Column="1" HorizontalAlignment="Stretch" />
+                        <ComboBox x:Name="ComboStatisticType" IsEnabled="{Binding !IsBusy}" Grid.Column="1" HorizontalAlignment="Stretch" />
                     </Grid>
                 </StackPanel>
 
@@ -80,6 +80,7 @@
             <StackPanel Orientation="Horizontal" Spacing="8">
                 <Button Content="开始统计" Classes="Primary" Command="{Binding ExecuteCommand}"
                              IsEnabled="{Binding !IsBusy}" />
+                <Button Content="取消统计" Command="{Binding CancelExecuteCommand}" IsEnabled="{Binding IsBusy}" />
                 <Button Content="刷新连接" Click="BtnRefresh_Click" IsEnabled="{Binding !IsBusy}" />
                 <Button Content="关闭" Click="BtnClose_Click" />
             </StackPanel>

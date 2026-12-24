@@ -1,4 +1,4 @@
-using DatabaseInterpreter.Core;
+﻿using DatabaseInterpreter.Core;
 using DatabaseInterpreter.Model;
 using DatabaseInterpreter.Utility;
 using DatabaseManager.Core.Model;
@@ -6,6 +6,7 @@ using System;
 using System.Collections.Generic;
 using System.Data.Common;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 
 namespace DatabaseManager.Core
@@ -27,113 +28,57 @@ namespace DatabaseManager.Core
             this.observer = observer;
         }
 
-        public virtual async Task<IEnumerable<TableRecordCount>> CountTableRecords()
+        private DbInterpreter NewInterpreter() => DbInterpreterHelper.GetDbInterpreter(databaseType, connectionInfo,
+            new DbInterpreterOption { ObjectFetchMode = DatabaseObjectFetchMode.Simple, ThrowExceptionWhenErrorOccurs = true, AllowSqlServerDefaultDatabaseFallback = false, QuoteAndQualifyExportIdentifiers = true });
+
+        public virtual async Task<IEnumerable<TableRecordCount>> CountTableRecords(CancellationToken cancellationToken = default)
         {
-            IEnumerable<TableRecordCount> results = Enumerable.Empty<TableRecordCount>();
-
-            DbInterpreter dbInterpreter = DbInterpreterHelper.GetDbInterpreter(this.databaseType, this.connectionInfo, new DbInterpreterOption() { ObjectFetchMode = DatabaseObjectFetchMode.Simple });
-
-            try
+            var results = new List<TableRecordCount>();
+            var interpreter = NewInterpreter();
+            using var connection = interpreter.CreateConnection();
+            FeedbackInfo("读取表目录...");
+            var tables = await interpreter.GetTablesAsync(connection);
+            cancellationToken.ThrowIfCancellationRequested();
+            foreach (var table in tables)
             {
-                using (DbConnection connection = dbInterpreter.CreateConnection())
-                {
-                    this.FeedbackInfo("Begin to get tables...");
-
-                    var tables = await dbInterpreter.GetTablesAsync(connection);
-
-                    this.FeedbackInfo($"Got {tables.Count} {(tables.Count > 1 ? "tables" : "table")}.");
-
-                    SqlBuilder sb = new SqlBuilder();
-
-                    int i = 0;
-
-                    foreach (var table in tables)
-                    {
-                        if (i > 0 && i < tables.Count)
-                        {
-                            sb.Append("UNION ALL");
-                        }
-
-                        string schema = table.Schema ?? "";
-                        string tableName = dbInterpreter.GetQuotedDbObjectNameWithSchema(table);
-
-                        sb.Append($"SELECT '{schema}' AS {dbInterpreter.GetQuotedString("Schema")},'{table.Name}' AS {dbInterpreter.GetQuotedString("TableName")}, COUNT(1) AS {dbInterpreter.GetQuotedString("RecordCount")} FROM {tableName}");
-
-                        i++;
-                    }
-
-                    this.FeedbackInfo("Begin to read records count...");
-
-                    results = await DbRowMapper.ReadObjectsAsync<TableRecordCount>(connection, sb.Content);
-
-                    this.FeedbackInfo("End read records count.");
-                }
+                cancellationToken.ThrowIfCancellationRequested();
+                var name = interpreter.GetQuotedDbObjectNameWithSchema(table);
+                FeedbackInfo($"统计 {name} ({results.Count + 1}/{tables.Count})");
+                using var command = connection.CreateCommand();
+                command.CommandText = $"SELECT {(databaseType == DatabaseType.SqlServer ? "COUNT_BIG" : "COUNT")}(1) FROM {name}";
+                if (connection.State == System.Data.ConnectionState.Closed) await connection.OpenAsync(cancellationToken);
+                var count = Convert.ToInt64(await command.ExecuteScalarAsync(cancellationToken));
+                results.Add(new TableRecordCount { Schema = table.Schema, TableName = table.Name, RecordCount = count });
             }
-            catch (Exception ex)
-            {
-                this.FeedbackError(ExceptionHelper.GetExceptionDetails(ex));
-            }
-
+            cancellationToken.ThrowIfCancellationRequested();
             return results;
         }
 
-        public virtual async Task<IEnumerable<TableColumnContentMaxLength>> GetTableColumnContentLengths(SchemaInfoFilter filter = null)
+        public virtual async Task<IEnumerable<TableColumnContentMaxLength>> GetTableColumnContentLengths(
+            SchemaInfoFilter filter = null, CancellationToken cancellationToken = default)
         {
-            List<TableColumnContentMaxLength> results = new List<TableColumnContentMaxLength>();
-
-            DbInterpreter dbInterpreter = DbInterpreterHelper.GetDbInterpreter(this.databaseType, this.connectionInfo, new DbInterpreterOption() { ObjectFetchMode = DatabaseObjectFetchMode.Simple });
-
-            string sql = null;
-
-            try
+            var results = new List<TableColumnContentMaxLength>();
+            var interpreter = NewInterpreter();
+            using var connection = interpreter.CreateConnection();
+            var tables = await interpreter.GetTablesAsync(connection, filter);
+            foreach (var table in tables)
             {
-                using (DbConnection connection = dbInterpreter.CreateConnection())
+                cancellationToken.ThrowIfCancellationRequested();
+                var name = interpreter.GetQuotedDbObjectNameWithSchema(table);
+                var columns = await interpreter.GetTableColumnsAsync(connection, new SchemaInfoFilter { Schema = table.Schema, TableNames = [table.Name] });
+                foreach (var column in columns.Where(c => DataTypeHelper.IsCharType(c.DataType, databaseType == DatabaseType.Sqlite)))
                 {
-                    this.FeedbackInfo("Begin to get tables...");
-
-                    var tables = await dbInterpreter.GetTablesAsync(connection, filter);
-
-                    this.FeedbackInfo($"Got {tables.Count} {(tables.Count > 1 ? "tables" : "table")}.");
-
-                    int i = 0;
-
-                    this.FeedbackInfo("Begin to read column length data...");
-
-                    foreach (var table in tables)
-                    {
-                        string tableName = dbInterpreter.GetQuotedDbObjectNameWithSchema(table);
-
-                        var columns = await dbInterpreter.GetTableColumnsAsync(connection, new SchemaInfoFilter() { Schema = table.Schema, TableNames = [table.Name] });
-
-                        var charColumns = columns.Where(item => DataTypeHelper.IsCharType(item.DataType, this.databaseType == DatabaseType.Sqlite));
-
-                        if (charColumns.Any())
-                        {
-                            foreach (var column in charColumns)
-                            {
-                                string columnName = dbInterpreter.GetQuotedString(column.Name);
-
-                                sql = @$"select {dbInterpreter.StringCheckNullFunctionName}(MAX({dbInterpreter.StringLengthFunctionName}({columnName})),0) AS {dbInterpreter.GetQuotedString("ContentMaxLength")} FROM {tableName}";
-
-                                int maxLength = await DbRowMapper.ReadFirstValueAsync<int>(connection, sql);
-
-                                TableColumnContentMaxLength item = new TableColumnContentMaxLength() { Schema = table.Schema, TableName = table.Name, ColumnName = column.Name, ContentMaxLength = maxLength };
-
-                                results.Add(item);
-                            }
-                        }
-
-                        i++;
-                    }
-
-                    this.FeedbackInfo("End read column length data.");
+                    cancellationToken.ThrowIfCancellationRequested();
+                    var columnName = interpreter.GetQuotedString(column.Name);
+                    FeedbackInfo($"统计 {name}.{columnName} 最大长度");
+                    using var command = connection.CreateCommand();
+                    command.CommandText = $"SELECT {interpreter.StringCheckNullFunctionName}(MAX({interpreter.StringLengthFunctionName}({columnName})),0) FROM {name}";
+                    if (connection.State == System.Data.ConnectionState.Closed) await connection.OpenAsync(cancellationToken);
+                    int length = Convert.ToInt32(await command.ExecuteScalarAsync(cancellationToken));
+                    results.Add(new TableColumnContentMaxLength { Schema = table.Schema, TableName = table.Name, ColumnName = column.Name, ContentMaxLength = length });
                 }
             }
-            catch (Exception ex)
-            {
-                this.FeedbackError(ExceptionHelper.GetExceptionDetails(ex));
-            }
-
+            cancellationToken.ThrowIfCancellationRequested();
             return results;
         }
 

@@ -24,20 +24,20 @@
 
                     <Grid ColumnDefinitions="90,*,90,*">
                         <TextBlock Grid.Column="0" Text="对象类型" VerticalAlignment="Center" />
-                        <ComboBox x:Name="ComboObjectType" Grid.Column="1" HorizontalAlignment="Stretch" />
+                        <ComboBox x:Name="ComboObjectType" Grid.Column="1" HorizontalAlignment="Stretch" IsEnabled="{Binding !IsBusy}" />
                         <TextBlock Grid.Column="2" Text="Schema" VerticalAlignment="Center" Margin="10,0,0,0" />
-                        <TextBox Grid.Column="3" Text="{Binding Schema}" PlaceholderText="可留空" HorizontalAlignment="Stretch" />
+                        <TextBox Grid.Column="3" Text="{Binding Schema}" IsEnabled="{Binding !IsBusy}" PlaceholderText="可留空" HorizontalAlignment="Stretch" />
                     </Grid>
 
                     <Grid ColumnDefinitions="90,*">
                         <TextBlock Grid.Column="0" Text="对象名" VerticalAlignment="Center" />
-                        <TextBox Grid.Column="1" Text="{Binding ObjectName}" PlaceholderText="输入表 / 视图 / 函数 / 存储过程名"
+                        <TextBox Grid.Column="1" Text="{Binding ObjectName}" IsEnabled="{Binding !IsBusy}" PlaceholderText="输入表 / 视图 / 函数 / 存储过程名"
                                       HorizontalAlignment="Stretch" />
                     </Grid>
 
                     <Grid ColumnDefinitions="90,*">
                         <TextBlock Grid.Column="0" Text="依赖方向" VerticalAlignment="Center" />
-                        <ComboBox x:Name="ComboDirection" Grid.Column="1" HorizontalAlignment="Stretch" />
+                        <ComboBox x:Name="ComboDirection" Grid.Column="1" HorizontalAlignment="Stretch" IsEnabled="{Binding !IsBusy}" />
                     </Grid>
                 </StackPanel>
 

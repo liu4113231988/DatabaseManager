@@ -10,6 +10,7 @@ using System.Collections.Generic;
 using System.Data.Common;
 using System.Linq;
 using System.Text.RegularExpressions;
+using System.Threading;
 using System.Threading.Tasks;
 using Function = DatabaseInterpreter.Model.Function;
 using Match = System.Text.RegularExpressions.Match;
@@ -21,6 +22,7 @@ namespace DatabaseManager.Core
         public abstract DatabaseType DatabaseType { get; }
         protected ConnectionInfo connectionInfo;
         public string Schema { get; set; }
+        public CancellationToken CancellationToken { get; set; }
 
         public FeedbackHandler OnFeedback;
 
@@ -109,7 +111,7 @@ namespace DatabaseManager.Core
         {
             TableDiagnoseResult result = new TableDiagnoseResult();
 
-            DbInterpreterOption option = new DbInterpreterOption() { ObjectFetchMode = DatabaseObjectFetchMode.Simple };
+            DbInterpreterOption option = new DbInterpreterOption() { ObjectFetchMode = DatabaseObjectFetchMode.Simple, ThrowExceptionWhenErrorOccurs = true, AllowSqlServerDefaultDatabaseFallback = false, QuoteAndQualifyExportIdentifiers = true };
 
             DbInterpreter interpreter = DbInterpreterHelper.GetDbInterpreter(this.DatabaseType, this.connectionInfo, option);
 
@@ -127,6 +129,8 @@ namespace DatabaseManager.Core
             {
                 filterColumns = filterColumns.Where(item => !item.IsNullable);                       
             }           
+
+            if (diagnoseType == TableDiagnoseType.EmptyValueRatherThanNull) filterColumns = filterColumns.Where(item => item.IsNullable);
 
             var groups = filterColumns.GroupBy(item => new { item.Schema, item.TableName });
 
@@ -149,7 +153,11 @@ namespace DatabaseManager.Core
 
                         this.Feedback($@"Begin to get invalid record count for column ""{column.Name}"" of table ""{column.TableName}""...");
 
-                        int count = Convert.ToInt32(await interpreter.GetScalarAsync(dbConnection, countSql));
+                        CancellationToken.ThrowIfCancellationRequested();
+                        if (dbConnection.State == System.Data.ConnectionState.Closed) await dbConnection.OpenAsync(CancellationToken);
+                        using var command = dbConnection.CreateCommand();
+                        command.CommandText = countSql;
+                        long count = Convert.ToInt64(await command.ExecuteScalarAsync(CancellationToken));
 
                         this.Feedback($@"End get invalid record count for column ""{column.Name}"" of table ""{column.TableName}"", the count is {count}.");
 
@@ -186,7 +194,7 @@ namespace DatabaseManager.Core
 
             TableDiagnoseResult result = new TableDiagnoseResult();
 
-            DbInterpreterOption option = new DbInterpreterOption() { ObjectFetchMode = DatabaseObjectFetchMode.Details };
+            DbInterpreterOption option = new DbInterpreterOption() { ObjectFetchMode = DatabaseObjectFetchMode.Details, ThrowExceptionWhenErrorOccurs = true, AllowSqlServerDefaultDatabaseFallback = false, QuoteAndQualifyExportIdentifiers = true };
 
             DbInterpreter interpreter = DbInterpreterHelper.GetDbInterpreter(this.DatabaseType, this.connectionInfo, option);
 
@@ -198,7 +206,7 @@ namespace DatabaseManager.Core
 
             this.Feedback("End get foreign keys.");
 
-            var groups = foreignKeys.Where(item => item.ReferencedTableName == item.TableName)
+            var groups = foreignKeys.Where(item => item.ReferencedTableName == item.TableName && (item.ReferencedSchema ?? "") == (item.Schema ?? ""))
                          .GroupBy(item => new { item.Schema, item.TableName });
 
             using (DbConnection dbConnection = interpreter.CreateConnection())
@@ -211,7 +219,11 @@ namespace DatabaseManager.Core
 
                         this.Feedback($@"Begin to get invalid record count for foreign key ""{foreignKey.Name}"" of table ""{foreignKey.TableName}""...");
 
-                        int count = Convert.ToInt32(await interpreter.GetScalarAsync(dbConnection, countSql));
+                        CancellationToken.ThrowIfCancellationRequested();
+                        if (dbConnection.State == System.Data.ConnectionState.Closed) await dbConnection.OpenAsync(CancellationToken);
+                        using var command = dbConnection.CreateCommand();
+                        command.CommandText = countSql;
+                        long count = Convert.ToInt64(await command.ExecuteScalarAsync(CancellationToken));
 
                         this.Feedback($@"End get invalid record count for column ""{foreignKey.Name}"" of table ""{foreignKey.TableName}"", the count is {count}.");
 
@@ -239,7 +251,7 @@ namespace DatabaseManager.Core
 
             TableDiagnoseResult result = new TableDiagnoseResult() { ShowRecordCount = false};
 
-            DbInterpreterOption option = new DbInterpreterOption() { ObjectFetchMode = DatabaseObjectFetchMode.Details };
+            DbInterpreterOption option = new DbInterpreterOption() { ObjectFetchMode = DatabaseObjectFetchMode.Details, ThrowExceptionWhenErrorOccurs = true, AllowSqlServerDefaultDatabaseFallback = false, QuoteAndQualifyExportIdentifiers = true };
 
             DbInterpreter interpreter = DbInterpreterHelper.GetDbInterpreter(this.DatabaseType, this.connectionInfo, option);
 
@@ -252,6 +264,7 @@ namespace DatabaseManager.Core
 
                 foreach (var column in nullableColumns)
                 {
+                    CancellationToken.ThrowIfCancellationRequested();
 
                     TablePrimaryKey pk = primaryKeys.FirstOrDefault(item => item.Schema == column.Schema
                     && item.TableName == column.TableName
@@ -276,26 +289,25 @@ namespace DatabaseManager.Core
 
         protected virtual string GetTableColumnWithEmptyValueSql(DbInterpreter interpreter, TableColumn column, bool isCount)
         {
-            string schema = string.IsNullOrEmpty(column.Schema) ? "" : $"{column.Schema}.";
+            string tableName = interpreter.GetQuotedDbObjectNameWithSchema(column.Schema, column.TableName);
+            string selectColumn = isCount ? $"{interpreter.StringCheckNullFunctionName}({(interpreter.DatabaseType == DatabaseType.SqlServer ? "COUNT_BIG" : "COUNT")}(1),0) AS {interpreter.GetQuotedString("Count")}" : "*";
 
-            string tableName = $"{schema}{interpreter.GetQuotedString(column.TableName)}";
-            string selectColumn = isCount ? $"{interpreter.StringCheckNullFunctionName}(COUNT(1),0) AS {interpreter.GetQuotedString("Count")}" : "*";
-
-            string sql = $"SELECT {selectColumn} FROM {tableName} WHERE {interpreter.StringLengthFunctionName}({interpreter.GetQuotedString(column.Name)})=0";
+            string length = interpreter.DatabaseType == DatabaseType.SqlServer ? "DATALENGTH" : interpreter.StringLengthFunctionName;
+            string sql = $"SELECT {selectColumn} FROM {tableName} WHERE {length}({interpreter.GetQuotedString(column.Name)})=0";
 
             return sql;
         }
 
         protected virtual string GetTableColumnWithLeadingOrTrailingWhitespaceSql(DbInterpreter interpreter, TableColumn column, bool isCount)
         {
-            string schema = string.IsNullOrEmpty(column.Schema) ? "" : $"{column.Schema}.";
-
-            string tableName = $"{schema}{interpreter.GetQuotedString(column.TableName)}";
-            string selectColumn = isCount ? $"{interpreter.StringCheckNullFunctionName}(COUNT(1),0) AS {interpreter.GetQuotedString("Count")}" : "*";
+            string tableName = interpreter.GetQuotedDbObjectNameWithSchema(column.Schema, column.TableName);
+            string selectColumn = isCount ? $"{interpreter.StringCheckNullFunctionName}({(interpreter.DatabaseType == DatabaseType.SqlServer ? "COUNT_BIG" : "COUNT")}(1),0) AS {interpreter.GetQuotedString("Count")}" : "*";
             string columnName = interpreter.GetQuotedString(column.Name);
             string lengthFunName = interpreter.StringLengthFunctionName;
 
-            string sql = $"SELECT {selectColumn} FROM {tableName} WHERE {lengthFunName}(TRIM({columnName}))<{lengthFunName}({columnName})";
+            string sql = interpreter.DatabaseType == DatabaseType.SqlServer
+                ? $"SELECT {selectColumn} FROM {tableName} WHERE DATALENGTH(LTRIM(RTRIM({columnName})))<DATALENGTH({columnName})"
+                : $"SELECT {selectColumn} FROM {tableName} WHERE {lengthFunName}(TRIM({columnName}))<{lengthFunName}({columnName})";
 
             if (interpreter.DatabaseType == DatabaseType.Postgres || interpreter.DatabaseType == DatabaseType.KingbaseES)
             {
@@ -310,10 +322,8 @@ namespace DatabaseManager.Core
 
         protected virtual string GetTableColumnReferenceSql(DbInterpreter interpreter, TableForeignKey foreignKey, bool isCount)
         {
-            string schema = string.IsNullOrEmpty(foreignKey.Schema) ? "" : $"{foreignKey.Schema}.";
-
-            string tableName = $"{schema}{interpreter.GetQuotedString(foreignKey.TableName)}";
-            string selectColumn = isCount ? $"{interpreter.StringCheckNullFunctionName}(COUNT(1),0) AS {interpreter.GetQuotedString("Count")}" : "*";
+            string tableName = interpreter.GetQuotedDbObjectNameWithSchema(foreignKey.Schema, foreignKey.TableName);
+            string selectColumn = isCount ? $"{interpreter.StringCheckNullFunctionName}({(interpreter.DatabaseType == DatabaseType.SqlServer ? "COUNT_BIG" : "COUNT")}(1),0) AS {interpreter.GetQuotedString("Count")}" : "*";
             string whereClause = string.Join(" AND ", foreignKey.Columns.Select(item => $"{interpreter.GetQuotedString(item.ColumnName)}={interpreter.GetQuotedString(item.ReferencedColumnName)}"));
 
             string sql = $"SELECT {selectColumn} FROM {tableName} WHERE ({whereClause})";
@@ -362,7 +372,7 @@ namespace DatabaseManager.Core
         private async Task<List<ScriptDiagnoseResult>> DiagnoseViewColumnAlias()
         {
 
-            DbInterpreterOption option = new DbInterpreterOption() { ObjectFetchMode = DatabaseObjectFetchMode.Details };
+            DbInterpreterOption option = new DbInterpreterOption() { ObjectFetchMode = DatabaseObjectFetchMode.Details, ThrowExceptionWhenErrorOccurs = true, AllowSqlServerDefaultDatabaseFallback = false, QuoteAndQualifyExportIdentifiers = true };
 
             DbInterpreter interpreter = DbInterpreterHelper.GetDbInterpreter(this.DatabaseType, this.connectionInfo, option);
 
@@ -461,7 +471,7 @@ namespace DatabaseManager.Core
         {
             List<ScriptDiagnoseResult> results = new List<ScriptDiagnoseResult>();
 
-            DbInterpreterOption option = new DbInterpreterOption() { ObjectFetchMode = DatabaseObjectFetchMode.Details };
+            DbInterpreterOption option = new DbInterpreterOption() { ObjectFetchMode = DatabaseObjectFetchMode.Details, ThrowExceptionWhenErrorOccurs = true, AllowSqlServerDefaultDatabaseFallback = false, QuoteAndQualifyExportIdentifiers = true };
 
             DbInterpreter interpreter = DbInterpreterHelper.GetDbInterpreter(this.DatabaseType, this.connectionInfo, option);
 
@@ -809,6 +819,7 @@ namespace DatabaseManager.Core
 
         protected void Feedback(string message)
         {
+            CancellationToken.ThrowIfCancellationRequested();
             if (this.OnFeedback != null)
             {
                 this.OnFeedback(new FeedbackInfo() { InfoType = FeedbackInfoType.Info, Message = message, Owner = this });

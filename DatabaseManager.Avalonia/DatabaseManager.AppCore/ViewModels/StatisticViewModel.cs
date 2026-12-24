@@ -59,10 +59,11 @@ public partial class StatisticViewModel : ToolViewModelBase
         }, cancellationToken);
     }
 
-    partial void OnSelectedStatisticTypeChanged(StatisticTypeOption? value)
-    {
-        ClearResults();
-    }
+    private int _generation;
+    private bool _closed;
+    public void Close() { _closed = true; CancelConnectionRefresh(); }
+    partial void OnSelectedConnectionChanged(ConnectionItem? value) { _generation++; ClearResults(); }
+    partial void OnSelectedStatisticTypeChanged(StatisticTypeOption? value) { _generation++; ClearResults(); }
 
     /// <summary>请求取消正在执行的统计。</summary>
     [RelayCommand(CanExecute = nameof(IsBusy))]
@@ -81,86 +82,76 @@ public partial class StatisticViewModel : ToolViewModelBase
     protected override void OnBusyChanged() => CancelExecuteCommand.NotifyCanExecuteChanged();
 
     [RelayCommand]
-    private async Task ExecuteAsync()
+    private Task ExecuteAsync()
     {
-        if (SelectedConnection is null)
+        if (IsBusy || _closed || SelectedConnection is null)
         {
             StatusMessage = "请选择连接。";
-            return;
+            return Task.CompletedTask;
         }
 
         var statType = SelectedStatisticType;
         if (statType is null)
         {
             StatusMessage = "请选择统计类型。";
-            return;
+            return Task.CompletedTask;
         }
 
         IsBusy = true;
         StatusMessage = string.Empty;
-        ClearResults();
+        ClearResults(); Logs.Clear();
 
-        var connection = SelectedConnection;
+        var connection = SelectedConnection.Clone(); var generation = _generation;
         var typeName = statType.DisplayName;
-
-        var feedbackBuffer = new List<string>();
-        void CollectFeedback(string message)
-        {
-            feedbackBuffer.Add(message);
-            _currentRun?.Report(message);
-        }
 
         AppendLog($"连接：{connection.Description}");
         AppendLog($"统计类型：{typeName}");
         AppendLog("开始统计...");
 
-        // 经任务中心登记：窗口中途关闭后统计仍可观测/取消。
-        _currentRun = _taskCenter.Run($"统计 {connection.Description}（{typeName}）", "统计", async (run, ct) =>
+        var started = _taskCenter.Run($"统计 {connection.Description}（{typeName}）", "统计", async (run, ct) =>
         {
+            bool show() => !_closed && generation == _generation;
             try
             {
+                string summary;
                 if (statType.Value == StatisticTypeOption.RecordCount.Value)
                 {
-                    var results = await _statisticService.CountTableRecordsAsync(connection, CollectFeedback, ct);
-
-                    foreach (var line in feedbackBuffer)
-                    {
-                        AppendLog(line);
-                    }
-
-                    foreach (var item in results)
-                    {
-                        RecordCounts.Add(item);
-                    }
-
-                    StatusMessage = $"统计完成，共 {results.Count} 张表。";
+                    var results = await _statisticService.CountTableRecordsAsync(connection, run.Report, ct);
+                    ct.ThrowIfCancellationRequested();
+                    if (show()) foreach (var item in results) RecordCounts.Add(item);
+                    summary = $"统计完成，共 {results.Count} 张表。";
                 }
                 else
                 {
-                    var results = await _statisticService.GetTableColumnLengthsAsync(connection, CollectFeedback, ct);
-
-                    foreach (var line in feedbackBuffer)
-                    {
-                        AppendLog(line);
-                    }
-
-                    foreach (var item in results)
-                    {
-                        ColumnLengths.Add(item);
-                    }
-
-                    StatusMessage = $"统计完成，共 {results.Count} 个字符列。";
+                    var results = await _statisticService.GetTableColumnLengthsAsync(connection, run.Report, ct);
+                    ct.ThrowIfCancellationRequested();
+                    if (show()) foreach (var item in results) ColumnLengths.Add(item);
+                    summary = $"统计完成，共 {results.Count} 个字符列。";
                 }
-
-                AppendLog(StatusMessage);
-                run.ResultSummary = StatusMessage;
+                run.ResultSummary = summary;
+                if (show()) { StatusMessage = summary; AppendLog(summary); }
+            }
+            catch (OperationCanceledException)
+            {
+                run.ResultSummary = "统计已取消，未展示不完整结果。";
+                if (show()) { StatusMessage = run.ResultSummary; AppendLog(StatusMessage); }
+                throw;
+            }
+            catch (Exception ex)
+            {
+                if (show()) { StatusMessage = $"统计失败：{ex.Message}"; AppendLog(StatusMessage); }
+                throw;
             }
             finally
             {
+                if (show())
+                    foreach (var message in run.GetLogSnapshot().TakeLast(100)) AppendLog(message);
                 _currentRun = null;
                 IsBusy = false;
             }
         });
+        _currentRun = started.State == TaskRunState.Running ? started : null;
+        return Task.CompletedTask;
     }
 
     private TaskRun? _currentRun;

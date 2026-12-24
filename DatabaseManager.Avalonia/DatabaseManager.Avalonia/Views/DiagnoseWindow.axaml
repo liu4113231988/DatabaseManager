@@ -26,7 +26,7 @@
                     <!-- 诊断类型 -->
                     <Grid ColumnDefinitions="90,*">
                         <TextBlock Grid.Column="0" Text="诊断类型" VerticalAlignment="Center" />
-                        <ComboBox x:Name="ComboDiagnoseType" Grid.Column="1" HorizontalAlignment="Stretch" />
+                        <ComboBox x:Name="ComboDiagnoseType" Grid.Column="1" HorizontalAlignment="Stretch" IsEnabled="{Binding !IsBusy}" />
                     </Grid>
                 </StackPanel>
 

@@ -5,6 +5,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 
 namespace DatabaseManager.Core
@@ -17,7 +18,7 @@ namespace DatabaseManager.Core
             this.dbInterpreter = dbInterpreter;
         }
 
-        public async Task<OptimizeResult> Optimize()
+        public async Task<OptimizeResult> Optimize(CancellationToken cancellationToken = default)
         {
             OptimizeResult result = new OptimizeResult();
 
@@ -31,6 +32,7 @@ namespace DatabaseManager.Core
             {
                 using (var con = this.dbInterpreter.CreateConnection())
                 {
+                    cancellationToken.ThrowIfCancellationRequested();
                     if (databaseType == DatabaseType.Sqlite)
                     {
                         string filePath = connectionInfo.Database;
@@ -45,7 +47,7 @@ namespace DatabaseManager.Core
 
                         string sql = "VACUUM";
 
-                        await DbRowMapper.ExecuteNonQueryAsync(con, sql);
+                        await DbRowMapper.ExecuteNonQueryAsync(con, sql, cancellationToken: cancellationToken);
 
                         detail.IsOK = true;
 
@@ -64,7 +66,7 @@ namespace DatabaseManager.Core
                             string sql =
                                $@"SELECT TABLE_SCHEMA AS `Schema`, TABLE_NAME AS `Name`, DATA_LENGTH + INDEX_LENGTH AS `Length`
                                FROM information_schema.TABLES
-                               WHERE TABLE_SCHEMA = '{connectionInfo.Database}'";
+                               WHERE TABLE_SCHEMA = DATABASE()";
 
                             var results = await DbRowMapper.ReadObjectsAsync<TableDataLength>(con, sql);
 
@@ -75,26 +77,28 @@ namespace DatabaseManager.Core
 
                         string sql =
                             $@"SELECT TABLE_SCHEMA AS `Schema`, TABLE_NAME AS `Name`  FROM INFORMATION_SCHEMA.`TABLES`
-                               WHERE TABLE_TYPE ='BASE TABLE' AND TABLE_SCHEMA ='{connectionInfo.Database}' AND ENGINE='InnoDB'";
+                               WHERE TABLE_TYPE ='BASE TABLE' AND TABLE_SCHEMA = DATABASE() AND ENGINE='InnoDB'";
 
                         var tables = await DbRowMapper.ReadObjectsAsync<Table>(con, sql);
 
                         foreach (var table in tables)
                         {
+                            cancellationToken.ThrowIfCancellationRequested();
                             OptimizeResultDetail detail = new OptimizeResultDetail() { ObjectType = nameof(Table), ObjectName = table.Name };
 
-                            long length = tableDataLengths.FirstOrDefault(item => item.Name == table.Name).Length;
+                            long length = tableDataLengths.FirstOrDefault(item => item.Name == table.Name)?.Length ?? 0;
 
                             detail.DataLengthBeforeOptimization = FileHelper.GetFileSizeInMB(length);
 
                             try
                             {
-                                sql = $"ALTER TABLE {this.dbInterpreter.GetQuotedString(table.Name)} ENGINE='InnoDB'";
+                                sql = $"ALTER TABLE {this.dbInterpreter.GetQuotedDbObjectNameWithSchema(table)} ENGINE='InnoDB'";
 
-                                await DbRowMapper.ExecuteNonQueryAsync(con, sql);
+                                await DbRowMapper.ExecuteNonQueryAsync(con, sql, cancellationToken: cancellationToken);
 
                                 detail.IsOK = true;
                             }
+                            catch (OperationCanceledException) { throw; }
                             catch (Exception ex)
                             {
                                 detail.Message = ex.Message;
@@ -109,7 +113,7 @@ namespace DatabaseManager.Core
                         {
                             var tableDataLength = tableDataLengths.FirstOrDefault(item => item.Name == detail.ObjectName);
 
-                            detail.DataLengthAfterOptimization = FileHelper.GetFileSizeInMB(tableDataLength.Length);
+                            detail.DataLengthAfterOptimization = FileHelper.GetFileSizeInMB((tableDataLength?.Length ?? 0));
                         }
 
                         result.IsOK = true;
@@ -123,24 +127,25 @@ namespace DatabaseManager.Core
                             // 尝试获取优化前体积（可选，失败不阻断）
                             try
                             {
-                                var sizeSql = $"SELECT pg_database_size('{connectionInfo.Database}') AS Length";
+                                var sizeSql = $"SELECT pg_database_size(current_database()) AS Length";
                                 var size = await DbRowMapper.ExecuteScalarAsync<long?>(con, sizeSql);
                                 if (size.HasValue) detail.DataLengthBeforeOptimization = FileHelper.GetFileSizeInMB(size.Value);
                             }
                             catch { /* ignore size query failure */ }
 
-                            await DbRowMapper.ExecuteNonQueryAsync(con, "VACUUM;");
+                            await DbRowMapper.ExecuteNonQueryAsync(con, "VACUUM;", cancellationToken: cancellationToken);
                             detail.IsOK = true;
 
                             try
                             {
-                                var sizeSql = $"SELECT pg_database_size('{connectionInfo.Database}') AS Length";
+                                var sizeSql = $"SELECT pg_database_size(current_database()) AS Length";
                                 var size = await DbRowMapper.ExecuteScalarAsync<long?>(con, sizeSql);
                                 if (size.HasValue) detail.DataLengthAfterOptimization = FileHelper.GetFileSizeInMB(size.Value);
                             }
                             catch { /* ignore */ }
                         }
-                        catch (Exception ex)
+                        catch (OperationCanceledException) { throw; }
+                            catch (Exception ex)
                         {
                             detail.Message = ex.Message;
                             detail.IsOK = false;
@@ -159,15 +164,17 @@ namespace DatabaseManager.Core
                         var tables = await DbRowMapper.ReadObjectsAsync<Table>(con, tableSql);
                         foreach (var table in tables)
                         {
+                            cancellationToken.ThrowIfCancellationRequested();
                             OptimizeResultDetail detail = new OptimizeResultDetail() { ObjectType = nameof(Table), ObjectName = $"{table.Schema}.{table.Name}" };
                             try
                             {
                                 string quoted = $"{this.dbInterpreter.GetQuotedString(table.Schema)}.{this.dbInterpreter.GetQuotedString(table.Name)}";
                                 // REORGANIZE 对在线业务更友好；失败时尝试 UPDATE STATISTICS
-                                await DbRowMapper.ExecuteNonQueryAsync(con, $"ALTER INDEX ALL ON {quoted} REORGANIZE;");
-                                try { await DbRowMapper.ExecuteNonQueryAsync(con, $"UPDATE STATISTICS {quoted};"); } catch { /* ignore statistics failure */ }
+                                await DbRowMapper.ExecuteNonQueryAsync(con, $"ALTER INDEX ALL ON {quoted} REORGANIZE;", cancellationToken: cancellationToken);
+                                await DbRowMapper.ExecuteNonQueryAsync(con, $"UPDATE STATISTICS {quoted};", cancellationToken: cancellationToken);
                                 detail.IsOK = true;
                             }
+                            catch (OperationCanceledException) { throw; }
                             catch (Exception ex)
                             {
                                 detail.Message = ex.Message;
@@ -186,15 +193,16 @@ namespace DatabaseManager.Core
                         var tables = await DbRowMapper.ReadObjectsAsync<Table>(con, tableSql);
                         foreach (var table in tables)
                         {
+                            cancellationToken.ThrowIfCancellationRequested();
                             OptimizeResultDetail detail = new OptimizeResultDetail() { ObjectType = nameof(Table), ObjectName = table.Name };
                             try
                             {
                                 string quoted = this.dbInterpreter.GetQuotedString(table.Name);
-                                // 尝试启用 ROW MOVEMENT 后执行 SHRINK
-                                try { await DbRowMapper.ExecuteNonQueryAsync(con, $"ALTER TABLE {quoted} ENABLE ROW MOVEMENT"); } catch { /* ignore */ }
-                                await DbRowMapper.ExecuteNonQueryAsync(con, $"ALTER TABLE {quoted} SHRINK SPACE COMPACT");
+                                // 不静默修改表的 ROW MOVEMENT 属性；未开启的表将显示原生失败原因。
+                                await DbRowMapper.ExecuteNonQueryAsync(con, $"ALTER TABLE {quoted} SHRINK SPACE COMPACT", cancellationToken: cancellationToken);
                                 detail.IsOK = true;
                             }
+                            catch (OperationCanceledException) { throw; }
                             catch (Exception ex)
                             {
                                 detail.Message = ex.Message;
@@ -208,7 +216,7 @@ namespace DatabaseManager.Core
                     else if (databaseType == DatabaseType.DuckDB)
                     {
                         result.IsOK = true;
-                        result.Message = "DuckDB 为列式存储引擎，查询时自动向量化执行，无需手动优化。";
+                        result.Message = "DuckDB 此功能未执行维护 SQL；可按实际需求使用数据库自身维护命令。";
                     }
                     else
                     {
@@ -217,6 +225,7 @@ namespace DatabaseManager.Core
                     }
                 }
             }
+            catch (OperationCanceledException) { throw new OperationCanceledException($"此前已完成 {result.Details.Count(d => d.IsOK)} 项。", cancellationToken); }
             catch (Exception ex)
             {
                 result.Message = ex.Message;

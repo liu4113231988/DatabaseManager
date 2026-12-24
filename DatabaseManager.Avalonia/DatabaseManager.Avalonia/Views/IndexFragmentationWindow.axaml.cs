@@ -29,13 +29,15 @@ public partial class IndexFragmentationWindow : Window
     {
         base.OnOpened(e);
         if (_vm is null) return;
+        _vm.ConfirmAnalyze = message => ConfirmDialog.ShowAsync(this, "确认索引分析", message);
+        _vm.ConfirmRebuild = message => ConfirmDialog.ShowAsync(this, "确认索引整理", message);
         ComboConnection.SelectionChanged += ComboConnection_SelectionChanged;
         await RefreshAsync();
     }
 
     protected override void OnClosed(EventArgs e)
     {
-        _vm?.CancelConnectionRefresh();
+        _vm?.Close();
         base.OnClosed(e);
         if (_vm is null) return;
         ComboConnection.SelectionChanged -= ComboConnection_SelectionChanged;

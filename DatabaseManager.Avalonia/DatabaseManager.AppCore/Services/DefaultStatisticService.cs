@@ -30,7 +30,7 @@ public class DefaultStatisticService : IStatisticService
 
             onFeedback?.Invoke("开始统计表记录数...");
 
-            var results = await statistic.CountTableRecords();
+            var results = await statistic.CountTableRecords(cancellationToken);
 
             var items = (results ?? Enumerable.Empty<DatabaseManager.Core.Model.TableRecordCount>())
                 .OrderByDescending(r => r.RecordCount)
@@ -65,7 +65,7 @@ public class DefaultStatisticService : IStatisticService
 
             onFeedback?.Invoke("开始统计列内容最大长度...");
 
-            var results = await statistic.GetTableColumnContentLengths();
+            var results = await statistic.GetTableColumnContentLengths(cancellationToken: cancellationToken);
 
             var items = (results ?? Enumerable.Empty<DatabaseManager.Core.Model.TableColumnContentMaxLength>())
                 .OrderByDescending(r => r.ContentMaxLength)

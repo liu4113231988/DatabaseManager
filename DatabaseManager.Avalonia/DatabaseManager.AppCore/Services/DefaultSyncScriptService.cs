@@ -645,7 +645,7 @@ public class DefaultSyncScriptService : ISyncScriptService
             ScriptOutputMode = GenerateScriptOutputMode.WriteToString,
             SortObjectsByReference = true,
             GetTableAllObjects = true,
-            ThrowExceptionWhenErrorOccurs = true,
+            ThrowExceptionWhenErrorOccurs = true, AllowSqlServerDefaultDatabaseFallback = false,
             QuoteAndQualifyExportIdentifiers = true,
             RestrictSchemaSyncDrops = true,
             TreatBytesAsHexStringForFile = true,
