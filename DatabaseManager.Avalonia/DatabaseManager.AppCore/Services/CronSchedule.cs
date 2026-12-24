@@ -14,6 +14,7 @@ public static class CronSchedule
     {
         next = default;
         error = null;
+        if (expression?.Length > 1024) { error = "Cron 表达式过长。"; return false; }
         var fields = (expression ?? string.Empty).Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         if (fields.Length != 5)
         {
@@ -28,25 +29,36 @@ public static class CronSchedule
             || !TryParseField(fields[4], 0, 7, out var week, out error))
             return false;
 
-        var candidate = new DateTime(from.Year, from.Month, from.Day, from.Hour, from.Minute, 0).AddMinutes(1);
-        var limit = candidate.AddYears(2);
-        while (candidate < limit)
+        // A leap day may be eight years away across a non-leap century. Visit only
+        // allowed calendar months/days and clock fields, not every intervening minute.
+        var months = month.Values.Order().ToArray();
+        var hours = hour.Values.Order().ToArray();
+        var minutes = minute.Values.Order().ToArray();
+        for (int y = from.Year; y <= Math.Min(9999, from.Year + 8); y++)
+        foreach (int m in months)
         {
-            int cronDayOfWeek = (int)candidate.DayOfWeek;
-            bool matchesDayOfWeek = week.Contains(cronDayOfWeek) || (cronDayOfWeek == 0 && week.Contains(7));
-            bool matchesDay = day.Contains(candidate.Day);
-            bool dayMatches = (day.IsWildcard && week.IsWildcard)
-                || (day.IsWildcard ? matchesDayOfWeek : week.IsWildcard ? matchesDay : matchesDay || matchesDayOfWeek);
-            if (minute.Contains(candidate.Minute) && hour.Contains(candidate.Hour)
-                && month.Contains(candidate.Month) && dayMatches)
+            if (y == from.Year && m < from.Month) continue;
+            int begin = y == from.Year && m == from.Month ? from.Day : 1;
+            int end = DateTime.DaysInMonth(y, m);
+            for (int d = begin; d <= end; d++)
             {
-                next = candidate;
-                return true;
+                var date = new DateTime(y, m, d, 0, 0, 0, from.Kind);
+                int dow = (int)date.DayOfWeek;
+                bool weekMatches = week.Contains(dow) || (dow == 0 && week.Contains(7));
+                if (!(day.IsWildcard ? weekMatches : week.IsWildcard ? day.Contains(d) : day.Contains(d) || weekMatches)) continue;
+                foreach (int h in hours)
+                {
+                    if (date == from.Date && h < from.Hour) continue;
+                    foreach (int min in minutes)
+                    {
+                        if (date == from.Date && h == from.Hour && min <= from.Minute) continue;
+                        next = date.AddHours(h).AddMinutes(min);
+                        return true;
+                    }
+                }
             }
-            candidate = candidate.AddMinutes(1);
         }
-
-        error = "无法在未来两年内计算下次执行时间。";
+        error = "Cron 没有可用的下一次执行时间，请核对日期。";
         return false;
     }
 
@@ -61,7 +73,7 @@ public static class CronSchedule
         }
 
         bool wildcard = field == "*";
-        foreach (var segment in field.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
+        foreach (var segment in field.Split(',', StringSplitOptions.TrimEntries))
         {
             var stepParts = segment.Split('/', StringSplitOptions.TrimEntries);
             if (stepParts.Length > 2 || (stepParts.Length == 2 && (!int.TryParse(stepParts[1], out var stepValue) || stepValue < 1)))
@@ -76,8 +88,8 @@ public static class CronSchedule
                 error = $"无效的 Cron 字段：{field}";
                 return false;
             }
-            for (int value = range.Value.Item1; value <= range.Value.Item2; value += step)
-                result.Values.Add(value);
+            for (long value = range.Value.Item1; value <= range.Value.Item2; value += step)
+                result.Values.Add((int)value);
         }
 
         result = result with { IsWildcard = wildcard };

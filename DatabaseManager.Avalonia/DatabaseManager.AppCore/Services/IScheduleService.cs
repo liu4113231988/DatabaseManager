@@ -148,7 +148,7 @@ public interface IScheduleService
     string? StorageLoadError { get; }
 
     /// <summary>计算下一次运行时间（自 from 起）。</summary>
-    DateTime ComputeNextRun(ScheduleDefinition definition, DateTime from);
+    DateTime? ComputeNextRun(ScheduleDefinition definition, DateTime from);
 
     /// <summary>新增或更新计划。</summary>
     void Save(ScheduleDefinition definition);
@@ -233,28 +233,31 @@ public class DefaultScheduleService : IScheduleService
             return _items.Select(d => d.Clone()).ToArray();
     }
 
-    public DateTime ComputeNextRun(ScheduleDefinition definition, DateTime from)
+    public DateTime? ComputeNextRun(ScheduleDefinition definition, DateTime from)
     {
+        return TryNextRun(definition, from, out var next, out _) ? next : null;
+    }
+
+    private static bool TryNextRun(ScheduleDefinition definition, DateTime from, out DateTime next, out string? error)
+    {
+        next = default; error = null;
         if (definition.ScheduleKind == "Cron")
+            return CronSchedule.TryGetNextOccurrence(definition.CronExpression, from, out next, out error);
+        if (definition.ScheduleKind == "EveryNMinutes" && definition.IntervalMinutes > 0)
         {
-            return CronSchedule.TryGetNextOccurrence(definition.CronExpression, from, out var next, out _)
-                ? next
-                : from.AddDays(1);
+            long ticks = (long)definition.IntervalMinutes * TimeSpan.TicksPerMinute;
+            if (ticks <= DateTime.MaxValue.Ticks - from.Ticks) { next = from.AddTicks(ticks); return true; }
         }
-
-        if (definition.ScheduleKind == "EveryNMinutes")
+        if (definition.ScheduleKind == "EveryDay" && TimeOnly.TryParseExact(definition.DailyTime,
+            new[] { "H:mm", "HH:mm", "H:mm:ss", "HH:mm:ss" }, System.Globalization.CultureInfo.InvariantCulture,
+            System.Globalization.DateTimeStyles.None, out var clock))
         {
-            int minutes = Math.Max(1, definition.IntervalMinutes);
-            return from.AddMinutes(minutes);
+            var today = from.Date + clock.ToTimeSpan();
+            if (today > from) { next = today; return true; }
+            if (today.Date < DateTime.MaxValue.Date) { next = today.AddDays(1); return true; }
         }
-
-        if (TimeSpan.TryParse(definition.DailyTime, out var time))
-        {
-            var today = from.Date.Add(time);
-            return today > from ? today : today.AddDays(1);
-        }
-
-        return from.Date.AddDays(1);
+        error = "无有效的下次运行时间，请检查调度类型、每日时刻或正整数分钟间隔。";
+        return false;
     }
 
     public void Save(ScheduleDefinition definition)
@@ -306,6 +309,7 @@ public class DefaultScheduleService : IScheduleService
             if (!definition.HasConnectionBindings)
                 throw new InvalidOperationException("计划尚未绑定连接，请编辑计划并重新选择每个步骤的连接。");
 
+            if (!TryNextRun(definition, DateTime.Now, out _, out var error)) throw new InvalidOperationException(error);
             if (!_runningIds.Add(id))
                 return false;
         }
@@ -349,6 +353,7 @@ public class DefaultScheduleService : IScheduleService
         definition = definition.Clone();
         _taskCenter.Run($"[定时] {definition.Name}", $"定时/{definition.TaskType}", async (run, ct) =>
         {
+            int finishedSteps = 0;
             run.Report($"计划到期，开始执行（类型：{definition.TaskType}）。");
 
             try
@@ -378,6 +383,7 @@ public class DefaultScheduleService : IScheduleService
                             ScheduleTaskTypes.SqlScript => await RunSqlScriptAsync(step, run, ct),
                             _ => await _operations.RunAsync(step, run, ct),
                         };
+                        finishedSteps++;
                         summaries.Add(stepSummary);
                         run.Report($"步骤 {i + 1} 完成：{stepSummary}");
                     }
@@ -398,12 +404,15 @@ public class DefaultScheduleService : IScheduleService
             }
             catch (OperationCanceledException)
             {
-                definition.LastResult = "已取消";
+                definition.LastResult = finishedSteps == 0 ? "已取消" : $"已取消；已有 {finishedSteps} 个步骤完成，其结果未自动回滚，请核对后再重试。";
+                run.ResultSummary = definition.LastResult;
                 throw;
             }
             catch (Exception ex)
             {
-                definition.LastResult = $"失败：{ex.Message}";
+                var prior = finishedSteps > 0 ? $"已有 {finishedSteps} 个步骤完成，其结果未自动回滚。" : "";
+                definition.LastResult = $"失败：{prior}{ex.Message}";
+                if (finishedSteps > 0) throw new InvalidOperationException(prior + ex.Message, ex);
                 throw;
             }
             finally
@@ -443,6 +452,7 @@ public class DefaultScheduleService : IScheduleService
         run.Report("执行 SQL 脚本...");
         var connection = await definition.ResolveSourceAsync(_connectionService, ct);
         var result = await _queryService.ExecuteStandaloneAsync(connection, definition.SqlText, ct, 600);
+        if (result.IsCancelled) throw new OperationCanceledException(result.ErrorMessage, ct);
 
         if (!result.IsSuccess)
         {
@@ -573,6 +583,8 @@ public class DefaultScheduleService : IScheduleService
 
     public static void Validate(ScheduleDefinition definition)
     {
+        if (!TryNextRun(definition, DateTime.Now, out _, out var cadenceError))
+            throw new InvalidOperationException(cadenceError);
         if (!string.IsNullOrWhiteSpace(definition.NotificationRecipient))
         {
             if (string.IsNullOrWhiteSpace(definition.SmtpHost) || string.IsNullOrWhiteSpace(definition.SmtpFrom) || definition.SmtpPort is < 1 or > 65535)

@@ -447,6 +447,13 @@ public static class P0SmokeHarness
                 ClickSchedule("编辑");
                 await Task.Delay(100);
                 window.FindControl<TextBox>("TxtName")!.Text = "未保存的改名";
+                window.FindControl<ComboBox>("ComboScheduleKind")!.SelectedIndex = 1;
+                var interval = window.FindControl<TextBox>("TxtIntervalMinutes")!;
+                interval.Text = "0"; ClickSchedule("保存");
+                if (schedule.GetAll().Single().Name != "更新计划" || interval.Text != "0" ||
+                    !window.FindControl<TextBlock>("TxtSummary")!.Text!.Contains("无有效"))
+                    throw new InvalidOperationException("Invalid interval must keep the form and not replace the schedule.");
+                interval.Text = "10";
                 File.Move(scheduleFile, heldScheduleFile);
                 Directory.CreateDirectory(scheduleFile);
                 try

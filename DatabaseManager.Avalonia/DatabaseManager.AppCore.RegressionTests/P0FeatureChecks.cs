@@ -180,6 +180,7 @@ internal static class P0FeatureChecks
             Check(tasks.Failed && (await query.ExecuteStandaloneAsync(connection, "SELECT name FROM items WHERE id=1"))
                 .Rows[0][0] == "renamed route", "Every batch route must be checked before the first step writes.");
 
+            await VerifyScheduleCadenceAsync(folder,connection,connections,query);
             await VerifyScheduleStorageAsync(folder, connection, connections, query);
 
         }
@@ -192,6 +193,45 @@ internal static class P0FeatureChecks
         }
         Console.WriteLine("P0 feature regression checks passed.");
     }
+    // A provider can report cancellation as a QueryResult rather than throwing.
+    private sealed class CancelSecondSql(IDbConnectionService profiles) : DefaultQueryService(profiles), IQueryService
+    {
+        Task<QueryResult> IQueryService.ExecuteStandaloneAsync(ConnectionItem c,string sql,CancellationToken ct,int timeout) =>
+            sql == "SELECT cancelled_fixture" ? Task.FromResult(new QueryResult {IsCancelled=true,ErrorMessage="已取消"}) : ExecuteStandaloneAsync(c,sql,ct,timeout);
+    }
+
+    private static async Task VerifyScheduleCadenceAsync(string folder, ConnectionItem c, IDbConnectionService profiles, IQueryService query)
+    {
+        var tasks=new CaptureTasks(); var storage=Path.Combine(folder,"cadence");
+        DefaultScheduleService Open(CaptureTasks taskCenter) => new(taskCenter,profiles,new CancelSecondSql(profiles),new DefaultBackupService(),new DefaultExportImportService(profiles),storageDirectory:storage);
+        var service=Open(tasks);
+        var anchor=new DateTime(2096,3,1,0,0,0,DateTimeKind.Utc);
+        var leap=new ScheduleDefinition { Name="leap", CreatedAt=anchor, ScheduleKind="Cron", CronExpression="0 0 29 2 *", SqlText="INSERT INTO cadence VALUES(1)" };
+        leap.BindSource(c); service.Save(leap);
+        await query.ExecuteStandaloneAsync(c,"CREATE TABLE cadence(n INTEGER)");
+        var next=service.ComputeNextRun(leap,anchor);
+        Check(next == new DateTime(2104,2,29) && next.Value.Kind==DateTimeKind.Utc,"Leap schedule crosses non-leap century without fallback.");
+        service.CheckAndRunDue(new DateTime(2104,2,28,23,59,59)); Check(tasks.RunItem is null,"Never run leap-day writes early.");
+        service.CheckAndRunDue(next!.Value); await tasks.ExecuteAsync();
+        Check(!tasks.Failed && (await query.ExecuteStandaloneAsync(c,"SELECT COUNT(*) FROM cadence")).Rows[0][0]=="1","Exactly one due SQLite INSERT.");
+        foreach(var kind in new[]{"Cron", "EveryDay","EveryNMinutes","unknown"})
+        {
+            var bad=leap.Clone(); bad.ScheduleKind=kind; bad.CronExpression="0 0 31 2 *"; bad.DailyTime="25:61"; bad.IntervalMinutes=0;
+            Throws(()=>service.Save(bad),"Invalid schedule must not replace the saved plan.");
+            Check(service.ComputeNextRun(bad,anchor) is null,"Invalid timing must not acquire a synthetic next run.");
+        }
+        Check(!CronSchedule.TryGetNextOccurrence("0,,30 * * * *", anchor,out _,out _),"Reject empty list items.");
+        Check(!CronSchedule.TryGetNextOccurrence("* * * * *", DateTime.MaxValue,out _,out _),"No overflow at end of calendar.");
+        var file=Path.Combine(storage,"schedules.json"); await File.WriteAllTextAsync(file,(await File.ReadAllTextAsync(file)).Replace("0 0 29 2 *","0 0 31 2 *"));
+        var reopenedTasks=new CaptureTasks(); var reopened=Open(reopenedTasks); reopened.CheckAndRunDue(new DateTime(2110,1,1));
+        Check(reopenedTasks.RunItem is null,"Loaded impossible schedule must not submit SQL."); Throws(()=>reopened.RunNow(leap.Id),"Invalid stored schedule must require repair.");
+        var batch=new ScheduleDefinition {Name="cancel",ContinueOnFailure=true,Steps=[new(){SqlText="INSERT INTO cadence VALUES(2)"},new(){SqlText="SELECT cancelled_fixture"},new(){SqlText="INSERT INTO cadence VALUES(3)"}]};
+        foreach(var step in batch.Steps)step.BindSource(c);
+        reopened.Save(batch); reopened.RunNow(batch.Id); await reopenedTasks.ExecuteAsync();
+        Check(reopened.GetAll().Single(d=>d.Id==batch.Id).LastResult?.StartsWith("已取消；已有 1 个步骤完成")==true &&
+            (await query.ExecuteStandaloneAsync(c,"SELECT COUNT(*) FROM cadence")).Rows[0][0]=="2","Provider cancellation stops subsequent SQL while reporting committed prior steps.");
+    }
+
     private static async Task VerifyScheduleStorageAsync(string folder, ConnectionItem connection,
         IDbConnectionService connections, IQueryService query)
     {
