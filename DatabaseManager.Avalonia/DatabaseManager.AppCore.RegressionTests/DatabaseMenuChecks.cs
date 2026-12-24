@@ -65,8 +65,12 @@ internal static class DatabaseMenuChecks
             Require((await optimize.OptimizeAsync(source)).Single().IsOK,"SQLite optimize should return actual success.");
 
             var files=new DefaultExportImportService(profiles);
+            // SQLite pools keep Windows read/write file handles open after commands dispose.
+            // Release fixture pools before comparing the on-disk database bytes.
+            SqliteConnection.ClearAllPools();
             var original=await File.ReadAllBytesAsync(source.Database);
             var unsafeResult=await files.ExportDataAsync(source,"parent",null,false,"CSV",source.Database);
+            SqliteConnection.ClearAllPools();
             var afterExport=await File.ReadAllBytesAsync(source.Database);
             Require(!unsafeResult.IsSuccess&&original.SequenceEqual(afterExport),"Export must never replace source database.");
             var oldOutput=Path.Combine(dir.FullName,"prior.csv");await File.WriteAllTextAsync(oldOutput,"prior pages");
