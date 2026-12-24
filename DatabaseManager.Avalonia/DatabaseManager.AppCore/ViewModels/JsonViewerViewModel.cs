@@ -21,6 +21,21 @@ public partial class JsonViewerViewModel : ViewModelBase
 
     public ObservableCollection<JsonTreeNode> TreeNodes { get; } = new();
 
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(SelectedDetail))]
+    private JsonTreeNode? _selectedNode;
+
+    public string? SelectedDetail => SelectedNode is { } node
+        ? $"属性 / 索引：{node.Name ?? "(root)"}{Environment.NewLine}{node.ValueText}" : null;
+
+    public bool HasTree => TreeNodes.Count > 0;
+
+    public JsonViewerViewModel() => TreeNodes.CollectionChanged += (_, _) =>
+    {
+        if (TreeNodes.Count == 0) SelectedNode = null;
+        OnPropertyChanged(nameof(HasTree));
+    };
+
     public const int MaxInputCharacters = 4 * 1024 * 1024;
     private const int MaxTreeNodes = 3000;
     private CancellationTokenSource? _current;
@@ -111,9 +126,9 @@ public partial class JsonViewerViewModel : ViewModelBase
         switch (token.ValueKind)
         {
             case JsonValueKind.Object:
-                display = name is null ? "{}" : $"{name}: {{}}";
+                display = name is null ? "{…}" : $"{Preview(name)}: {{…}}";
                 node.DisplayText = display;
-                node.ValueText = "{}";
+                node.ValueText = "对象（展开子节点查看具体值）";
                 foreach (var prop in token.EnumerateObject())
                 {
                     if (state.Count >= MaxTreeNodes) { state.Truncated = true; break; }
@@ -121,9 +136,9 @@ public partial class JsonViewerViewModel : ViewModelBase
                 }
                 break;
             case JsonValueKind.Array:
-                display = name is null ? "[]" : $"{name}: []";
+                display = name is null ? "[…]" : $"{Preview(name)}: […]";
                 node.DisplayText = display;
-                node.ValueText = "[]";
+                node.ValueText = "数组（展开子节点查看具体值）";
                 int idx = 0;
                 foreach (var child in token.EnumerateArray())
                 {
@@ -133,20 +148,21 @@ public partial class JsonViewerViewModel : ViewModelBase
                 }
                 break;
             default:
-                string valueStr = token.ValueKind switch
-                {
-                    JsonValueKind.Null or JsonValueKind.Undefined => "null",
-                    JsonValueKind.String => $"\"{token.GetString()}\"",
-                    JsonValueKind.True => "true",
-                    JsonValueKind.False => "false",
-                    _ => token.GetRawText(),
-                };
+                // Preserve JSON literal escaping exactly, while preventing one huge
+                // string or newline from turning a tree row into a giant text area.
+                string valueStr = token.GetRawText();
                 node.ValueText = valueStr;
-                node.DisplayText = name is null ? valueStr : $"\"{name}\": {valueStr}";
+                node.DisplayText = name is null ? Preview(valueStr) : $"{Preview(name)}: {Preview(valueStr)}";
                 break;
         }
 
         return node;
+    }
+
+    private static string Preview(string text)
+    {
+        int length = Math.Min(text.Length, 120);
+        return text[..length].Replace("\r", " ").Replace("\n", " ").Replace("\t", " ") + (text.Length > length ? "…" : "");
     }
 }
 

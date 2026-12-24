@@ -44,7 +44,8 @@ public partial class SessionMonitorWindow : Window
             TxtSummary.Text = "请刷新当前连接的会话。";
             UpdateAutoRefreshTimer();
         };
-        SessionsGrid.SelectionChanged += (_, _) => UpdateKillButton();
+        SessionsGrid.PropertyChanged += (_, e) => { if (e.Property == DataGrid.SelectedItemProperty) UpdateSessionDetails(); };
+        MonitorTabs.PropertyChanged += (_, e) => { if (e.Property == TabControl.SelectedIndexProperty) UpdateKillButton(); };
         UpdateKillButton();
         _autoRefreshTimer.Tick += async (_, _) => await RefreshAsync();
         ChkAutoRefresh.IsCheckedChanged += (_, _) => UpdateAutoRefreshTimer();
@@ -94,7 +95,23 @@ public partial class SessionMonitorWindow : Window
 
     private async void BtnRefresh_Click(object? sender, RoutedEventArgs e) => await RefreshAsync();
 
-    private void UpdateKillButton() => BtnKill.IsEnabled = !_confirming && _snapshotProfile is not null &&
+    private void UpdateSessionDetails()
+    {
+        SessionSql.ResetView();
+        if (_snapshotProfile is not null && SessionsGrid.SelectedItem is DbSessionInfo selected)
+        {
+            SessionDetailsTitle.Text = $"会话 {selected.SessionId} · {selected.User} · {selected.Database} / 当前 SQL";
+            SessionSql.Text = selected.CurrentSql;
+        }
+        else
+        {
+            SessionDetailsTitle.Text = "当前 SQL";
+            SessionSql.Text = string.Empty;
+        }
+        UpdateKillButton();
+    }
+
+    private void UpdateKillButton() => BtnKill.IsEnabled = MonitorTabs.SelectedIndex == 0 && !_confirming && _reading is null && _snapshotProfile is not null &&
         ReferenceEquals(_snapshotProfile, CmbConnection.SelectedItem) && SessionsGrid.SelectedItem is DbSessionInfo { SessionId.Length: > 0 };
 
     private void ClearSnapshot()
@@ -103,7 +120,7 @@ public partial class SessionMonitorWindow : Window
         SessionsGrid.SelectedItem = null;
         SessionsGrid.ItemsSource = null;
         LocksGrid.ItemsSource = null;
-        UpdateKillButton();
+        UpdateSessionDetails();
     }
 
     private async Task RefreshAsync()
@@ -119,7 +136,7 @@ public partial class SessionMonitorWindow : Window
         _reading = read;
         BtnRefresh.IsEnabled = false;
         _snapshotProfile = null;
-        UpdateKillButton();
+        UpdateSessionDetails();
         TxtSummary.Text = "正在读取会话...";
 
         try
@@ -132,6 +149,7 @@ public partial class SessionMonitorWindow : Window
 
             SessionsGrid.ItemsSource = snapshot.Sessions;
             LocksGrid.ItemsSource = snapshot.Locks;
+            UpdateSessionDetails();
 
             TxtSummary.Text = snapshot.Error is not null
                 ? $"会话 {snapshot.Sessions.Count} 个；{snapshot.Error}"
@@ -149,7 +167,7 @@ public partial class SessionMonitorWindow : Window
 
     private async void BtnKill_Click(object? sender, RoutedEventArgs e)
     {
-        if (_confirming || !IsVisible || CmbConnection.SelectedItem is not ConnectionItem profile ||
+        if (MonitorTabs.SelectedIndex != 0 || _confirming || !IsVisible || CmbConnection.SelectedItem is not ConnectionItem profile ||
             !ReferenceEquals(profile, _snapshotProfile) || SessionsGrid.SelectedItem is not DbSessionInfo session ||
             string.IsNullOrWhiteSpace(session.SessionId) || _reading is not null) return;
         if (_snapshotTarget is not { } target || string.IsNullOrWhiteSpace(target.Id))
@@ -165,10 +183,10 @@ public partial class SessionMonitorWindow : Window
         {
             if (!await ConfirmDialog.ShowAsync(this, "终止会话",
                 $"连接：{target.Name} / {target.Database}\n会话：{session.SessionId}（用户：{session.User}）\n终止会回滚未完成事务，不可撤销。是否继续？")) return;
-            if (!IsVisible || _lifetime.IsCancellationRequested || !ReferenceEquals(profile, _snapshotProfile) ||
+            if (!IsVisible || MonitorTabs.SelectedIndex != 0 || _lifetime.IsCancellationRequested || !ReferenceEquals(profile, _snapshotProfile) ||
                 !ReferenceEquals(snapshot, SessionsGrid.ItemsSource) || !ReferenceEquals(session, SessionsGrid.SelectedItem)) return;
             var saved = await _connectionService.GetConnectionByIdAsync(target.Id!, _lifetime.Token);
-            if (!IsVisible || _lifetime.IsCancellationRequested || !ReferenceEquals(profile, _snapshotProfile) ||
+            if (!IsVisible || MonitorTabs.SelectedIndex != 0 || _lifetime.IsCancellationRequested || !ReferenceEquals(profile, _snapshotProfile) ||
                 !ReferenceEquals(snapshot, SessionsGrid.ItemsSource) || !ReferenceEquals(session, SessionsGrid.SelectedItem)) return;
             if (saved is null || !ScheduleConnectionBinding.Matches(saved, target.Id, ScheduleConnectionBinding.Capture(target)))
             {

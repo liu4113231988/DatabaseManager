@@ -30,7 +30,7 @@ internal static class KingbaseStageEFChecks
             DatabaseType.KingbaseES, "public.orders", new List<string> { "name" }, "a%b", 10);
         Check(searchSql.Contains("\"public\".\"orders\"", StringComparison.Ordinal)
               && searchSql.Contains("LIMIT 10", StringComparison.Ordinal)
-              && searchSql.Contains("ESCAPE '\\'", StringComparison.Ordinal),
+              && searchSql.Contains("ESCAPE '!'", StringComparison.Ordinal),
             "KingbaseES full-database search must use quoted identifiers, LIKE escaping and LIMIT.");
         Check(KingbaseSupportStatus.DatabaseType == DatabaseType.KingbaseES, "Release status must identify KingbaseES.");
         Check(!KingbaseSupportStatus.IsInstanceVerified, "Release status must not claim real-instance verification before V8 acceptance.");

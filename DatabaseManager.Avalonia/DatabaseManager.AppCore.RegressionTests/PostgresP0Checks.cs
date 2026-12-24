@@ -49,6 +49,13 @@ internal static class PostgresP0Checks
 
             await Run($"CREATE SCHEMA {schema}"); created = true;
             await Run($"CREATE TABLE {schema}.parents(id integer PRIMARY KEY); INSERT INTO {schema}.parents VALUES(10),(20); CREATE TABLE {schema}.items(id integer PRIMARY KEY, parent_id integer REFERENCES {schema}.parents(id), name text, payload bytea); INSERT INTO {schema}.items VALUES(1,10,'alpha',decode('0102','hex'))");
+            await Run($"CREATE TABLE {schema}.\"search.dot\" (name text, uid uuid, detail jsonb); INSERT INTO {schema}.\"search.dot\" VALUES ('literal%_','12345678-1234-1234-1234-123456789abc','{{\"x\":\"literal%_\"}}'), ('literalXX','12345678-1234-1234-1234-123456789abd','{{\"x\":\"literalXX\"}}')");
+            var dataSearch = await new DefaultFullDataSearchService().SearchAsync(connection,"literal%_",new FullDataSearchOptions {Database=connection.Database,Schema=schema});
+            var match = dataSearch.Tables.SingleOrDefault(t=>t.TableName=="search.dot");
+            Check(dataSearch.Error is null && match?.Error is null && match?.Rows.Count==1, "PG search must handle UUID/jsonb, wildcard text and dot-containing identifier");
+            var selectedSql=DefaultFullDataSearchService.BuildMatchSelectSql(DatabaseInterpreter.Model.DatabaseType.Postgres,match!,"literal%_");
+            var selectedResult=await query.ExecuteStandaloneAsync(connection,selectedSql!);
+            Check(selectedResult.IsSuccess && selectedResult.Rows.Count==1 && selectedResult.Rows[0][0]=="literal%_", "PG generated SELECT must match exactly the searched literal.");
             var multi = await query.ExecuteAsync(connection.Name, "SELECT 1 AS first; SELECT 2 AS second; SELECT 3 WHERE false;");
             Check(multi.IsSuccess && multi.ResultSets.Count == 3 && multi.ResultSets[1].Rows[0][0] == "2", "PG multiple result sets.");
             var targetDatabase = connection.Database;

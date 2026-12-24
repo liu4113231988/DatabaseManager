@@ -590,6 +590,69 @@ public static class P0SmokeHarness
                 || jsonVm.TreeNodes[0].Children[1].Children[0].Children.Count != 2
                 || jsonVm.StatusMessage != "已加载 JSON 树。")
                 throw new InvalidOperationException("JSON viewer must build the tree with source-generated JSON APIs.");
+            foreach (var theme in new[] {global::Avalonia.Styling.ThemeVariant.Light,global::Avalonia.Styling.ThemeVariant.Dark})
+            {
+                var sampleJson = "{\"value\":\"line\\nnext\\t" + new string('x', 400) + "\"}";
+                var viewerVm = new JsonViewerViewModel { JsonText=sampleJson };
+                var viewer = new JsonViewerWindow(viewerVm) { Width=640, Height=460, RequestedThemeVariant=theme };
+                await Capture(viewer,$"json-detail-{theme}",verify:async()=>
+                {
+                    var input=viewer.FindControl<TextBox>("JsonInput")!;
+                    var tree=viewer.FindControl<TreeView>("JsonTree")!;
+                    var detail=viewer.FindControl<Controls.ReadOnlyTextView>("JsonDetail")!;
+                    if (input.IsReadOnly || input.Bounds.Height>400 || input.Bounds.Height<120 ||
+                        input.GetVisualAncestors().OfType<ScrollViewer>().Any())
+                        throw new InvalidOperationException("JSON editor must fill the available space, remain editable, and have only its own scroll surface.");
+                    await viewerVm.BuildTreeCommand.ExecuteAsync(null);
+                    await Task.Delay(100);
+                    var leaf=viewerVm.TreeNodes.Single().Children.Single();
+                    tree.GetVisualDescendants().OfType<TreeViewItem>().First().IsExpanded=true;
+                    await Task.Delay(80);
+                    tree.SelectedItem=leaf;
+                    await Task.Delay(100);
+                    if (leaf.DisplayText.Length>130 || !leaf.ValueText.Contains("\\n") || detail.Text?.Contains(leaf.ValueText)!=true)
+                        throw new InvalidOperationException($"Long JSON detail failed: preview={leaf.DisplayText.Length}, rawLength={leaf.ValueText.Length}, selected={viewerVm.SelectedNode?.Name}, detailLength={detail.Text?.Length}");
+                    input.Text="{\"new\":true}";
+                    await Task.Delay(100);
+                    if (viewerVm.JsonText!=input.Text || viewerVm.TreeNodes.Count!=0 || !string.IsNullOrEmpty(detail.Text))
+                        throw new InvalidOperationException("Changing editable source must clear the old tree and detail.");
+                    input.Text=sampleJson; await viewerVm.BuildTreeCommand.ExecuteAsync(null);
+                    await Task.Delay(100); tree.GetVisualDescendants().OfType<TreeViewItem>().First().IsExpanded=true;
+                    await Task.Delay(80); tree.SelectedItem=viewerVm.TreeNodes.Single().Children.Single();
+                    await Task.Delay(80);
+                });
+            }
+            using (var raster=new SkiaSharp.SKBitmap(8,6))
+            {
+                raster.Erase(SkiaSharp.SKColors.CornflowerBlue);
+                using var skImage=SkiaSharp.SKImage.FromBitmap(raster);
+                using var png=skImage.Encode(SkiaSharp.SKEncodedImageFormat.Png,100);
+                string hex=Convert.ToHexString(png.ToArray());
+                var imageVm=new ImageViewerViewModel {HexText=string.Join(" \r\n",Enumerable.Range(0,hex.Length/2).Select(i=>hex.Substring(i*2,2)))};
+                var imageWindow=new ImageViewerWindow(imageVm) {Width=560,Height=460};
+                await Capture(imageWindow,"blob-image-preview",verify:async()=>
+                {
+                    var input=imageWindow.FindControl<TextBox>("HexInput")!;
+                    var shown=imageWindow.FindControl<Image>("PreviewImage")!;
+                    if (input.IsReadOnly || input.Bounds.Height < 125 || input.GetVisualAncestors().OfType<ScrollViewer>().Any())
+                        throw new InvalidOperationException($"Hex editor must fill its panel, remain editable and have no outer scroller: height={input.Bounds.Height}.");
+                    await imageVm.ViewImageCommand.ExecuteAsync(null);
+                    for(int i=0;i<100 && shown.Source is null;i++) await Task.Delay(20);
+                    if (shown.Source is not Bitmap {PixelSize.Width:8,PixelSize.Height:6} || imageVm.DetectedExtension!="png")
+                        throw new InvalidOperationException($"Hex data with whitespace and no prefix must display an actual image: {imageVm.StatusMessage}");
+                    input.Text="0x89504e470d0a1a0a";
+                    await Task.Delay(60);
+                    if (shown.Source is not null || imageVm.ImageBytes is not null)
+                        throw new InvalidOperationException("Editing hex input must clear the prior image.");
+                    await imageVm.ViewImageCommand.ExecuteAsync(null);
+                    for(int i=0;i<100 && !imageVm.StatusMessage.StartsWith("预览失败");i++) await Task.Delay(20);
+                    if (shown.Source is not null || !imageVm.StatusMessage.StartsWith("预览失败"))
+                        throw new InvalidOperationException("Truncated image cannot report successful preview.");
+                    input.Text="0x"+hex; await imageVm.ViewImageCommand.ExecuteAsync(null);
+                    for(int i=0;i<100 && shown.Source is null;i++) await Task.Delay(20);
+                    if (shown.Source is null) throw new InvalidOperationException("Prefixed hex preview failed.");
+                });
+            }
             var connect = new ConnectWindow(new ConnectionManagerViewModel(connections), new ConnectionItem { DatabaseType = "Postgres", Name = "SSH 测试", Server = "db.internal", Port = "5432", Ssh = new() { Enabled = true, Host = "bastion.example", UserName = "developer" } });
             connect.Height = 980;
             await Capture(connect, "ssh", () => { foreach (var expander in connect.GetVisualDescendants().OfType<Expander>()) expander.IsExpanded = true; });

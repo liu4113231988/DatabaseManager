@@ -6,7 +6,7 @@
         xmlns:mods="using:DatabaseManager.AppCore.Models"
         x:Class="DatabaseManager.Avalonia.Views.SessionMonitorWindow"
         Title="会话与锁监控"
-        Width="900" Height="620"
+        Width="980" Height="680" MinWidth="640" MinHeight="470"
         Icon="/Assets/database-manager.ico"
         WindowStartupLocation="CenterOwner">
 
@@ -33,26 +33,54 @@
                 </Grid>
 
                 <!-- 摘要 -->
-                <TextBlock Grid.Row="1" x:Name="TxtSummary" VerticalAlignment="Center" FontSize="11" Opacity="0.8" Margin="0,0,0,8" />
+                <TextBlock Grid.Row="1" x:Name="TxtSummary" VerticalAlignment="Center" FontSize="12" TextWrapping="Wrap" Foreground="{DynamicResource AppTextSecondaryBrush}" Margin="0,0,0,8" />
 
                 <!-- 会话 / 锁 选项卡 -->
-                <TabControl Grid.Row="2">
+                <TabControl Grid.Row="2" x:Name="MonitorTabs">
                     <TabItem Header="会话">
-                        <DataGrid x:Name="SessionsGrid" AutoGenerateColumns="False" CanUserResizeColumns="True"
-                                  GridLinesVisibility="Horizontal" HeadersVisibility="Column" FontSize="11"
-                                  IsReadOnly="True"
+                        <Grid>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="2*" MinHeight="105"/>
+                            <RowDefinition Height="6"/>
+                            <RowDefinition Height="*" MinHeight="75"/>
+                        </Grid.RowDefinitions>
+                        <DataGrid x:Name="SessionsGrid" VerticalAlignment="Stretch" HorizontalAlignment="Stretch" AutoGenerateColumns="False" CanUserResizeColumns="True"
+                                  GridLinesVisibility="Horizontal" HeadersVisibility="Column" FontSize="12"
+                                  RowHeight="32" IsReadOnly="True"
+                                  ScrollViewer.HorizontalScrollBarVisibility="Auto"
                                   x:DataType="m:DbSessionInfo">
+                            <DataGrid.Styles>
+                                <Style Selector="DataGridCell TextBlock">
+                                    <Setter Property="TextWrapping" Value="NoWrap"/>
+                                    <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+                                    <Setter Property="VerticalAlignment" Value="Center"/>
+                                </Style>
+                            </DataGrid.Styles>
                             <DataGrid.Columns>
-                                <DataGridTextColumn Header="会话" Binding="{Binding SessionId}" Width="90" />
-                                <DataGridTextColumn Header="用户" Binding="{Binding User}" Width="90" />
-                                <DataGridTextColumn Header="客户端" Binding="{Binding Client}" Width="150" />
-                                <DataGridTextColumn Header="数据库" Binding="{Binding Database}" Width="90" />
-                                <DataGridTextColumn Header="状态" Binding="{Binding State}" Width="80" />
-                                <DataGridTextColumn Header="等待" Binding="{Binding WaitInfo}" Width="110" />
-                                <DataGridTextColumn Header="开始/时长" Binding="{Binding Duration}" Width="130" />
-                                <DataGridTextColumn Header="当前 SQL" Binding="{Binding CurrentSql}" Width="*" />
+                                <DataGridTextColumn Header="会话" Binding="{Binding SessionId}" Width="90" MinWidth="65" />
+                                <DataGridTextColumn Header="用户" Binding="{Binding User}" Width="90" MinWidth="90" />
+                                <DataGridTextColumn Header="客户端" Binding="{Binding Client}" Width="150" MinWidth="100" />
+                                <DataGridTextColumn Header="数据库" Binding="{Binding Database}" Width="90" MinWidth="80" />
+                                <DataGridTextColumn Header="状态" Binding="{Binding State}" Width="80" MinWidth="65" />
+                                <DataGridTextColumn Header="等待" Binding="{Binding WaitInfo}" Width="110" MinWidth="95" />
+                                <DataGridTextColumn Header="开始/时长" Binding="{Binding Duration}" Width="130" MinWidth="110" />
+                                <DataGridTemplateColumn Header="当前 SQL" Width="*" MinWidth="150" ClipboardContentBinding="{Binding CurrentSql}">
+                                    <DataGridTemplateColumn.CellTemplate>
+                                        <DataTemplate x:DataType="m:DbSessionInfo">
+                                            <TextBlock Text="{Binding CurrentSqlPreview}" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Margin="8,0"/>
+                                        </DataTemplate>
+                                    </DataGridTemplateColumn.CellTemplate>
+                                </DataGridTemplateColumn>
                             </DataGrid.Columns>
                         </DataGrid>
+                        <GridSplitter Grid.Row="1" HorizontalAlignment="Stretch" Background="{DynamicResource AppDividerBrush}" Height="6"/>
+                        <Grid Grid.Row="2" RowDefinitions="Auto,*">
+                        <SelectableTextBlock Grid.Row="0" x:Name="SessionDetailsTitle" Text="当前 SQL" FontWeight="SemiBold" FontSize="13" TextWrapping="Wrap" Margin="0,3,0,5"/>
+                        <ctrl:ReadOnlyTextView Grid.Row="1" x:Name="SessionSql" FontFamily="Consolas,Menlo,monospace"
+                                               TextWrapping="NoWrap" HorizontalScrollBarVisibility="Auto"
+                                               PlaceholderText="请选择会话查看完整 SQL（无活动 SQL 时显示为空）"/>
+                        </Grid>
+                        </Grid>
                     </TabItem>
                     <TabItem Header="锁 / 阻塞">
                         <DataGrid x:Name="LocksGrid" AutoGenerateColumns="False" CanUserResizeColumns="True"
@@ -70,14 +98,14 @@
                 </TabControl>
 
                 <TextBlock Grid.Row="3" Text="会话/锁查询按数据库类型适配（MySQL/PostgreSQL/KingbaseES/SQL Server/Oracle）；锁查询失败不影响会话列表。"
-                           FontSize="10" Opacity="0.5" Margin="0,6,0,0" />
+                           FontSize="11" Foreground="{DynamicResource AppTextSecondaryBrush}" TextWrapping="Wrap" Margin="0,6,0,0" />
             </Grid>
         </ctrl:DialogFrame.Body>
 
         <ctrl:DialogFrame.Footer>
             <StackPanel Orientation="Horizontal" Spacing="8">
                 <Button x:Name="BtnRefresh" Content="刷新" Click="BtnRefresh_Click" />
-                <Button x:Name="BtnKill" Content="终止会话" Click="BtnKill_Click"
+                <Button x:Name="BtnKill" IsEnabled="False" Content="终止会话" Click="BtnKill_Click"
                         ToolTip.Tip="终止选中的会话（需要相应权限；操作前会二次确认）" />
                 <Button Content="关闭" Click="BtnClose_Click" />
             </StackPanel>

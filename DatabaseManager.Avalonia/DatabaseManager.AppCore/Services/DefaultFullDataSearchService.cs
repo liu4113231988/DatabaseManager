@@ -117,7 +117,7 @@ public class DefaultFullDataSearchService : IFullDataSearchService
                         continue;
                     }
 
-                    var sql = BuildSearchSql(dbType, tableResult.DisplayName, columns, keyword, options.MaxMatchesPerTable);
+                    var sql = BuildSearchSqlCore(dbType, QualifiedTable(dbType, tableResult), columns, keyword, options.MaxMatchesPerTable);
                     var rows = await ExecuteQueryAsync(conn, sql, options.CommandTimeoutSeconds, cancellationToken);
 
                     foreach (var row in rows)
@@ -128,7 +128,7 @@ public class DefaultFullDataSearchService : IFullDataSearchService
 
                         foreach (var (colName, colValue) in row)
                         {
-                            if (colValue is not null
+                            if (columns.Contains(colName) && colValue is not null
                                 && colValue.Contains(keyword, StringComparison.OrdinalIgnoreCase))
                             {
                                 matched.Add(colName);
@@ -259,20 +259,57 @@ public class DefaultFullDataSearchService : IFullDataSearchService
     internal static string BuildSearchSql(
         DatabaseType dbType, string quotedTable, List<string> columnNames, string keyword, int limit)
     {
-        string escaped = EscapeLike(dbType, keyword);
-        string likeSuffix = dbType == DatabaseType.SqlServer ? string.Empty : " ESCAPE '\\'";
-        var conditions = columnNames
-            .Select(c => $"{SqlDialectHelper.QuoteIdentifier(dbType, c)} LIKE {QuoteValue(dbType, $"%{escaped}%")}{likeSuffix}");
-        string where = string.Join(" OR ", conditions);
+        return BuildSearchSqlCore(dbType, SqlDialectHelper.QuoteQualifiedIdentifier(dbType, quotedTable), columnNames, keyword, limit);
+    }
 
+    private static string QualifiedTable(DatabaseType dbType, FullDataSearchTableResult table) =>
+        string.IsNullOrEmpty(table.Schema) ? SqlDialectHelper.QuoteIdentifier(dbType, table.TableName)
+            : SqlDialectHelper.QuoteIdentifier(dbType, table.Schema) + "." + SqlDialectHelper.QuoteIdentifier(dbType, table.TableName);
+
+    private static string BuildSearchSqlCore(DatabaseType dbType, string quotedTable, IEnumerable<string> columnNames, string keyword, int limit)
+    {
+        string where = BuildMatchPredicate(dbType, columnNames, keyword);
         return dbType switch
         {
-            DatabaseType.SqlServer => $"SELECT TOP {limit} * FROM {SqlDialectHelper.QuoteQualifiedIdentifier(dbType, quotedTable)} WHERE {where}",
-            DatabaseType.Oracle => $"SELECT * FROM {SqlDialectHelper.QuoteQualifiedIdentifier(dbType, quotedTable)} WHERE ({where}) AND ROWNUM <= {limit}",
-            // KingbaseES PG 兼容模式：双引号标识符、反斜杠 LIKE 转义与 LIMIT 分页。
-            DatabaseType.KingbaseES or DatabaseType.Postgres => $"SELECT * FROM {SqlDialectHelper.QuoteQualifiedIdentifier(dbType, quotedTable)} WHERE {where} LIMIT {limit}",
-            _ => $"SELECT * FROM {SqlDialectHelper.QuoteQualifiedIdentifier(dbType, quotedTable)} WHERE {where} LIMIT {limit}",
+            DatabaseType.SqlServer => $"SELECT TOP {limit} * FROM {quotedTable} WHERE {where}",
+            DatabaseType.Oracle or DatabaseType.DM => $"SELECT * FROM {quotedTable} WHERE ({where}) AND ROWNUM <= {limit}",
+            _ => $"SELECT * FROM {quotedTable} WHERE {where} LIMIT {limit}",
         };
+    }
+
+    private static string BuildMatchPredicate(DatabaseType dbType, IEnumerable<string> columnNames, string keyword)
+    {
+        string escaped = EscapeLike(dbType, keyword);
+        // Use a portable explicit escape character: a backslash in MySQL/PG
+        // string literals depends on session SQL mode. SQL Server uses brackets.
+        string likeSuffix = dbType == DatabaseType.SqlServer ? string.Empty : " ESCAPE '!'";
+        var conditions = columnNames.Distinct().Select(c =>
+            $"{SearchExpression(dbType, c)} LIKE {QuoteValue(dbType, $"%{escaped}%")}{likeSuffix}");
+        return string.Join(" OR ", conditions);
+    }
+
+    private static string SearchExpression(DatabaseType dbType, string column)
+    {
+        string identifier = SqlDialectHelper.QuoteIdentifier(dbType, column);
+        return dbType switch
+        {
+            DatabaseType.Postgres or DatabaseType.KingbaseES or DatabaseType.Sqlite or DatabaseType.DuckDB => $"CAST({identifier} AS TEXT)",
+            DatabaseType.SqlServer => $"CONVERT(NVARCHAR(MAX), {identifier})",
+            DatabaseType.MySql => $"CAST({identifier} AS CHAR)",
+            // Preserve native CLOB handling for Oracle and DM. Arbitrary non-text
+            // types on these providers remain subject to provider conversion support.
+            _ => identifier,
+        };
+    }
+
+    /// <summary>Generate only a bounded-condition SELECT for the actual matched object/row.</summary>
+    public static string? BuildMatchSelectSql(DatabaseType dbType, FullDataSearchTableResult table, string keyword, FullDataSearchRow? row = null)
+    {
+        if (string.IsNullOrEmpty(table.TableName) || string.IsNullOrEmpty(keyword)) return null;
+        string where = row is null ? BuildMatchPredicate(dbType, table.MatchedColumns, keyword)
+            : string.Join(" AND ", row.Conditions.Select(kv =>
+                $"{SqlDialectHelper.QuoteIdentifier(dbType, kv.Key)} = {QuoteValue(dbType, kv.Value)}"));
+        return string.IsNullOrEmpty(where) ? null : $"SELECT * FROM {QualifiedTable(dbType, table)}\nWHERE {where};";
     }
 
     private static async Task<List<List<KeyValuePair<string, string>>>> ExecuteQueryAsync(
@@ -304,15 +341,19 @@ public class DefaultFullDataSearchService : IFullDataSearchService
 
     private static string QuoteValue(DatabaseType dbType, string value)
     {
-        _ = dbType;
-        return "'" + value.Replace("'", "''") + "'";
+        // The text is user/data controlled. MySQL's backslash rules vary by
+        // NO_BACKSLASH_ESCAPES; a UTF-8 hex literal is mode-independent.
+        if (dbType == DatabaseType.MySql && value.Length > 0)
+            return "CONVERT(0x" + Convert.ToHexString(Encoding.UTF8.GetBytes(value)) + " USING utf8mb4)";
+        if (dbType is DatabaseType.Postgres or DatabaseType.KingbaseES)
+            return "E'" + value.Replace("\\", "\\\\").Replace("'", "''") + "'";
+        return (dbType == DatabaseType.SqlServer ? "N'" : "'") + value.Replace("'", "''") + "'";
     }
 
     private static string EscapeLike(DatabaseType dbType, string keyword) => dbType switch
     {
-        // SQL Server 用方括号转义通配符；其余用反斜杠（配合 ESCAPE '\\'）。
         DatabaseType.SqlServer => keyword.Replace("[", "[[]").Replace("%", "[%]").Replace("_", "[_]"),
-        _ => keyword.Replace("\\", "\\\\").Replace("%", "\\%").Replace("_", "\\_"),
+        _ => keyword.Replace("!", "!!").Replace("%", "!%").Replace("_", "!_"),
     };
 
     private static DbInterpreter CreateInterpreter(ConnectionItem connection, string? databaseOverride)
@@ -323,6 +364,8 @@ public class DefaultFullDataSearchService : IFullDataSearchService
         var option = new DbInterpreterOption
         {
             ObjectFetchMode = DatabaseObjectFetchMode.Simple,
+            ThrowExceptionWhenErrorOccurs = true,
+            AllowSqlServerDefaultDatabaseFallback = false,
         };
 
         return DbInterpreterHelper.GetDbInterpreter(ParseDatabaseType(connection.DatabaseType), connectionInfo, option);

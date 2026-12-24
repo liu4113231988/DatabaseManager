@@ -20,6 +20,11 @@ public class DbSessionInfo
     public string Duration { get; set; } = string.Empty;
 
     public string CurrentSql { get; set; } = string.Empty;
+
+    /// <summary>One-line, bounded grid preview; the detail pane retains the unmodified statement.</summary>
+    public string CurrentSqlPreview => CurrentSql is { } value
+        ? value[..Math.Min(value.Length, 160)].Replace("\r", " ").Replace("\n", " ").Replace("\t", " ") + (value.Length > 160 ? "…" : "")
+        : string.Empty;
 }
 
 /// <summary>一条锁/阻塞信息。</summary>

@@ -17,6 +17,12 @@ public partial class QueryProfilerWindow : Window
     private string? _initialDatabase;
     private readonly CancellationTokenSource _lifetime = new();
     private CancellationTokenSource? _run;
+    private int _revision;
+    private ProfileForm? _capturedForm;
+
+    private sealed record ProfileForm(ConnectionItem? Profile,string? Database,string? Sql,string? Runs,bool Analyze);
+    private ProfileForm CaptureForm() => new(CmbConnection.SelectedItem as ConnectionItem, TxtDatabase.Text,
+        TxtSql.Text, TxtRuns.Text, ChkAnalyze.IsChecked == true);
 
     public QueryProfilerWindow()
     {
@@ -31,7 +37,17 @@ public partial class QueryProfilerWindow : Window
         CmbConnection.SelectionChanged += (_, _) =>
         {
             TxtDatabase.Text = (CmbConnection.SelectedItem as ConnectionItem)?.Database;
-            RunsGrid.ItemsSource = null; TxtAnalyze.Text = null; TxtSummary.Text = "";
+            InvalidateResults();
+        };
+        TxtSql.TextChanged += (_, _) => InvalidateResults();
+        TxtRuns.TextChanged += (_, _) => InvalidateResults();
+        TxtDatabase.TextChanged += (_, _) => InvalidateResults();
+        ChkAnalyze.IsCheckedChanged += (_, _) => InvalidateResults();
+        RunsGrid.PropertyChanged += (_, e) =>
+        {
+            if (e.Property != DataGrid.SelectedItemProperty) return;
+            RunError.ResetView();
+            RunError.Text = (RunsGrid.SelectedItem as QueryProfileRunStat)?.Error;
         };
         Closed += (_, _) => _lifetime.Cancel();
 
@@ -39,6 +55,19 @@ public partial class QueryProfilerWindow : Window
         {
             TxtSql.Text = initialSql;
         }
+    }
+
+    private void InvalidateResults()
+    {
+        if (_capturedForm is { } captured && captured == CaptureForm()) return;
+        _capturedForm = null;
+        _revision++;
+        _run?.Cancel();
+        RunsGrid.SelectedItem = null;
+        RunsGrid.ItemsSource = null;
+        RunError.Text = null;
+        TxtAnalyze.Text = null;
+        TxtSummary.Text = "剖析参数已更改，请重新运行。";
     }
 
     protected override async void OnOpened(EventArgs e)
@@ -102,16 +131,24 @@ public partial class QueryProfilerWindow : Window
             return;
         }
 
-        int runs = int.TryParse(TxtRuns.Text, out int r) ? Math.Clamp(r, 1, 50) : 5;
+        if (!int.TryParse(TxtRuns.Text, out int runs) || runs is < 1 or > 50)
+        {
+            TxtSummary.Text = "运行次数请输入 1–50 之间的整数。";
+            return;
+        }
 
         if (_run != null || !IsVisible) return;
         var target = connection.Clone();
         target.Database = TxtDatabase.Text ?? "";
         using var run = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
         _run = run;
+        var form = CaptureForm();
+        _capturedForm = form;
+        int revision = _revision;
         CmbConnection.IsEnabled = TxtSql.IsEnabled = TxtRuns.IsEnabled = ChkAnalyze.IsEnabled = false;
         BtnCancel.IsEnabled = true;
-        RunsGrid.ItemsSource = null; TxtAnalyze.Text = null;
+        RunsGrid.SelectedItem = null;
+        RunsGrid.ItemsSource = null; TxtAnalyze.Text = null; RunError.Text = null;
         BtnRun.IsEnabled = false;
         TxtSummary.Text = $"正在剖析（{runs} 次运行）...";
 
@@ -120,23 +157,24 @@ public partial class QueryProfilerWindow : Window
             var result = await _profilerService.ProfileAsync(
                 target, sql, runs, ChkAnalyze.IsChecked == true, run.Token);
             run.Token.ThrowIfCancellationRequested();
+            if (revision != _revision || form != CaptureForm() || !IsVisible) return;
 
             RunsGrid.ItemsSource = result.Runs;
             TxtAnalyze.Text = result.AnalyzeText ?? string.Empty;
 
             var okRuns = result.Runs.Where(x => x.Error is null).ToList();
             string stats = okRuns.Count > 0
-                ? $"平均 {result.AverageMs} ms · 最快 {result.MinMs} ms · 最慢 {result.MaxMs} ms · 合计返回 {result.TotalRows} 行（连接建立 {result.OpenMs} ms）"
+                ? $"成功 {okRuns.Count}/{result.Runs.Count} 次 · 平均 {(long)okRuns.Average(r => r.TotalMs)} ms · 最快 {okRuns.Min(r => r.TotalMs)} ms · 最慢 {okRuns.Max(r => r.TotalMs)} ms · 合计返回 {okRuns.Sum(r => (long)r.Rows)} 行（连接建立 {result.OpenMs} ms）"
                 : "无成功运行。";
 
             TxtSummary.Text = result.Error is not null
                 ? $"{result.Error} {stats}"
                 : stats;
         }
-        catch (OperationCanceledException) when (run.IsCancellationRequested) { if (IsVisible) TxtSummary.Text = "已取消剖析。"; }
+        catch (OperationCanceledException) when (run.IsCancellationRequested) { if (IsVisible && revision == _revision) TxtSummary.Text = "已取消剖析。"; }
         catch (Exception ex)
         {
-            if (IsVisible) TxtSummary.Text = $"剖析失败：{ex.Message}";
+            if (IsVisible && revision == _revision) TxtSummary.Text = $"剖析失败：{ex.Message}";
         }
         finally
         {

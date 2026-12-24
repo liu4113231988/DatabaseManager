@@ -6,7 +6,7 @@
         xmlns:m="using:DatabaseManager.AppCore.Models"
         x:Class="DatabaseManager.Avalonia.Views.FullDataSearchWindow"
         Title="全库数据搜索"
-        Width="780" Height="640"
+        Width="890" Height="680" MinWidth="620" MinHeight="470"
         Icon="/Assets/database-manager.ico"
         WindowStartupLocation="CenterOwner">
 
@@ -34,37 +34,47 @@
                 </Grid>
 
                 <!-- 关键字与选项 -->
-                <Grid Grid.Row="1" ColumnDefinitions="Auto,*,Auto,Auto,Auto,Auto" Margin="0,0,0,8">
-                    <TextBlock Grid.Column="0" Text="关键字:" VerticalAlignment="Center" Margin="0,0,6,0" />
-                    <TextBox Grid.Column="1" x:Name="TxtKeyword" PlaceholderText="要搜索的数据内容（LIKE 模糊匹配）"
-                             VerticalContentAlignment="Center" KeyDown="TxtKeyword_KeyDown" />
-                    <CheckBox Grid.Column="2" x:Name="ChkTextOnly" Content="仅文本列" IsChecked="True"
-                              VerticalAlignment="Center" Margin="10,0,0,0" />
-                    <CheckBox Grid.Column="3" x:Name="ChkIncludeViews" Content="含视图" IsChecked="False"
-                              VerticalAlignment="Center" Margin="10,0,0,0" />
-                    <StackPanel Grid.Column="4" Orientation="Horizontal" Spacing="4" Margin="10,0,0,0" VerticalAlignment="Center">
-                        <TextBlock Text="每表上限:" VerticalAlignment="Center" FontSize="11" />
-                        <TextBox x:Name="TxtPerTable" Text="20" Width="46" FontSize="11" VerticalContentAlignment="Center" />
-                        <TextBlock Text="表数上限:" VerticalAlignment="Center" FontSize="11" Margin="6,0,0,0" />
-                        <TextBox x:Name="TxtMaxTables" Text="500" Width="56" FontSize="11" VerticalContentAlignment="Center" />
-                    </StackPanel>
-                </Grid>
-
-                <!-- 操作与进度 -->
-                <StackPanel Grid.Row="2" Orientation="Horizontal" Spacing="8" Margin="0,0,0,8">
-                    <Button x:Name="BtnSearch" Content="搜索" Click="BtnSearch_Click" HorizontalAlignment="Left" />
-                    <Button x:Name="BtnCancel" Content="取消" Click="BtnCancel_Click" IsEnabled="False" />
-                    <ProgressBar x:Name="Progress" IsIndeterminate="True" Width="140" Height="8"
-                                 VerticalAlignment="Center" IsVisible="False" />
-                    <TextBlock x:Name="TxtProgress" VerticalAlignment="Center" FontSize="11" Opacity="0.7"
-                               TextTrimming="CharacterEllipsis" />
+                <StackPanel Grid.Row="1" Spacing="6" Margin="0,0,0,8">
+                    <Grid ColumnDefinitions="Auto,*">
+                        <TextBlock Text="关键字:" VerticalAlignment="Center" Margin="0,0,6,0" />
+                        <TextBox Grid.Column="1" x:Name="TxtKeyword" PlaceholderText="要搜索的数据内容（LIKE 模糊匹配）"
+                                 VerticalContentAlignment="Center" KeyDown="TxtKeyword_KeyDown" />
+                    </Grid>
+                    <WrapPanel ItemSpacing="10" LineSpacing="6">
+                        <CheckBox x:Name="ChkTextOnly" Content="仅文本列" IsChecked="True" VerticalAlignment="Center" />
+                        <CheckBox x:Name="ChkIncludeViews" Content="含视图" IsChecked="False" VerticalAlignment="Center" />
+                        <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                            <TextBlock Text="每表上限:" VerticalAlignment="Center" />
+                            <TextBox x:Name="TxtPerTable" Text="20" Width="56" />
+                        </StackPanel>
+                        <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                            <TextBlock Text="表数上限:" VerticalAlignment="Center" />
+                            <TextBox x:Name="TxtMaxTables" Text="500" Width="64" />
+                        </StackPanel>
+                    </WrapPanel>
                 </StackPanel>
 
+                <!-- 操作与进度 -->
+                <Grid Grid.Row="2" ColumnDefinitions="Auto,Auto,Auto,*" ColumnSpacing="8" Margin="0,0,0,8">
+                    <Button x:Name="BtnSearch" Content="搜索" Click="BtnSearch_Click" HorizontalAlignment="Left" />
+                    <Button Grid.Column="1" x:Name="BtnCancel" Content="取消" Click="BtnCancel_Click" IsEnabled="False" />
+                    <ProgressBar Grid.Column="2" x:Name="Progress" IsIndeterminate="True" Width="140" Height="8"
+                                 VerticalAlignment="Center" IsVisible="False" />
+                    <TextBlock Grid.Column="3" x:Name="TxtProgress" VerticalAlignment="Center" FontSize="11" Opacity="0.7"
+                               TextTrimming="CharacterEllipsis" />
+                </Grid>
+
                 <!-- 汇总 -->
-                <TextBlock Grid.Row="3" x:Name="TxtSummary" FontSize="11" Opacity="0.8" Margin="0,0,0,6" />
+                <TextBlock Grid.Row="3" x:Name="TxtSummary" FontSize="12" TextWrapping="Wrap" Foreground="{DynamicResource AppTextSecondaryBrush}" Margin="0,0,0,6" />
 
                 <!-- 结果树：对象 → 匹配行预览 -->
-                <Border Grid.Row="4" BorderBrush="{DynamicResource AppBorderBrush}" BorderThickness="1" CornerRadius="4">
+                <Grid Grid.Row="4" RowSpacing="5">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="2*" MinHeight="60"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="*" MinHeight="64"/>
+                </Grid.RowDefinitions>
+                <Border BorderBrush="{DynamicResource AppBorderBrush}" BorderThickness="1" CornerRadius="4">
                     <TreeView x:Name="ResultsTree" DoubleTapped="ResultsTree_DoubleTapped">
                         <TreeView.ItemsPanel>
                             <ItemsPanelTemplate>
@@ -78,26 +88,32 @@
                                     <TextBlock Text="▦" Opacity="0.6" />
                                     <TextBlock Text="{Binding DisplayName}" FontWeight="SemiBold" />
                                     <TextBlock Text="{Binding Rows.Count, StringFormat='（{0} 行匹配）'}" FontSize="11" Opacity="0.6" />
-                                    <TextBlock Text="{Binding Error, StringFormat='⚠ {0}'}" FontSize="11" Foreground="{DynamicResource AppWarningSoftBrush}" />
+                                    <TextBlock Text="{Binding Error, StringFormat='⚠ {0}'}"
+                                               IsVisible="{Binding Error, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" FontSize="11" Foreground="{DynamicResource AppWarningSoftBrush}" />
                                 </StackPanel>
                                 <!-- 行节点的子模板由下方 Row 模板提供 -->
                             </TreeDataTemplate>
                             <DataTemplate x:DataType="models:FullDataSearchRow">
-                                <TextBlock Text="{Binding Preview}" FontSize="11" TextTrimming="CharacterEllipsis" MaxWidth="640" />
+                                <TextBlock Text="{Binding Preview}" FontSize="12" TextTrimming="CharacterEllipsis" MaxWidth="640" ToolTip.Tip="{Binding Preview}" />
                             </DataTemplate>
                         </TreeView.DataTemplates>
                     </TreeView>
                 </Border>
 
+                <TextBlock Grid.Row="1" Text="匹配条件 / 目标对象" FontWeight="SemiBold" FontSize="13" />
+                <ctrl:ReadOnlyTextView Grid.Row="2" x:Name="MatchDetails" TextWrapping="Wrap"
+                                       PlaceholderText="请选择匹配对象或行查看详细定位条件" />
+                </Grid>
+
                 <!-- 底部说明 -->
-                <TextBlock Grid.Row="5" Text="双击对象或行可生成带条件的 SELECT 并在新查询标签打开；文本列按方言 LIKE 匹配，单表错误不影响整体。"
+                <TextBlock Grid.Row="5" Text="双击对象或行可生成带条件的 SELECT；定位条件不一定唯一，请核对查询结果。单表错误不会中断整体搜索。"
                            FontSize="10" Opacity="0.5" TextWrapping="Wrap" VerticalAlignment="Center" Margin="0,8,0,0" />
             </Grid>
         </ctrl:DialogFrame.Body>
 
         <ctrl:DialogFrame.Footer>
             <StackPanel Orientation="Horizontal" Spacing="8">
-                <Button x:Name="BtnOpenSelect" Content="打开 SELECT" Click="BtnOpenSelect_Click" />
+                <Button x:Name="BtnOpenSelect" IsEnabled="False" Content="打开 SELECT" Click="BtnOpenSelect_Click" />
                 <Button Content="关闭" Click="BtnClose_Click" />
             </StackPanel>
         </ctrl:DialogFrame.Footer>
