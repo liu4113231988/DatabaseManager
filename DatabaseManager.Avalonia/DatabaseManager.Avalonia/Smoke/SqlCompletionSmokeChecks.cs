@@ -191,7 +191,27 @@ internal static class SqlCompletionSmokeChecks
             await Show("WITH a AS (SELECT * FROM public.outer_scope), b AS (SELECT * FROM a) SELECT * FROM b t WHERE t.|");
             Check(Items().Any(c=>c.Text=="outer_id")&&Items().All(c=>c.Text!="inner_id"),"Chained CTE wildcard follows physical source.");
             await Show("SELECT * FROM (SELECT * FROM public.users u JOIN public.inner_scope i ON true) t WHERE t.|");
-            Check(Popup() is null,"Ambiguous multi-source wildcard is not guessed.");
+            Check(Items().Any(c=>c.Text=="inner_id")&&Items().Any(c=>c.Text=="name"),"Known multi-source wildcard fields.");
+            await Show("SELECT d.| FROM (SELECT o.*, i.* FROM public.outer_scope o JOIN public.inner_scope i ON true) d");
+            Check(Items().Any(c=>c.Text=="outer_id")&&Items().Any(c=>c.Text=="inner_id")&&Items().All(c=>c.Text!="shared"),"Duplicate wildcard output is ambiguous.");
+            await Show("SELECT d.| FROM (SELECT o.*, i.inner_id AS \"Inner ID\" FROM public.outer_scope o JOIN public.inner_scope i ON true) d");
+            Accept("Inner ID");
+            Check(textEditor.Text.StartsWith("SELECT d.\"Inner ID\" FROM"),"Mixed wildcard explicit alias retains quoting.");
+            await Show("SELECT d.| FROM (SELECT * FROM public.outer_scope o JOIN public.inner_scope i USING (shared)) d");
+            Check(Items().Count(c=>c.Text=="shared")==1&&Items().Any(c=>c.Text=="inner_id"),"Two-source USING exposes merged column once.");
+            await Show("SELECT d.| FROM (SELECT * FROM public.outer_scope o NATURAL JOIN public.inner_scope i) d");
+            Check(Popup() is null,"Unknown merged wildcard is not guessed.");
+            await Show("SELECT outer_id AS first_output FROM public.outer_scope UNION SELECT inner_id AS second_output FROM public.inner_scope ORDER BY first|");
+            Accept("first_output");
+            Check(textEditor.Text.EndsWith("ORDER BY first_output"),"Set ORDER inserts first-branch output.");
+            await Show("SELECT outer_id AS first_output FROM public.outer_scope UNION SELECT inner_id AS second_output FROM public.inner_scope ORDER BY second|");
+            Check(Items().All(c=>c.Text!="second_output"),"Set ORDER hides second-branch alias.");
+            await Show("WITH RECURSIVE r AS (SELECT 1 AS n UNION ALL SELECT n+1 FROM r WHERE n<3) SELECT r.| FROM r");
+            Check(Items().Select(c=>c.Text).SequenceEqual(new[]{"n"}),"Recursive anchor output.");
+            await Show("SELECT * FROM public.outer_scope o CROSS JOIN LATERAL(SELECT o.|) d JOIN public.future_scope f ON true");
+            Check(Items().Any(c=>c.Text=="outer_id")&&Items().All(c=>c.Text!="future_id"),"LATERAL left-side field completion.");
+            await Show("SELECT * FROM public.outer_scope o CROSS JOIN LATERAL(SELECT f.|) d JOIN public.future_scope f ON true");
+            Check(Popup() is null,"LATERAL cannot see future joined source.");
             await Show("SELECT * FROM public.outer_scope o WHERE EXISTS (SELECT 1 FROM public.inner_scope i WHERE o.|)");
             Check(Items().Any(c=>c.Text=="outer_id")&&Items().All(c=>c.Text!="inner_id"),"Correlated outer alias exposes outer fields only.");
             Accept("outer_id");
@@ -227,6 +247,9 @@ internal static class SqlCompletionSmokeChecks
             Check(schema.ObjectCalls==1 && schema.Calls==1 && Items().Any(c=>c.Text=="deferred_id"),"Unexpanded object and its columns are cached.");
             await Show("WITH a AS (SELECT * FROM public.unexpanded), b AS (SELECT * FROM a) SELECT * FROM b x WHERE x.|");
             Check(schema.ObjectCalls==1&&schema.Calls==1&&Items().Any(c=>c.Text=="deferred_id"),"Wildcard lineage reuses exact object/column caches.");
+            await Show("SELECT d.| FROM (SELECT x.*, o.outer_id AS chosen FROM public.unexpanded x JOIN public.outer_scope o ON true) d");
+            Check(schema.ObjectCalls==1&&schema.Calls==1&&Items().Any(c=>c.Text=="deferred_id")&&Items().Any(c=>c.Text=="chosen"),"Mixed derived expansion reuses lazy cache.");
+
 
             await Show("-- SELECT u.|");
             Check(Popup() is null, "No completion in comments.");

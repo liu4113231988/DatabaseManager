@@ -71,6 +71,28 @@ internal static class PostgresP0Checks
             var itemFields=await schemaService.GetCompletionColumnsAsync(expectedProfile,connection.Database,itemNodes.Single().DbObject!,false);
             var wildcardResult=await query.ExecuteStandaloneAsync(connection,wildcardSql);
             Check(wildcardResult.IsSuccess&&itemFields.Select(c=>c.Name).SequenceEqual(wildcardResult.Columns),"PG wildcard metadata matches actual projected columns.");
+            await Run($"CREATE TABLE {schema}.completion_l(left_label text,id int,k int); CREATE TABLE {schema}.completion_r(right_label text,id int,k int)");
+            var projectionCatalog=new Dictionary<string,IReadOnlyList<string>>();
+            foreach(var name in new[]{"completion_l","completion_r"})
+            {
+                var found=(await schemaService.GetCompletionObjectsAsync(expectedProfile,connection.Database,schema,name)).Single();
+                projectionCatalog[name]=(await schemaService.GetCompletionColumnsAsync(expectedProfile,connection.Database,found.DbObject!,false)).Select(c=>c.Name).ToArray();
+            }
+            foreach(string sql in new[]{
+                $"SELECT d.* FROM (SELECT * FROM {schema}.completion_l l JOIN {schema}.completion_r r USING(k,id)) d",
+                $"SELECT d.* FROM (SELECT l.*,r.right_label AS rhs FROM {schema}.completion_l l JOIN {schema}.completion_r r ON true) d",
+                $"SELECT d.* FROM (SELECT id AS first_id FROM {schema}.completion_l UNION SELECT id AS second_id FROM {schema}.completion_r) d",
+                "WITH RECURSIVE d AS (SELECT 1 AS n UNION ALL SELECT n+1 FROM d WHERE n<3) SELECT d.* FROM d"})
+            {
+                var shape=DatabaseManager.AppCore.Common.SqlCompletion.Analyze(sql,sql.IndexOf("d.*",StringComparison.Ordinal)+2,DatabaseInterpreter.Model.DatabaseType.Postgres)!.Tables.Single();
+                var projected=DatabaseManager.AppCore.Common.SqlCompletionProjection.ResolveColumns(shape,t=>projectionCatalog.GetValueOrDefault(t.Name),DatabaseInterpreter.Model.DatabaseType.Postgres,true);
+                var actual=await query.ExecuteStandaloneAsync(connection,sql);
+                Check(actual.IsSuccess&&projected is not null&&projected.SequenceEqual(actual.Columns),"PG projected metadata agrees with actual SQL output: "+sql);
+            }
+            string lateralSql=$"SELECT l.id,d.result FROM {schema}.completion_l l CROSS JOIN LATERAL(SELECT l.id AS result) d";
+            var lateral=DatabaseManager.AppCore.Common.SqlCompletion.Analyze(lateralSql,lateralSql.IndexOf("l.id AS result",StringComparison.Ordinal)+2,DatabaseInterpreter.Model.DatabaseType.Postgres)!;
+            Check(DatabaseManager.AppCore.Common.SqlCompletion.ReferencesForQualifier(lateral,"l",DatabaseInterpreter.Model.DatabaseType.Postgres).Single().Name=="completion_l"
+                &&(await query.ExecuteStandaloneAsync(connection,lateralSql)).IsSuccess,"PG actual LATERAL left reference.");
             var dataSearch = await new DefaultFullDataSearchService().SearchAsync(connection,"literal%_",new FullDataSearchOptions {Database=connection.Database,Schema=schema});
             var match = dataSearch.Tables.SingleOrDefault(t=>t.TableName=="search.dot");
             Check(dataSearch.Error is null && match?.Error is null && match?.Rows.Count==1, "PG search must handle UUID/jsonb, wildcard text and dot-containing identifier");

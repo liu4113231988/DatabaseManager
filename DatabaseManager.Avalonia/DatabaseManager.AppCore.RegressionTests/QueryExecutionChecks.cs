@@ -43,6 +43,25 @@ internal static class QueryExecutionChecks
             string wildcardSql="WITH a AS (SELECT v.* FROM named_view v), b AS (SELECT * FROM a) SELECT b.* FROM b ORDER BY id";
             var wildcard=DatabaseManager.AppCore.Common.SqlCompletion.Analyze(wildcardSql,wildcardSql.IndexOf("b.*",StringComparison.Ordinal)+2,DatabaseInterpreter.Model.DatabaseType.Sqlite)!.Tables.Single();
             Check(wildcard.WildcardSource?.WildcardSource?.Name=="named_view"&&(await Execute(wildcardSql)).Columns.SequenceEqual(new[]{"id","value"}),"SQLite wildcard CTE lineage matches real projected columns.");
+            await Execute("CREATE TABLE completion_l(left_label text,id int,k int); CREATE TABLE completion_r(right_label text,id int,k int)");
+            var projectionCatalog=new Dictionary<string,IReadOnlyList<string>>();
+            foreach(var name in new[]{"completion_l","completion_r"})
+            {
+                var found=(await schemaService.GetCompletionObjectsAsync(expected,path,null,name)).Single();
+                projectionCatalog[name]=(await schemaService.GetCompletionColumnsAsync(expected,path,found.DbObject!,false)).Select(c=>c.Name).ToArray();
+            }
+            foreach(string sql in new[]{
+                "SELECT d.* FROM (SELECT * FROM completion_l l JOIN completion_r r USING(k,id)) d",
+                "SELECT d.* FROM (SELECT l.*,r.right_label AS rhs FROM completion_l l JOIN completion_r r ON true) d",
+                "SELECT d.* FROM (SELECT id AS first_id FROM completion_l INTERSECT SELECT id AS second_id FROM completion_r) d",
+                "WITH RECURSIVE d AS (SELECT 1 AS n UNION ALL SELECT n+1 FROM d WHERE n<3) SELECT d.* FROM d"})
+            {
+                var shape=DatabaseManager.AppCore.Common.SqlCompletion.Analyze(sql,sql.IndexOf("d.*",StringComparison.Ordinal)+2,DatabaseInterpreter.Model.DatabaseType.Sqlite)!.Tables.Single();
+                var projected=DatabaseManager.AppCore.Common.SqlCompletionProjection.ResolveColumns(shape,t=>projectionCatalog.GetValueOrDefault(t.Name),DatabaseInterpreter.Model.DatabaseType.Sqlite,true);
+                var actual=await Execute(sql);
+                Check(projected is not null&&projected.SequenceEqual(actual.Columns),"SQLite projected metadata agrees with actual SQL output: "+sql);
+            }
+
 
             Check(await service.BeginTransactionAsync(connection.Name), "Transaction should begin.");
             Check(service.IsTransactionActive("REGRESSION"), "Transaction names must be case insensitive.");

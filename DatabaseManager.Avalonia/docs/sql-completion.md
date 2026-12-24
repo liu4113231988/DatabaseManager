@@ -11,7 +11,11 @@
 | `WHERE u.`、`JOIN ... ON t.` | 按当前作用域的别名解析字段；选中别名候选可自动插入点号后继续提示字段 |
 | `JOIN ... USING (` | 公共字段，不添加限定词；对全部已知物理表的显式多 JOIN 链，只提示左侧出现一次且右表共有的字段，并排除已经使用的名字 |
 | `WITH r AS (SELECT id, name AS label ...)`、`FROM (SELECT id AS item_id ...) d` | 提示已知输出列，不把逻辑表误识别成物理同名表 |
-| `WITH a AS (SELECT t.* FROM public.items t), b AS (SELECT * FROM a) SELECT b.` | 仅对单来源完整通配符推导列，复用底层表/视图元数据 |
+| `WITH a AS (SELECT t.* FROM public.items t), b AS (SELECT * FROM a) SELECT b.` | 对确认来源的完整通配符推导列，复用底层表/视图元数据 |
+| `SELECT d. FROM (SELECT u.*, o.amount AS total FROM users u JOIN orders o ON ...) d` | 按投影顺序展开明确别名/多表通配符和显式输出名；隐藏重复、不可确认的列名 |
+| `SELECT d. FROM (SELECT * FROM users JOIN orders USING (id)) d` | 简单双表 USING 合并字段；PostgreSQL 与 SQLite 依各自规则处理顺序 |
+| `SELECT id AS first_id FROM a UNION SELECT id AS other_id FROM b ORDER BY first_` | 集合结果使用首分支输出名；递归 CTE 采用明确列或可确认锚点 |
+| `SELECT ... FROM users u CROSS JOIN LATERAL (SELECT u.) d` | PostgreSQL 明确 LATERAL 可见左侧已出现来源；SQL Server/Oracle APPLY 同类处理，非 LATERAL 不继承 |
 | `SELECT ... FROM users u WHERE EXISTS (SELECT ... FROM orders o WHERE u.)` | 表达式子查询可访问可见外层别名；同名内层别名遮蔽外层，外层字段插入限定名 |
 | `SELECT id AS total_id FROM items ORDER BY total_` | 提示明确 SELECT 输出别名；WHERE 不暴露该别名 |
 | 多表字段 | 显示并插入别名或完整表限定名，如 `u.name`、`sales.users.id`，区分同名字段 |
@@ -28,7 +32,7 @@
 ## 边界
 
 - 不遍历所有服务器数据库。物理对象按目标数据库/Schema/名称读取；可见对象受当前连接的元数据权限限制。
-- 这是针对编辑中不完整 SQL 的轻量分析，不是完整 SQL 语言服务器。CTE、派生表推断明确列名、直接字段引用、显式 AS 的输出、可确认的单来源完整 `*` / `alias.*`，支持前序 CTE 链（深度有界）。递归/向前引用只依赖声明列或可证实的输出，未知形状不误查同名物理表。混合、多表通配符、无名复杂表达式、重复列名、无明确输出的集合运算暂不推断；集合 ORDER BY 不暴露最后一支的别名。非 LATERAL 派生表、CTE 声明及不确定的 LATERAL/APPLY 不推断外层关联。复合 USING 不猜测逗号连接优先级或此前已合并的重复列。
+- 这是针对编辑中不完整 SQL 的轻量分析，不是完整 SQL 语言服务器。CTE、派生表支持可确认的有序投影段（显式列、直接字段、完整 `*` / `alias.*`），多表/混合通配符要等所有来源字段齐全；重复输出名不作为唯一字段提示，不猜测某些数据库自动生成的重名后缀。普通多表及简单双表 USING 补全已知形状，复杂 NATURAL/多次合并/混合逗号 JOIN、未知表达式、无法确认的表函数、无法证明完整宽度的部分列别名列表仍保守（可提示声明前缀，已知剩余列名则保留，但不把未知形状展开为完整通配符）；复合 USING 候选不猜测此前已合并的重复列。集合查询的首个明确 SELECT 确定输出名，不用最后一支；嵌套 WITH/括号集合分支未知时不展开。递归 CTE 声明列优先，否则依靠确定锚点输出，不递归展开自引用。非 LATERAL 派生表、CTE 声明及不确定的 LATERAL/APPLY 不继承外层；明确 PostgreSQL LATERAL 和 SQL Server/Oracle APPLY 只允许左侧已经出现的来源，复杂连接绑定不猜。
 - 未指定 Schema 且存在多个同名对象时，不猜测搜索路径；指定 Schema 后再提示字段。PostgreSQL 查询会话可能执行 SET search_path，独立元数据连接不能证明当前会话路径，所以暂不自动选择同名对象。
 - 元数据请求失败不影响 SQL 编辑或执行，不会自动执行编辑器中的 SQL。
 
@@ -36,7 +40,7 @@
 
 `SqlCompletionChecks` 在 AppCore 回归执行器中覆盖作用域、别名、分组连接、数据库隔离、跨库语义、引号、注释/字符串和替换区间。
 
-P0 隔离 UI 冒烟使用合成元数据，验证真实 Ctrl+Space/输入事件、超过 80 项的列表过滤、点号切换、Tab 接受、JOIN 同名字段限定、异步字段刷新、缓存复用、WHERE/ON/USING、空格触发、别名插入后字段弹窗、CTE/派生表输出、未展开对象的两级异步获取、关联及遮蔽作用域、通配符链复用缓存、ORDER BY 别名、多 JOIN USING、切库时丢弃旧结果及 Esc 取消。AppCore 另外使用隔离 SQLite 和 PostgreSQL，验证实际元数据读取、特殊字符对象名、关联子查询和通配符 CTE 的查询输出与元数据一致。截图输出为 `artifacts/p0-ui/sql-completion.png`。
+P0 隔离 UI 冒烟使用合成元数据，验证真实 Ctrl+Space/输入事件、超过 80 项的列表过滤、点号切换、Tab 接受、JOIN 同名字段限定、异步字段刷新、缓存复用、WHERE/ON/USING、空格触发、别名插入后字段弹窗、CTE/派生表输出、未展开对象的两级异步获取、关联及遮蔽作用域、通配符链/混合投影复用缓存、ORDER BY 首分支别名、递归锚点、多 JOIN USING、明确 LATERAL 左来源、切库时丢弃旧结果及 Esc 取消。AppCore 另外使用隔离 SQLite 和 PostgreSQL，验证实际元数据读取、特殊字符对象名、关联子查询、混合通配符、双表 USING（不同方言的列序）、集合分支、递归 CTE 和 PostgreSQL LATERAL 实际查询输出与元数据一致。SQL Server/Oracle APPLY 仅上下文回归，尚未真实实例验证。截图输出为 `artifacts/p0-ui/sql-completion.png`。
 
 ```powershell
 dotnet build DatabaseManager.Avalonia/DatabaseManager.Avalonia.sln -c Release

@@ -73,10 +73,37 @@ internal static class SqlCompletionChecks
         Check(Context("SELECT d.| FROM (SELECT u.* FROM public.users u) d").Tables.Single().WildcardSource?.Name=="users","Qualified single-table wildcard source.");
         var chain=Context("WITH a AS (SELECT * FROM public.users), b AS (SELECT * FROM a) SELECT b.| FROM b").Tables.Single();
         Check(chain.WildcardSource?.WildcardSource?.Name=="users","Sequential CTE wildcard lineage.");
-        Check(Context("WITH r AS (SELECT * FROM public.users UNION SELECT * FROM public.orders) SELECT r.| FROM r").Tables.Single().WildcardSource is null,"Set wildcard cannot guess lineage.");
-        Check(Context("SELECT d.| FROM (SELECT *, id AS another FROM public.users) d").Tables.Single().WildcardSource is null,"Mixed wildcard cannot guess output.");
-        Check(Context("SELECT d.| FROM (SELECT * FROM public.users JOIN public.orders ON true) d").Tables.Single().WildcardSource is null,"Multiple source wildcard cannot guess output.");
+        Check(Context("WITH r AS (SELECT * FROM public.users UNION SELECT * FROM public.orders) SELECT r.| FROM r").Tables.Single().WildcardSource?.Name=="users","Set output follows first branch.");
+        Check(Context("SELECT d.| FROM (SELECT *, id AS another FROM public.users) d").Tables.Single().ProjectionParts?.Count==2,"Mixed projection preserves ordered wildcard and name.");
+        Check(Context("SELECT d.| FROM (SELECT * FROM public.users JOIN public.orders ON true) d").Tables.Single().ProjectionParts?.Single().Sources?.Count==2,"Explicit JOIN wildcard preserves ordered sources.");
         Check(Context("WITH RECURSIVE r AS (SELECT * FROM r) SELECT r.| FROM r").Tables.Single().WildcardSource is null,"Recursive wildcard cannot resolve to a physical table.");
+        var pg=DatabaseType.Postgres;
+        SqlCompletionContext Dialect(string sql,DatabaseType type)
+            => SqlCompletion.Analyze(sql.Remove(sql.IndexOf('|'),1),sql.IndexOf('|'),type)!;
+        string[]? Physical(SqlCompletionTable t)=>t.Name switch {"users"=>["name","id"],"orders"=>["id","amount"],_=>null};
+        IReadOnlyList<string>? Projection(string sql,DatabaseType type=DatabaseType.Postgres,bool raw=false)
+            =>SqlCompletionProjection.ResolveColumns(Dialect(sql,type).Tables.Single(),Physical,type,raw);
+        Check(Projection("SELECT d.| FROM (SELECT * FROM public.users u JOIN public.orders o ON true) d")!.SequenceEqual(new[]{"name","amount"}),"Duplicates across wildcard sources must not be offered.");
+        Check(Projection("SELECT d.| FROM (SELECT u.*, o.amount AS total FROM public.users u JOIN public.orders o ON true) d")!.SequenceEqual(new[]{"name","id","total"}),"Qualified mixed wildcard preserves output order.");
+        Check(Projection("SELECT d.| FROM (SELECT * FROM public.users u JOIN public.orders o USING (id)) d",pg,true)!.SequenceEqual(new[]{"id","name","amount"}),"PG USING key first.");
+        Check(Projection("SELECT d.| FROM (SELECT * FROM public.users u JOIN public.orders o USING (id)) d",DatabaseType.Sqlite,true)!.SequenceEqual(new[]{"name","id","amount"}),"SQLite USING retains left order.");
+        Check(Projection("SELECT d.| FROM (SELECT * FROM public.users u NATURAL JOIN public.orders o) d") is null,"Natural wildcard remains unknown.");
+        Check(Projection("SELECT d.| FROM (SELECT * FROM public.users u JOIN public.orders o USING (id) JOIN public.users x ON true) d") is null,"Complex merged wildcard remains unknown.");
+        Check(Projection("SELECT d.| FROM (SELECT u.*, x.* FROM public.users u JOIN public.missing x ON true) d") is null,"Pending source must not introduce partial/ambiguous output.");
+        Check(Projection("WITH a AS(SELECT id, 1+2 FROM public.users) SELECT d.| FROM (SELECT * FROM a) d") is null,"Partial unnamed shape cannot be expanded.");
+        Check(Projection("WITH a(x) AS(SELECT id,name FROM public.users) SELECT a.| FROM a")!.SequenceEqual(new[]{"x","name"}),"Partial CTE list preserves known remainder.");
+        Check(Projection("WITH a(x) AS(SELECT * FROM public.users) SELECT d.| FROM (SELECT * FROM a) d") is null,"Partial list over wildcard cannot fabricate complete shape.");
+        Check(Projection("WITH a(x) AS(SELECT * FROM public.users) SELECT a.| FROM a")!.SequenceEqual(new[]{"x"}),"Explicit known prefix remains available directly.");
+
+        Check(Dialect("SELECT id AS first_output FROM public.users UNION SELECT id AS second_output FROM public.orders ORDER BY |",pg).OrderProjection?.OutputColumns?.SequenceEqual(new[]{"first_output"})==true,"Set ORDER uses first branch name only.");
+        Check(Projection("WITH r AS (SELECT id AS first_output FROM public.users EXCEPT SELECT id AS other FROM public.orders) SELECT r.| FROM r")!.SequenceEqual(new[]{"first_output"}),"EXCEPT inherits first branch names.");
+        Check(Projection("WITH RECURSIVE r AS (SELECT 1 AS n UNION ALL SELECT n+1 FROM r WHERE n<3) SELECT r.| FROM r")!.SequenceEqual(new[]{"n"}),"Recursive CTE inherits anchor name.");
+        Check(Projection("WITH RECURSIVE r AS (SELECT 1 AS n UNION ALL SELECT r.| FROM r WHERE n<3) SELECT * FROM r")!.SequenceEqual(new[]{"n"}),"Recursive member sees anchor output.");
+        var lateral=Dialect("SELECT * FROM public.users u CROSS JOIN LATERAL(SELECT u.|) d JOIN public.orders f ON true",pg);
+        Check(SqlCompletion.ReferencesForQualifier(lateral,"u",pg).Single().Name=="users"&&SqlCompletion.ReferencesForQualifier(lateral,"f",pg).Count==0,"Explicit LATERAL sees preceding but not future source.");
+        var apply=Dialect("SELECT * FROM dbo.users u CROSS APPLY(SELECT u.|) d JOIN dbo.orders f ON 1=1",DatabaseType.SqlServer);
+        Check(SqlCompletion.ReferencesForQualifier(apply,"u",DatabaseType.SqlServer).Single().Name=="users"&&SqlCompletion.ReferencesForQualifier(apply,"f",DatabaseType.SqlServer).Count==0,"SQL Server APPLY sees left source.");
+
         Check(Context("WITH RECURSIVE r AS (SELECT * FROM s), s(x) AS (SELECT 1) SELECT r.| FROM r").Tables.Single().WildcardSource?.OutputColumns?.Single()=="x","Forward recursive explicit names shadow physical table.");
         Check(Context("SELECT * FROM public.users u JOIN public.orders o ON true JOIN public.\"Users\" t USING (id, |) JOIN public.u x ON true").Tables.Count==3,"USING only considers sources before active join.");
         Check(Context("SELECT * FROM public.users u JOIN public.orders o USING (id, |)").UsedUsingColumns!.SequenceEqual(new[]{"id"}),"USING excludes already named fields.");

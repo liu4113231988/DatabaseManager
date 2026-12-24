@@ -6,7 +6,13 @@ namespace DatabaseManager.AppCore.Common;
 
 public sealed record SqlCompletionLookup(string Database,string? Schema,string? Name);
 public sealed record SqlCompletionTable(string Name, string? Schema, string? Database, string? Alias,
-    IReadOnlyList<string>? OutputColumns = null, SqlCompletionTable? WildcardSource = null);
+    IReadOnlyList<string>? OutputColumns = null, SqlCompletionTable? WildcardSource = null,
+    IReadOnlyList<SqlCompletionProjectionPart>? ProjectionParts = null, bool CompleteOutput = false);
+
+/// <summary>One ordered projection segment: an explicitly named expression or a wildcard over confirmed sources.
+/// UsingNames describes a single validated two-source USING merge, never an arbitrary join tree.</summary>
+public sealed record SqlCompletionProjectionPart(string? Name, IReadOnlyList<SqlCompletionTable>? Sources = null,
+    IReadOnlyList<string>? UsingNames = null);
 
 public sealed record SqlCompletionContext(int StartOffset, int EndOffset, string Prefix,
     IReadOnlyList<string> Qualifiers, bool AfterDot, bool ExpectsTable, bool ExpectsColumn,
@@ -15,7 +21,7 @@ public sealed record SqlCompletionContext(int StartOffset, int EndOffset, string
     IReadOnlyList<IReadOnlyList<SqlCompletionTable>>? OuterScopes = null,
     IReadOnlyList<string>? OrderOutputNames = null,
     IReadOnlyList<string>? UsedUsingColumns = null,
-    bool RestrictUnboundQualifier = false);
+    bool RestrictUnboundQualifier = false, SqlCompletionTable? OrderProjection = null);
 
 /// <summary>不执行 SQL 的补全上下文分析；只从当前语句的查询作用域解析物理表。</summary>
 public static class SqlCompletion
@@ -25,7 +31,7 @@ public static class SqlCompletion
         """, RegexOptions.CultureInvariant);
     private static readonly HashSet<string> Clauses = new(StringComparer.OrdinalIgnoreCase)
     {
-        "SELECT", "FROM", "JOIN", "WHERE", "ON", "USING", "GROUP", "ORDER", "HAVING", "UPDATE",
+        "SELECT", "FROM", "JOIN", "APPLY", "WHERE", "ON", "USING", "GROUP", "ORDER", "HAVING", "UPDATE",
         "INTO", "SET", "VALUES", "RETURNING", "LIMIT", "OFFSET", "UNION", "EXCEPT", "INTERSECT",
         "FETCH", "FOR", "WINDOW", "QUALIFY",
     };
@@ -36,7 +42,11 @@ public static class SqlCompletion
         "AND", "OR", "NOT", "IN", "IS", "LIKE", "BETWEEN", "CASE", "WHEN", "THEN", "ELSE", "END", "DISTINCT", "ALL", "TOP",
     };
     private sealed record Token(string Text, int Start, int End, int Depth, bool Identifier);
-    private sealed record Projection(IReadOnlyList<string> Names, SqlCompletionTable? WildcardSource = null);
+    private sealed record Projection(IReadOnlyList<string> Names, SqlCompletionTable? WildcardSource = null,
+        IReadOnlyList<SqlCompletionProjectionPart>? Parts = null, bool Complete = false, int? Width = null)
+    {
+        public SqlCompletionTable ToReference()=>new(string.Empty,null,null,null,Names,WildcardSource,Parts,Complete);
+    }
     private sealed record Cte(string Name, Projection Shape);
     private static readonly Projection UnknownProjection = new(Array.Empty<string>());
 
@@ -97,7 +107,7 @@ public static class SqlCompletion
                 previous--;
             }
         }
-        bool expectsTable = previous >= 0 && tokens[previous].Text.ToUpperInvariant() is "FROM" or "JOIN" or "UPDATE" or "INTO" or "TABLE";
+        bool expectsTable = previous >= 0 && tokens[previous].Text.ToUpperInvariant() is "FROM" or "JOIN" or "APPLY" or "LATERAL" or "UPDATE" or "INTO" or "TABLE";
 
         var queries = new Stack<Token>();
         foreach (var token in tokens.TakeWhile(t => t.Start < caret))
@@ -124,13 +134,13 @@ public static class SqlCompletion
         bool inFromAtCaret = false;
         foreach (var token in scope.Where(t=>t.End<=start))
         {
-            if (token.Text.Equals("FROM", StringComparison.OrdinalIgnoreCase) || token.Text.Equals("JOIN", StringComparison.OrdinalIgnoreCase)) inFromAtCaret = true;
+            if (token.Text.Equals("FROM", StringComparison.OrdinalIgnoreCase) || token.Text.Equals("JOIN", StringComparison.OrdinalIgnoreCase) || token.Text.Equals("APPLY",StringComparison.OrdinalIgnoreCase)) inFromAtCaret = true;
             else if (Clauses.Contains(token.Text) && token.Text.ToUpperInvariant() is not ("ON" or "USING")) inFromAtCaret = false;
         }
         if (before >= 0 && tokens[before].Text == "," && tokens[before].Depth==scopeDepth && inFromAtCaret) expectsTable = true;
         if (expectsTable) expectsColumn = false;
         string previousText = before >= 0 ? tokens[before].Text.ToUpperInvariant() : "";
-        bool autoBoundary = (expectsTable || expectsColumn) && previousText is "SELECT" or "FROM" or "JOIN" or "UPDATE" or "INTO"
+        bool autoBoundary = (expectsTable || expectsColumn) && previousText is "SELECT" or "FROM" or "JOIN" or "APPLY" or "LATERAL" or "UPDATE" or "INTO"
             or "WHERE" or "ON" or "BY" or "HAVING" or "SET" or "RETURNING" or "AND" or "OR" or "NOT" or "WHEN" or "THEN"
             or "ELSE" or "DISTINCT" or "ALL" or "," or "(" or "=" or "<" or ">" or "+" or "-" or "*" or "/";
 
@@ -162,7 +172,7 @@ public static class SqlCompletion
             var items=tokens.Skip(open+1).Take(close-open-1).ToArray();
             return items.Length>0 && items.Length%2==1 &&
                 items.Select((t,j)=>j%2==0?t.Identifier&&!AliasStops.Contains(t.Text):t.Text==",").All(x=>x)
-                ?UniqueNames(items.Where((_,j)=>j%2==0).Select(t=>t.Text)):null;
+                ?items.Where((_,j)=>j%2==0).Select(t=>t.Text).ToArray():null;
         }
 
         List<Token> ScopeFor(Token query)
@@ -172,31 +182,76 @@ public static class SqlCompletion
             return tokens.Where(t=>t.Start>=query.Start&&t.Start<end&&t.Depth==query.Depth).ToList();
         }
 
-        // Only a complete simple single-source wildcard can be a lazy
-        // projection. A mixed wildcard can introduce unknown duplicate names.
+        // Projection names and wildcard segments keep their SQL order.
+        // Unknown expression names make the shape partial; partial shapes may
+        // still show known named columns directly but cannot be expanded by *.
         Projection ReadProjection(IReadOnlyList<Token> query,IReadOnlyList<Cte> visible,int nesting,bool onlyAliases=false)
         {
             int selectIndex=-1;
             for(int j=0;j<query.Count;j++)
                 if(query[j].Text.Equals("SELECT",StringComparison.OrdinalIgnoreCase)){selectIndex=j;break;}
-            if(selectIndex<0)return UnknownProjection;
-            var result=new List<string>();
+            if(selectIndex<0||nesting>=8)return UnknownProjection;
+            var named=new List<string>();
             var aliases=new List<string>();
+            var parts=new List<SqlCompletionProjectionPart>();
             var segment=new List<Token>();
-            bool wildcard=false;
-            string? wildcardQualifier=null;
+            List<SqlCompletionTable>? sources=null;
+            bool unknown=false,hasWildcard=false;
             int segments=0;
+            string? ReadName()
+            {
+                if(segment.Count>=2&&segment[^2].Text.Equals("AS",StringComparison.OrdinalIgnoreCase)&&segment[^1].Identifier
+                    && !AliasStops.Contains(segment[^1].Text))
+                {aliases.Add(segment[^1].Text);return segment[^1].Text;}
+                if(segment.Count>0&&segment.Count%2==1&&segment.Select((t,i)=>i%2==0?t.Identifier&&!AliasStops.Contains(t.Text):t.Text==".").All(x=>x))
+                    return segment[^1].Text;
+                return null;
+            }
+            bool CanExpand(SqlCompletionTable source)=>source.Name.Length>0||source.CompleteOutput;
             void AddSegment()
             {
-                if(segment.Count==0)return;
+                if(segment.Count==0){unknown=true;return;}
                 segments++;
-                if(segment.Count==1 && segment[0].Text=="*") wildcard=true;
-                else if(segment.Count==3&&segment[0].Identifier&&segment[1].Text=="."&&segment[2].Text=="*")
-                {wildcard=true;wildcardQualifier=segment[0].Text;}
-                else if(segment.Count>=2&&segment[^2].Text.Equals("AS",StringComparison.OrdinalIgnoreCase)&&segment[^1].Identifier
-                    && !AliasStops.Contains(segment[^1].Text)){result.Add(segment[^1].Text);aliases.Add(segment[^1].Text);}
-                else if(segment.Count%2==1&&segment.Select((t,i)=>i%2==0?t.Identifier&&!AliasStops.Contains(t.Text):t.Text==".").All(x=>x))
-                    result.Add(segment[^1].Text);
+                bool bare=segment.Count==1&&segment[0].Text=="*";
+                bool qualified=segment.Count==3&&segment[0].Identifier&&segment[1].Text=="."&&segment[2].Text=="*";
+                if(bare||qualified)
+                {
+                    hasWildcard=true;
+                    sources??=ReadSources(query,visible,nesting+1);
+                    if(qualified)
+                    {
+                        var matches=sources.Where(t=>AliasEquals(t.Alias??t.Name,segment[0].Text,databaseType)).ToArray();
+                        if(matches.Length==1&&CanExpand(matches[0]))parts.Add(new(null,matches));
+                        else unknown=true;
+                    }
+                    else
+                    {
+                        // Bare * must account for every source. NATURAL and
+                        // arbitrary nested/merged join trees remain unknown.
+                        int from=-1;
+                        for(int j=0;j<query.Count;j++)if(query[j].Text.Equals("FROM",StringComparison.OrdinalIgnoreCase)){from=j;break;}
+                        var fromTokens=from<0?Array.Empty<Token>():query.Skip(from+1).TakeWhile(t=>
+                            t.Text.ToUpperInvariant() is not ("WHERE" or "GROUP" or "HAVING" or "ORDER" or "LIMIT" or "OFFSET" or "RETURNING" or "QUALIFY")).ToArray();
+                        int joins=fromTokens.Count(t=>t.Text.ToUpperInvariant() is "JOIN" or "APPLY");
+                        int commas=fromTokens.Count(t=>t.Text==",");
+                        var usingTokens=fromTokens.Where(t=>t.Text.Equals("USING",StringComparison.OrdinalIgnoreCase)).ToArray();
+                        if(from<0||sources.Count==0||sources.Count!=1+joins+commas||sources.Any(t=>!CanExpand(t))||
+                            fromTokens.Any(t=>t.Text.ToUpperInvariant() is "NATURAL" or "PIVOT" or "UNPIVOT" or "APPLY"))
+                            unknown=true;
+                        else if(usingTokens.Length==0)parts.Add(new(null,sources.ToArray()));
+                        else if(usingTokens.Length==1&&sources.Count==2&&joins==1&&commas==0&&
+                            databaseType is DatabaseType.Postgres or DatabaseType.KingbaseES or DatabaseType.Sqlite)
+                        {
+                            int index=tokens.FindIndex(t=>t.Start==usingTokens[0].Start)+1;
+                            var names=ExplicitColumnList(index,ClosingParen(index));
+                            if(names is not null&&names.Count>0)parts.Add(new(null,sources.ToArray(),names));
+                            else unknown=true;
+                        }
+                        else unknown=true;
+                    }
+                }
+                else if(ReadName() is { } name){named.Add(name);parts.Add(new(name));}
+                else unknown=true;
                 segment.Clear();
             }
             for(int j=selectIndex+1;j<query.Count;j++)
@@ -207,31 +262,64 @@ public static class SqlCompletion
                 if(t.Text==",")AddSegment();else segment.Add(t);
             }
             AddSegment();
-            if(wildcard)
+            if(onlyAliases)
             {
-                if(onlyAliases || nesting>=8 || segments!=1 ||
-                    query.Any(t=>SetOperator(t.Text)||t.Text.Equals("JOIN",StringComparison.OrdinalIgnoreCase)
-                    ||t.Text.Equals("APPLY",StringComparison.OrdinalIgnoreCase)
-                    ||t.Text.Equals("INTO",StringComparison.OrdinalIgnoreCase)))return UnknownProjection;
-                var sources=ReadSources(query,visible,nesting+1);
-                if(sources.Count!=1)return UnknownProjection;
-                var source=sources[0];
-                if(wildcardQualifier is not null&&!AliasEquals(source.Alias??source.Name,wildcardQualifier,databaseType))return UnknownProjection;
-                if(string.IsNullOrEmpty(source.Name)&&source.WildcardSource is null&&source.OutputColumns?.Count is not >0)return UnknownProjection;
-                return new(Array.Empty<string>(),source);
+                if(hasWildcard)return UnknownProjection; // unknown collisions with output names
+                return new(UniqueNames(named).Where(x=>aliases.Any(a=>AliasEquals(a,x,databaseType))).ToArray());
             }
-            var unique=UniqueNames(result);
-            return new(onlyAliases?unique.Where(x=>aliases.Any(a=>AliasEquals(a,x,databaseType))).ToArray():unique);
+            if(hasWildcard)
+            {
+                if(unknown||parts.Count==0)return UnknownProjection;
+                if(parts.Count==1&&parts[0].Sources?.Count==1&&parts[0].UsingNames is null)
+                    return new(Array.Empty<string>(),parts[0].Sources![0],Complete:true);
+                return new(Array.Empty<string>(),Parts:parts,Complete:true);
+            }
+            var unique=UniqueNames(named);
+            return new(unique,Parts:!unknown&&unique.Count!=named.Count?parts:null,Complete:!unknown,Width:segments);
         }
 
         Projection ProjectedColumns(int open,int close,IReadOnlyList<Cte> visible,int nesting)
         {
             if(close<0||nesting>=8)return UnknownProjection;
             var query=tokens.Skip(open+1).Take(close-open-1).Where(t=>t.Depth==tokens[open].Depth+1).ToArray();
-            // Declared CTE columns override unresolved set/local-WITH output.
-            if(query.Any(t=>SetOperator(t.Text))||query.FirstOrDefault()?.Text.Equals("WITH",StringComparison.OrdinalIgnoreCase)==true)
-                return UnknownProjection;
-            return ReadProjection(query,visible,nesting);
+            // A set expression adopts the first SELECT's output names.
+            // Parenthesized or WITH-local branches need a full grammar.
+            if(query.FirstOrDefault()?.Text.Equals("SELECT",StringComparison.OrdinalIgnoreCase)!=true)return UnknownProjection;
+            return ReadProjection(query.TakeWhile(t=>!SetOperator(t.Text)).ToArray(),visible,nesting);
+        }
+
+        // SQL permits partial derived/CTE alias lists in some dialects.
+        // The entire output is known only when the projection width agrees or
+        // the remaining names are independently known.
+        int? KnownWidth(int open,int close)
+        {
+            if(open<0||close<=open)return null;
+            var first=tokens.Skip(open+1).Take(close-open-1).Where(t=>t.Depth==tokens[open].Depth+1)
+                .TakeWhile(t=>!SetOperator(t.Text)).ToArray();
+            if(first.FirstOrDefault()?.Text.Equals("SELECT",StringComparison.OrdinalIgnoreCase)!=true)return null;
+            var projection=first.Skip(1).TakeWhile(t=>!Clauses.Contains(t.Text)).ToArray();
+            if(projection.Length==0||projection.Any(t=>t.Text=="*"))return null;
+            return 1+projection.Count(t=>t.Text==",");
+        }
+
+        Projection DeclaredColumns(IReadOnlyList<string>? columns,Projection? underlying=null,int? width=null)
+        {
+            if(columns is null||columns.Count==0)return UnknownProjection;
+            width=underlying?.Width??width;
+            IReadOnlyList<string> raw=columns;
+            bool complete=width==columns.Count;
+            if(underlying is { Complete:true,WildcardSource:null }&&width>columns.Count)
+            {
+                var existing=underlying.Parts is null?underlying.Names:
+                    underlying.Parts.All(p=>p.Name is not null)?underlying.Parts.Select(p=>p.Name!).ToArray():null;
+                if(existing is not null&&existing.Count==width)
+                {
+                    raw=columns.Concat(existing.Skip(columns.Count)).ToArray();complete=true;
+                }
+            }
+            var unique=UniqueNames(raw);
+            return new(unique,Parts:complete&&unique.Count!=raw.Count?raw.Select(c=>new SqlCompletionProjectionPart(c)).ToArray():null,
+                Complete:complete,Width:width);
         }
 
         List<Cte> ReadCtes(int queryStart,int queryDepth)
@@ -276,15 +364,25 @@ public static class SqlCompletion
                     // Recursive WITH exposes self/forward names, but their
                     // inferred wildcard shapes are not recursively guessed.
                     var future=(recursive?definitions.Skip(d):implicitRecursion?definitions.Skip(d).Take(1):Enumerable.Empty<(string Name,int Open,int Close,IReadOnlyList<string>? Columns)>())
-                        .Select(x=>new Cte(x.Name,new(x.Columns??Array.Empty<string>()))).ToArray();
+                        .Select(x=>new Cte(x.Name,DeclaredColumns(x.Columns,width:KnownWidth(x.Open,x.Close)))).ToArray();
                     if(tokens[definition.Close].Start>=queryStart)
                     {
-                        if(recursive||implicitRecursion)result.AddRange(future);
+                        if(recursive||implicitRecursion)
+                        {
+                            // In a recursive member, the completed first
+                            // SELECT is the anchor. It cannot resolve self via
+                            // a physical table because the placeholder is visible.
+                            if(definition.Columns is null&&tokens.Skip(definition.Open+1).Take(definition.Close-definition.Open-1)
+                                .Any(t=>t.Depth==cteDepth+1&&t.Start<queryStart&&SetOperator(t.Text)))
+                                future[0]=new(definition.Name,ProjectedColumns(definition.Open,definition.Close,result.Concat(future).ToArray(),0));
+                            result.AddRange(future);
+                        }
                         break;
                     }
                     var visible=result.Concat(future).ToArray();
-                    result.Add(new(definition.Name,definition.Columns is not null?new(definition.Columns):
-                        ProjectedColumns(definition.Open,definition.Close,visible,0)));
+                    var projected=ProjectedColumns(definition.Open,definition.Close,visible,0);
+                    result.Add(new(definition.Name,definition.Columns is not null?
+                        DeclaredColumns(definition.Columns,projected,KnownWidth(definition.Open,definition.Close)):projected));
                 }
             }
             return result;
@@ -297,14 +395,14 @@ public static class SqlCompletion
             for(int i=0;i<query.Count-1&&query[i].Start<cutoff;i++)
             {
                 string keyword=query[i].Text.ToUpperInvariant();
-                if(keyword is "FROM" or "JOIN")inFrom=true;
+                if(keyword is "FROM" or "JOIN" or "APPLY")inFrom=true;
                 else if(Clauses.Contains(keyword)&&keyword is not ("ON" or "USING"))inFrom=false;
-                if(keyword is not ("FROM" or "JOIN" or "UPDATE" or "INTO")&&!(keyword==","&&inFrom))continue;
+                if(keyword is not ("FROM" or "JOIN" or "APPLY" or "UPDATE" or "INTO")&&!(keyword==","&&inFrom))continue;
                 int next=i+1;
                 var parts=new List<string>();
                 Projection? projection=null;
                 if(query[next].Text.Equals("LATERAL",StringComparison.OrdinalIgnoreCase))next++;
-                if(next>=query.Count)continue;
+                if(next>=query.Count||query[next].Start>=cutoff)continue;
                 if(query[next].Text=="(")
                 {
                     int open=tokens.FindIndex(t=>t.Start==query[next].Start);
@@ -341,11 +439,11 @@ public static class SqlCompletion
                     int open=tokens.FindIndex(t=>t.Start==query[next+1].Start);
                     var names=ExplicitColumnList(open,ClosingParen(open));
                     // Only the declared leading names are known.
-                    if(names is not null)shape=shape?.WildcardSource is null&&shape?.Names.Count==names.Count?new(names):UnknownProjection;
+                    if(names is not null)shape=DeclaredColumns(names,shape);
                 }
                 result.Add(new(logical?string.Empty:parts.LastOrDefault()??string.Empty,
                     parts.Count>=2?parts[^2]:null,parts.Count==3?parts[0]:null,
-                    alias??(logical?parts.LastOrDefault():null),shape?.Names,shape?.WildcardSource));
+                    alias??(logical?parts.LastOrDefault():null),shape?.Names,shape?.WildcardSource,shape?.Parts,shape?.Complete??false));
             }
             return result;
         }
@@ -379,28 +477,49 @@ public static class SqlCompletion
                     var prior=tokens[j-1].Text.ToUpperInvariant();
                     if(prior is "AS" or "MATERIALIZED" or "FROM" or "JOIN" or "LATERAL" or "APPLY"){boundary=true;break;}
                 }
-                if(boundary||tokens[open-1].Text.ToUpperInvariant() is "AS" or "MATERIALIZED" or "FROM" or "JOIN" or "LATERAL" or "APPLY")break;
+                string openingContext=tokens[open-1].Text.ToUpperInvariant();
+                bool lateral=openingContext=="LATERAL"&&databaseType is DatabaseType.Postgres or DatabaseType.KingbaseES
+                    ||openingContext=="APPLY"&&databaseType is DatabaseType.SqlServer or DatabaseType.Oracle;
+                if(boundary||!lateral&&openingContext is ("AS" or "MATERIALIZED" or "FROM" or "JOIN" or "LATERAL" or "APPLY"))break;
                 var parentScope=ScopeFor(parent);
                 var parentClause=parentScope.LastOrDefault(t=>t.Start<tokens[open].Start&&Clauses.Contains(t.Text));
+                if(lateral)
+                {
+                    // A lateral right source can see preceding sources only.
+                    // Mixed comma/explicit join precedence is intentionally not inferred.
+                    var priorSources=parentScope.Where(t=>t.Start<tokens[open].Start).SkipWhile(t=>!t.Text.Equals("FROM",StringComparison.OrdinalIgnoreCase)).ToArray();
+                    if(priorSources.Any(t=>t.Text==",")&&priorSources.Any(t=>t.Text.ToUpperInvariant() is "JOIN" or "APPLY"))break;
+                    outer.Add(ReadSources(parentScope,ReadCtes(parent.Start,parent.Depth),cutoff:tokens[open].Start));
+                    continue;
+                }
                 if(parentClause?.Text.ToUpperInvariant() is not ("SELECT" or "WHERE" or "HAVING" or "ON" or "ORDER" or "GROUP"))break;
-                var parentCtes=ReadCtes(parent.Start,parent.Depth);
-                outer.Add(ReadSources(parentScope,parentCtes,cutoff:parentClause.Text.Equals("ON",StringComparison.OrdinalIgnoreCase)?parentClause.Start:int.MaxValue));
+                outer.Add(ReadSources(parentScope,ReadCtes(parent.Start,parent.Depth),
+                    cutoff:parentClause.Text.Equals("ON",StringComparison.OrdinalIgnoreCase)?parentClause.Start:int.MaxValue));
             }
         }
         IReadOnlyList<string>? orderNames=null;
+        SqlCompletionTable? orderProjection=null;
         bool restrictUnbound=scopeDepth>0;
         if(clause=="ORDER"&&select is not null)
         {
             bool setOrder=tokens.Any(t=>t.Depth==scopeDepth&&SetOperator(t.Text)&&t.Start<scopeStart
                 && !tokens.Any(x=>x.Start>t.Start&&x.Start<scopeStart&&x.Depth<scopeDepth));
-            if(setOrder) { tables.Clear();outer.Clear();restrictUnbound=true; } // final set ORDER cannot use last branch aliases
+            if(setOrder)
+            {
+                // Find the first SELECT in the same enclosing expression. Do
+                // not suggest any last-branch table qualifiers for the final ORDER.
+                int enclosing=tokens.FindLastIndex(t=>t.Start<select.Start&&t.Depth<scopeDepth);
+                var first=tokens.Skip(enclosing+1).FirstOrDefault(t=>t.Depth==scopeDepth&&t.Start<select.Start&&t.Text.Equals("SELECT",StringComparison.OrdinalIgnoreCase));
+                if(first is not null)orderProjection=ReadProjection(ScopeFor(first),ReadCtes(first.Start,first.Depth),0).ToReference();
+                tables.Clear();outer.Clear();restrictUnbound=true;
+            }
             else orderNames=ReadProjection(scope,ctes,0,onlyAliases:true).Names;
         }
         IReadOnlyList<string>? usedUsing=null;
         if(usingColumns)
             usedUsing=tokens.Where(t=>t.Start>clauseToken!.Start&&t.End<=start&&t.Depth==scopeDepth+1&&t.Identifier).Select(t=>t.Text).ToArray();
         return new(start,finish,prefix,qualifiers,afterDot,expectsTable,expectsColumn,tables,autoBoundary,usingColumns,
-            ctes.Select(c=>c.Name).Distinct(StringComparer.Ordinal).ToArray(),outer,orderNames,usedUsing,restrictUnbound);
+            ctes.Select(c=>c.Name).Distinct(StringComparer.Ordinal).ToArray(),outer,orderNames,usedUsing,restrictUnbound,orderProjection);
     }
 
     private static (int Start, int End) StatementRange(string sql, int caret)

@@ -464,13 +464,26 @@ public partial class SqlEditor : UserControl
             if(value is null)sb.Append("-:");
             else sb.Append(value.Length).Append(':').Append(value);
         }
+        int shapeBudget=256;
         void AppendReference(SqlCompletionTable table,int nesting=0)
         {
+            if(nesting>16||--shapeBudget<0){sb.Append("!;");return;}
             AppendString(table.Name);AppendString(table.Schema);AppendString(table.Database);AppendString(table.Alias);
-            sb.Append(table.OutputColumns?.Count??-1).Append(':');
+            sb.Append(table.CompleteOutput?'1':'0').Append(table.OutputColumns?.Count??-1).Append(':');
             if(table.OutputColumns is not null)foreach(var column in table.OutputColumns)AppendString(column);
-            if(table.WildcardSource is not null&&nesting<16){sb.Append('*');AppendReference(table.WildcardSource,nesting+1);}
-            else sb.Append(';');
+            if(table.WildcardSource is not null){sb.Append('*');AppendReference(table.WildcardSource,nesting+1);}
+            if(table.ProjectionParts is not null)
+            {
+                sb.Append('P').Append(table.ProjectionParts.Count).Append(':');
+                foreach(var part in table.ProjectionParts)
+                {
+                    AppendString(part.Name);sb.Append(part.UsingNames?.Count??-1).Append(':');
+                    if(part.UsingNames is not null)foreach(var name in part.UsingNames)AppendString(name);
+                    sb.Append(part.Sources?.Count??-1).Append(':');
+                    if(part.Sources is not null)foreach(var source in part.Sources)AppendReference(source,nesting+1);
+                }
+            }
+            sb.Append(';');
         }
         sb.Append(context.RestrictUnboundQualifier?'1':'0');
         sb.Append(context.Tables.Count).Append(':');
@@ -483,9 +496,10 @@ public partial class SqlEditor : UserControl
             }
         sb.Append('O');
         if(context.OrderOutputNames is not null)foreach(var column in context.OrderOutputNames)AppendString(column);
+        if(context.OrderProjection is not null){sb.Append('S');AppendReference(context.OrderProjection);}
         sb.Append('U');
         if(context.UsedUsingColumns is not null)foreach(var column in context.UsedUsingColumns)AppendString(column);
-        return sb.ToString();
+        return shapeBudget<0?Guid.NewGuid().ToString("N"):sb.ToString();
     }
 
     /// <summary>按对象树版本号惰性构建补全目录，树变更时自动失效。</summary>
@@ -576,23 +590,13 @@ public partial class SqlEditor : UserControl
     }
 
     private IReadOnlyList<string>? TryReferenceColumns(SqlCompletionTable reference,SqlCompletionContext context,SqlCompletionCatalog? catalog,DatabaseType type)
-    {
-        // Each wildcard points only to a source whose shape has already been
-        // parsed. Bound chains of CTE projections and reuse the ordinary column cache.
-        int nesting=0;
-        while(reference.WildcardSource is { } source)
+        => SqlCompletionProjection.ResolveColumns(reference,physical=>
         {
-            if(++nesting>16)return null;
-            reference=source;
-        }
-        if(reference.OutputColumns is not null)
-            return reference.OutputColumns.Count==0?null:reference.OutputColumns.Select(c=>SqlCompletion.NormalizeIdentifier(c,type)).Distinct(StringComparer.Ordinal).ToArray();
-        if(string.IsNullOrEmpty(reference.Name))return null;
-        var table=ResolveReference(reference,context,catalog,type);
-        if(table is null)return null;
-        _=GetColumnCandidates(table,context,catalog);
-        return _columnCompletionCache.TryGetValue(GetColumnCacheKey(table),out var columns)&&columns.Count>0?columns:null;
-    }
+            var table=ResolveReference(physical,context,catalog,type);
+            if(table is null)return null;
+            _=GetColumnCandidates(table,context,catalog);
+            return _columnCompletionCache.TryGetValue(GetColumnCacheKey(table),out var columns)&&columns.Count>0?columns:null;
+        },type);
 
     private IEnumerable<string> ReferenceColumns(SqlCompletionTable reference,SqlCompletionContext context,SqlCompletionCatalog? catalog,DatabaseType type)
         => TryReferenceColumns(reference,context,catalog,type)??Array.Empty<string>();
@@ -662,6 +666,9 @@ public partial class SqlEditor : UserControl
             if(context.OrderOutputNames is not null)
                 foreach(var output in context.OrderOutputNames)
                     yield return new(SqlCompletion.NormalizeIdentifier(output,databaseType),"字段：SELECT 输出别名",databaseType);
+            if(context.OrderProjection is not null)
+                foreach(var output in ReferenceColumns(context.OrderProjection,context,catalog,databaseType))
+                    yield return new(output,"字段：集合查询首分支输出",databaseType);
             var shadowed=new List<string>();
             bool outer=false;
             foreach(var scope in CompletionScopes(context))
