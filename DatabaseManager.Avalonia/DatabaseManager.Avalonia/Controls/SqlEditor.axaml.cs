@@ -497,6 +497,8 @@ public partial class SqlEditor : UserControl
         sb.Append('O');
         if(context.OrderOutputNames is not null)foreach(var column in context.OrderOutputNames)AppendString(column);
         if(context.OrderProjection is not null){sb.Append('S');AppendReference(context.OrderProjection);}
+        sb.Append('D').Append(context.TargetColumnsOnly?'1':'0');
+        if(context.UsedTargetColumns is not null)foreach(var column in context.UsedTargetColumns)AppendString(column);
         sb.Append('U');
         if(context.UsedUsingColumns is not null)foreach(var column in context.UsedUsingColumns)AppendString(column);
         return shapeBudget<0?Guid.NewGuid().ToString("N"):sb.ToString();
@@ -613,6 +615,16 @@ public partial class SqlEditor : UserControl
         var connection = catalog?.Connection ?? SqlCompletion.Connection(ObjectTreeRoots, ConnectionName);
         var profile=connection?.Connection;
         var databaseType=CompletionDialect();
+        if(context.TargetColumnsOnly)
+        {
+            // An INSERT/SET target position must never insert a source
+            // qualifier or an alias. SQLite RETURNING is target-only too.
+            if(!context.AfterDot&&context.Tables.Count==1)
+                foreach(var column in ReferenceColumns(context.Tables[0],context,catalog,databaseType))
+                    if(context.UsedTargetColumns?.Any(c=>SqlCompletion.IdentifierEquals(column,c,databaseType))!=true)
+                        yield return new(column,"字段：DML 目标列",databaseType);
+            yield break;
+        }
         if (context.AfterDot && !context.ExpectsTable)
         {
             if(context.Qualifiers.Count==1)
@@ -798,7 +810,7 @@ public partial class SqlEditor : UserControl
 
     private static IEnumerable<string> GetSqlKeywords() => new[]
     {
-        "SELECT","FROM","WHERE","AND","OR","NOT","IN","IS","LIKE","BETWEEN","JOIN","INNER","LEFT","RIGHT","FULL","OUTER","CROSS","ON","USING","GROUP","BY","HAVING","ORDER","ASC","DESC","LIMIT","OFFSET","UNION","ALL","DISTINCT","INSERT","UPDATE","DELETE","INTO","VALUES","CREATE","ALTER","DROP","TABLE","VIEW","INDEX","TRIGGER","PROCEDURE","FUNCTION","DATABASE","SCHEMA","IF","EXISTS","AS","CASE","WHEN","THEN","ELSE","END","PRIMARY","KEY","FOREIGN","REFERENCES","CONSTRAINT","UNIQUE","CHECK","DEFAULT","NULL","EXISTS","EXPLAIN","ANALYZE","WITH","RECURSIVE"
+        "SELECT","FROM","WHERE","AND","OR","NOT","IN","IS","LIKE","BETWEEN","JOIN","INNER","LEFT","RIGHT","FULL","OUTER","CROSS","ON","USING","GROUP","BY","HAVING","ORDER","ASC","DESC","LIMIT","OFFSET","UNION","ALL","DISTINCT","INSERT","UPDATE","DELETE","INTO","VALUES","SET","RETURNING","MERGE","WHEN","MATCHED","CONFLICT","DO","NOTHING","CREATE","ALTER","DROP","TABLE","VIEW","INDEX","TRIGGER","PROCEDURE","FUNCTION","DATABASE","SCHEMA","IF","EXISTS","AS","CASE","WHEN","THEN","ELSE","END","PRIMARY","KEY","FOREIGN","REFERENCES","CONSTRAINT","UNIQUE","CHECK","DEFAULT","NULL","EXISTS","EXPLAIN","ANALYZE","WITH","RECURSIVE"
     };
 
     private sealed class SqlCompletionData(string text, string description, DatabaseType databaseType,

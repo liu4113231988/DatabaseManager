@@ -21,10 +21,11 @@ public sealed record SqlCompletionContext(int StartOffset, int EndOffset, string
     IReadOnlyList<IReadOnlyList<SqlCompletionTable>>? OuterScopes = null,
     IReadOnlyList<string>? OrderOutputNames = null,
     IReadOnlyList<string>? UsedUsingColumns = null,
-    bool RestrictUnboundQualifier = false, SqlCompletionTable? OrderProjection = null);
+    bool RestrictUnboundQualifier = false, SqlCompletionTable? OrderProjection = null,
+    bool TargetColumnsOnly = false, IReadOnlyList<string>? UsedTargetColumns = null);
 
 /// <summary>不执行 SQL 的补全上下文分析；只从当前语句的查询作用域解析物理表。</summary>
-public static class SqlCompletion
+public static partial class SqlCompletion
 {
     private static readonly Regex Tokens = new("""
         (?<line>--[^\r\n]*)|(?<block>/\*)|(?<literal>'(?:''|[^'])*(?:'|$)|\$(?<tag>[A-Za-z_][A-Za-z_0-9]*|)\$[\s\S]*?(?:\$\k<tag>\$|$))|(?<id>\[(?:\]\]|[^\]])*(?:\]|$)|"(?:""|[^"])*(?:"|$)|`(?:``|[^`])*(?:`|$)|[\p{L}_][\p{L}\p{N}_$#]*)|(?<number>\d+(?:\.\d+)?)|(?<symbol>\S)
@@ -518,8 +519,44 @@ public static class SqlCompletion
         IReadOnlyList<string>? usedUsing=null;
         if(usingColumns)
             usedUsing=tokens.Where(t=>t.Start>clauseToken!.Start&&t.End<=start&&t.Depth==scopeDepth+1&&t.Identifier).Select(t=>t.Text).ToArray();
-        return new(start,finish,prefix,qualifiers,afterDot,expectsTable,expectsColumn,tables,autoBoundary,usingColumns,
+        var ordinary=new SqlCompletionContext(start,finish,prefix,qualifiers,afterDot,expectsTable,expectsColumn,tables,autoBoundary,usingColumns,
             ctes.Select(c=>c.Name).Distinct(StringComparer.Ordinal).ToArray(),outer,orderNames,usedUsing,restrictUnbound,orderProjection);
+        // Keep the SELECT hot path unchanged. DML target/assignment contexts
+        // require a different relation and qualifier policy.
+        if(tokens.Count==0||tokens[0].Text.ToUpperInvariant() is not ("WITH" or "INSERT" or "REPLACE" or "UPDATE" or "DELETE" or "MERGE"))return ordinary;
+        List<SqlCompletionTable> DmlSources(Token root,IReadOnlyList<Token> sourceTokens,int cutoff)
+            =>ReadSources(sourceTokens,ReadCtes(root.Start,0),cutoff:cutoff);
+        var dml=ReadDmlContext(tokens,start,finish,caret,scopeDepth,databaseType,ordinary,DmlSources);
+        if(dml is not null)
+            return ordinary with
+            {
+                Tables=dml.Tables,ExpectsTable=dml.ExpectsTable,ExpectsColumn=!dml.ExpectsTable,
+                IsUsing=false,UsedUsingColumns=null,OrderOutputNames=null,OrderProjection=null,
+                TargetColumnsOnly=dml.TargetOnly,UsedTargetColumns=dml.UsedColumns,
+                RestrictUnboundQualifier=true,OuterScopes=Array.Empty<IReadOnlyList<SqlCompletionTable>>(),
+                CommonTableNames=ReadCtes(dml.Root.Start,0).Select(c=>c.Name).Distinct(StringComparer.Ordinal).ToArray(),
+                TriggerAtBoundary=autoBoundary||previousText is "(" or "," or "SET" or "RETURNING" or "USING" or "WHERE" or "ON" or "="
+            };
+        // A direct expression subquery in UPDATE/DELETE may reference the
+        // DML target and sources, but not through an intervening derived/CTE boundary.
+        if(select is not null&&scopeDepth>0&&!usingColumns&&outer.Count==queries.Count-1)
+        {
+            var first=queries.Last();
+            int open=tokens.FindLastIndex(t=>t.Start<first.Start&&t.Depth==0&&t.Text=="(");
+            if(open>0)
+            {
+                bool blocked=tokens[open-1].Text.ToUpperInvariant() is "AS" or "MATERIALIZED" or "FROM" or "USING" or "JOIN" or "LATERAL" or "APPLY";
+                if(!blocked)
+                    for(int j=open+1;j<tokens.Count&&tokens[j].Start<first.Start;j++)
+                        if(tokens[j].Text=="("&&tokens[j-1].Text.ToUpperInvariant() is ("AS" or "MATERIALIZED" or "FROM" or "JOIN" or "LATERAL" or "APPLY")){blocked=true;break;}
+                if(!blocked)
+                {
+                    var enclosing=ReadDmlContext(tokens,tokens[open].Start,tokens[open].Start,tokens[open].Start,0,databaseType,ordinary,DmlSources);
+                    if(enclosing?.AllowOuter==true)outer.Add(enclosing.Tables);
+                }
+            }
+        }
+        return ordinary;
     }
 
     private static (int Start, int End) StatementRange(string sql, int caret)
@@ -668,7 +705,7 @@ public static class SqlCompletion
             return catalog.TableAtDot(database, context, cachedDatabaseType);
         }
         var parts = context.Qualifiers;
-        if (!context.AfterDot || parts.Count is 0 or > 3 || context.ExpectsTable) return null;
+        if (!context.AfterDot || parts.Count is 0 or > 3 || context.ExpectsTable||context.TargetColumnsOnly) return null;
         if (parts.Count == 1)
         {
             Enum.TryParse<DatabaseType>(Connection(roots, connection)?.Connection?.DatabaseType, true, out var databaseType);

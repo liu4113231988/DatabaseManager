@@ -93,6 +93,30 @@ internal static class PostgresP0Checks
             var lateral=DatabaseManager.AppCore.Common.SqlCompletion.Analyze(lateralSql,lateralSql.IndexOf("l.id AS result",StringComparison.Ordinal)+2,DatabaseInterpreter.Model.DatabaseType.Postgres)!;
             Check(DatabaseManager.AppCore.Common.SqlCompletion.ReferencesForQualifier(lateral,"l",DatabaseInterpreter.Model.DatabaseType.Postgres).Single().Name=="completion_l"
                 &&(await query.ExecuteStandaloneAsync(connection,lateralSql)).IsSuccess,"PG actual LATERAL left reference.");
+            // Disposable tables already created for projection checks: verify
+            // DML syntax, target identity and returned fields using actual PG.
+            await Run($"CREATE UNIQUE INDEX completion_l_id_unique ON {schema}.completion_l(id); INSERT INTO {schema}.completion_r VALUES('source',1,3)");
+            string insertDml=$"INSERT INTO {schema}.completion_l(left_label,id,k) VALUES('initial',1,2) RETURNING id";
+            int listCaret=insertDml.IndexOf("left_label",StringComparison.Ordinal)+2;
+            var targetList=DatabaseManager.AppCore.Common.SqlCompletion.Analyze(insertDml,listCaret,DatabaseInterpreter.Model.DatabaseType.Postgres)!;
+            Check(targetList.TargetColumnsOnly&&targetList.Tables.Single().Name=="completion_l"&&
+                (await query.ExecuteStandaloneAsync(connection,insertDml)).Rows[0][0]=="1","PG INSERT target list and actual RETURNING.");
+            string upsert=$"INSERT INTO {schema}.completion_l AS l(left_label,id,k) VALUES('changed',1,2) ON CONFLICT(id) DO UPDATE SET left_label=excluded.left_label RETURNING left_label";
+            var upsertContext=DatabaseManager.AppCore.Common.SqlCompletion.Analyze(upsert,upsert.IndexOf("excluded.left_label",StringComparison.Ordinal)+9,DatabaseInterpreter.Model.DatabaseType.Postgres)!;
+            var excluded=DatabaseManager.AppCore.Common.SqlCompletion.ReferencesForQualifier(upsertContext,"excluded",DatabaseInterpreter.Model.DatabaseType.Postgres).Single();
+            Check(DatabaseManager.AppCore.Common.SqlCompletionProjection.ResolveColumns(excluded,t=>projectionCatalog.GetValueOrDefault(t.Name),DatabaseInterpreter.Model.DatabaseType.Postgres)!.Contains("left_label")
+                &&(await query.ExecuteStandaloneAsync(connection,upsert)).Rows[0][0]=="changed","PG excluded pseudorelation and actual ON CONFLICT update.");
+            string updateDml=$"UPDATE {schema}.completion_l l SET left_label=r.right_label FROM {schema}.completion_r r WHERE l.id=r.id RETURNING l.left_label,r.right_label";
+            var updateContext=DatabaseManager.AppCore.Common.SqlCompletion.Analyze(updateDml,updateDml.IndexOf("left_label=",StringComparison.Ordinal)+3,DatabaseInterpreter.Model.DatabaseType.Postgres)!;
+            var updateResult=await query.ExecuteStandaloneAsync(connection,updateDml);
+            Check(updateContext.TargetColumnsOnly&&updateContext.Tables.Single().Name=="completion_l"&&updateResult.IsSuccess&&updateResult.Rows[0][0]=="source","PG UPDATE target assignment and FROM/RETURNING actual columns.");
+            string mergeDml=$"MERGE INTO {schema}.completion_l l USING {schema}.completion_r r ON l.id=r.id WHEN MATCHED THEN UPDATE SET k=r.k WHEN NOT MATCHED THEN INSERT(id,k,left_label) VALUES(r.id,r.k,r.right_label)";
+            var mergeContext=DatabaseManager.AppCore.Common.SqlCompletion.Analyze(mergeDml,mergeDml.IndexOf("r.id WHEN",StringComparison.Ordinal)+2,DatabaseInterpreter.Model.DatabaseType.Postgres)!;
+            Check(DatabaseManager.AppCore.Common.SqlCompletion.ReferencesForQualifier(mergeContext,"r",DatabaseInterpreter.Model.DatabaseType.Postgres).Single().Name=="completion_r"&&(await query.ExecuteStandaloneAsync(connection,mergeDml)).IsSuccess,"PG MERGE ON scope and actual statement.");
+            string deleteDml=$"DELETE FROM {schema}.completion_l l USING {schema}.completion_r r WHERE l.id=r.id RETURNING l.id,r.right_label";
+            var deleteContext=DatabaseManager.AppCore.Common.SqlCompletion.Analyze(deleteDml,deleteDml.IndexOf("r.right_label",StringComparison.Ordinal)+2,DatabaseInterpreter.Model.DatabaseType.Postgres)!;
+            var deleted=await query.ExecuteStandaloneAsync(connection,deleteDml);
+            Check(DatabaseManager.AppCore.Common.SqlCompletion.ReferencesForQualifier(deleteContext,"r",DatabaseInterpreter.Model.DatabaseType.Postgres).Single().Name=="completion_r"&&deleted.IsSuccess&&deleted.Rows[0][1]=="source","PG DELETE USING source and actual RETURNING.");
             var dataSearch = await new DefaultFullDataSearchService().SearchAsync(connection,"literal%_",new FullDataSearchOptions {Database=connection.Database,Schema=schema});
             var match = dataSearch.Tables.SingleOrDefault(t=>t.TableName=="search.dot");
             Check(dataSearch.Error is null && match?.Error is null && match?.Rows.Count==1, "PG search must handle UUID/jsonb, wildcard text and dot-containing identifier");

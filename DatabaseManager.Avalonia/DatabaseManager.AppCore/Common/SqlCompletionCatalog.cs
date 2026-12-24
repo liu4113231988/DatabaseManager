@@ -144,7 +144,7 @@ public sealed class SqlCompletionCatalog
     public DbObjectTreeNode? TableAtDot(string? database, SqlCompletionContext context, DatabaseType databaseType)
     {
         var parts = context.Qualifiers;
-        if (!context.AfterDot || parts.Count is 0 or > 3 || context.ExpectsTable) return null;
+        if (!context.AfterDot || parts.Count is 0 or > 3 || context.ExpectsTable||context.TargetColumnsOnly) return null;
         if (parts.Count == 1)
         {
             var reference=SqlCompletion.ReferencesForQualifier(context,parts[0],databaseType);

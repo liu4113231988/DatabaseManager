@@ -18,6 +18,12 @@
 | `SELECT ... FROM users u CROSS JOIN LATERAL (SELECT u.) d` | PostgreSQL 明确 LATERAL 可见左侧已出现来源；SQL Server/Oracle APPLY 同类处理，非 LATERAL 不继承 |
 | `SELECT ... FROM users u WHERE EXISTS (SELECT ... FROM orders o WHERE u.)` | 表达式子查询可访问可见外层别名；同名内层别名遮蔽外层，外层字段插入限定名 |
 | `SELECT id AS total_id FROM items ORDER BY total_` | 提示明确 SELECT 输出别名；WHERE 不暴露该别名 |
+| `INSERT INTO public.items (id, ` | 只提示目标表尚未选中的列；接受后无表别名，不将括号误识别为表值函数 |
+| `UPDATE items i SET value = s.` / `SET id=1, ` | 赋值左侧仅目标列且不限定；右侧/WHERE 可提示已确认 FROM 来源与目标别名 |
+| `INSERT ... ON CONFLICT (id, ` / `DO UPDATE SET value=excluded.` | PostgreSQL/SQLite 冲突列及 excluded 虚拟行使用固定目标元数据，冲突索引谓词不会看到 excluded |
+| `DELETE FROM items i USING source s WHERE s.` | PostgreSQL USING 是来源关系而非 JOIN USING 字段清单 |
+| `INSERT/UPDATE/DELETE ... RETURNING ` | PostgreSQL 目标/已确认来源字段；SQLite 仅未限定的目标字段 |
+| `MERGE INTO target t USING source s ON s.` | 单个明确来源的 ON 上下文；WHEN 动作可见性未经证明时不提示字段 |
 | 多表字段 | 显示并插入别名或完整表限定名，如 `u.name`、`sales.users.id`，区分同名字段 |
 | 注释、单引号字符串、PostgreSQL dollar 字符串 | 不弹出补全，不将其中的 FROM/JOIN 误认作表引用 |
 
@@ -34,13 +40,14 @@
 - 不遍历所有服务器数据库。物理对象按目标数据库/Schema/名称读取；可见对象受当前连接的元数据权限限制。
 - 这是针对编辑中不完整 SQL 的轻量分析，不是完整 SQL 语言服务器。CTE、派生表支持可确认的有序投影段（显式列、直接字段、完整 `*` / `alias.*`），多表/混合通配符要等所有来源字段齐全；重复输出名不作为唯一字段提示，不猜测某些数据库自动生成的重名后缀。普通多表及简单双表 USING 补全已知形状，复杂 NATURAL/多次合并/混合逗号 JOIN、未知表达式、无法确认的表函数、无法证明完整宽度的部分列别名列表仍保守（可提示声明前缀，已知剩余列名则保留，但不把未知形状展开为完整通配符）；复合 USING 候选不猜测此前已合并的重复列。集合查询的首个明确 SELECT 确定输出名，不用最后一支；嵌套 WITH/括号集合分支未知时不展开。递归 CTE 声明列优先，否则依靠确定锚点输出，不递归展开自引用。非 LATERAL 派生表、CTE 声明及不确定的 LATERAL/APPLY 不继承外层；明确 PostgreSQL LATERAL 和 SQL Server/Oracle APPLY 只允许左侧已经出现的来源，复杂连接绑定不猜。
 - 未指定 Schema 且存在多个同名对象时，不猜测搜索路径；指定 Schema 后再提示字段。PostgreSQL 查询会话可能执行 SET search_path，独立元数据连接不能证明当前会话路径，所以暂不自动选择同名对象。
+- DML 目标语法采用保守识别：已验证 PostgreSQL/SQLite 的普通 INSERT/UPDATE/DELETE、UPSERT、RETURNING，PG 单来源 MERGE ON；SQL Server UPDATE 别名通过 FROM 定位（仅语法回归）。复杂多目标 UPDATE/DELETE、MERGE WHEN、SQL Server OUTPUT、其他方言特殊 DML、DML 内复杂关联边界暂不推断。INSERT SELECT 不泄漏目标字段，VALUES 不把目标行当作表达式来源。
 - 元数据请求失败不影响 SQL 编辑或执行，不会自动执行编辑器中的 SQL。
 
 ## 验证
 
 `SqlCompletionChecks` 在 AppCore 回归执行器中覆盖作用域、别名、分组连接、数据库隔离、跨库语义、引号、注释/字符串和替换区间。
 
-P0 隔离 UI 冒烟使用合成元数据，验证真实 Ctrl+Space/输入事件、超过 80 项的列表过滤、点号切换、Tab 接受、JOIN 同名字段限定、异步字段刷新、缓存复用、WHERE/ON/USING、空格触发、别名插入后字段弹窗、CTE/派生表输出、未展开对象的两级异步获取、关联及遮蔽作用域、通配符链/混合投影复用缓存、ORDER BY 首分支别名、递归锚点、多 JOIN USING、明确 LATERAL 左来源、切库时丢弃旧结果及 Esc 取消。AppCore 另外使用隔离 SQLite 和 PostgreSQL，验证实际元数据读取、特殊字符对象名、关联子查询、混合通配符、双表 USING（不同方言的列序）、集合分支、递归 CTE 和 PostgreSQL LATERAL 实际查询输出与元数据一致。SQL Server/Oracle APPLY 仅上下文回归，尚未真实实例验证。截图输出为 `artifacts/p0-ui/sql-completion.png`。
+P0 隔离 UI 冒烟使用合成元数据，验证真实 Ctrl+Space/输入事件、超过 80 项的列表过滤、点号切换、Tab 接受、JOIN 同名字段限定、异步字段刷新、缓存复用、WHERE/ON/USING、空格触发、别名插入后字段弹窗、CTE/派生表输出、未展开对象的两级异步获取、关联及遮蔽作用域、通配符链/混合投影复用缓存、ORDER BY 首分支别名、递归锚点、多 JOIN USING、明确 LATERAL 左来源、DML 目标列/赋值左右侧/冲突行/DELETE USING/MERGE ON、切库时丢弃旧结果及 Esc 取消。AppCore 另外使用隔离 SQLite 和 PostgreSQL，验证实际元数据读取、特殊字符对象名、关联子查询、混合通配符、双表 USING（不同方言的列序）、集合分支、递归 CTE 和 PostgreSQL LATERAL 实际查询输出与元数据一致。SQL Server/Oracle APPLY 仅上下文回归，尚未真实实例验证。DML 实际 PostgreSQL/SQLite 临时表测试核对 INSERT/UPDATE FROM/UPSERT/DELETE RETURNING，PG MERGE 和 DELETE USING；不运行用户编辑器中的 SQL。截图输出为 `artifacts/p0-ui/sql-completion.png`。
 
 ```powershell
 dotnet build DatabaseManager.Avalonia/DatabaseManager.Avalonia.sln -c Release

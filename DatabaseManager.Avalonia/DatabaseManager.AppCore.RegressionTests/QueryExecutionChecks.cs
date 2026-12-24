@@ -63,6 +63,21 @@ internal static class QueryExecutionChecks
             }
 
 
+            await Execute("CREATE UNIQUE INDEX completion_l_id_unique ON completion_l(id); INSERT INTO completion_r VALUES('source',1,3)");
+            const string insertDml="INSERT INTO completion_l(left_label,id,k) VALUES('initial',1,2) RETURNING id";
+            var targetList=DatabaseManager.AppCore.Common.SqlCompletion.Analyze(insertDml,insertDml.IndexOf("left_label",StringComparison.Ordinal)+2,DatabaseInterpreter.Model.DatabaseType.Sqlite)!;
+            Check(targetList.TargetColumnsOnly&&targetList.Tables.Single().Name=="completion_l"&&(await Execute(insertDml)).Rows[0][0]=="1","SQLite INSERT target list and actual RETURNING.");
+            const string upsert="INSERT INTO completion_l(left_label,id,k) VALUES('changed',1,2) ON CONFLICT(id) DO UPDATE SET left_label=excluded.left_label RETURNING left_label";
+            var upsertContext=DatabaseManager.AppCore.Common.SqlCompletion.Analyze(upsert,upsert.IndexOf("excluded.left_label",StringComparison.Ordinal)+9,DatabaseInterpreter.Model.DatabaseType.Sqlite)!;
+            var excluded=DatabaseManager.AppCore.Common.SqlCompletion.ReferencesForQualifier(upsertContext,"excluded",DatabaseInterpreter.Model.DatabaseType.Sqlite).Single();
+            Check(DatabaseManager.AppCore.Common.SqlCompletionProjection.ResolveColumns(excluded,t=>projectionCatalog.GetValueOrDefault(t.Name),DatabaseInterpreter.Model.DatabaseType.Sqlite)!.Contains("left_label")&&(await Execute(upsert)).Rows[0][0]=="changed","SQLite excluded pseudorelation and actual ON CONFLICT update.");
+            const string updateDml="UPDATE completion_l AS l SET left_label=r.right_label FROM completion_r AS r WHERE l.id=r.id RETURNING left_label";
+            var updateContext=DatabaseManager.AppCore.Common.SqlCompletion.Analyze(updateDml,updateDml.IndexOf("left_label=",StringComparison.Ordinal)+3,DatabaseInterpreter.Model.DatabaseType.Sqlite)!;
+            Check(updateContext.TargetColumnsOnly&&updateContext.Tables.Single().Name=="completion_l"&&(await Execute(updateDml)).Rows[0][0]=="source","SQLite UPDATE FROM uses unqualified assignment target.");
+            const string deleteDml="DELETE FROM completion_l AS l WHERE l.id=1 RETURNING left_label";
+            var deleteContext=DatabaseManager.AppCore.Common.SqlCompletion.Analyze(deleteDml,deleteDml.LastIndexOf("left_label",StringComparison.Ordinal)+3,DatabaseInterpreter.Model.DatabaseType.Sqlite)!;
+            Check(deleteContext.TargetColumnsOnly&&deleteContext.Tables.Single().Name=="completion_l"&&(await Execute(deleteDml)).Rows[0][0]=="source","SQLite DELETE RETURNING exposes only target columns.");
+
             Check(await service.BeginTransactionAsync(connection.Name), "Transaction should begin.");
             Check(service.IsTransactionActive("REGRESSION"), "Transaction names must be case insensitive.");
             await Execute("UPDATE items SET value = value + 1 WHERE id = 1");

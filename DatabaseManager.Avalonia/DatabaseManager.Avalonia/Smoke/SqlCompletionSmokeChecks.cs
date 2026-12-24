@@ -34,6 +34,7 @@ internal static class SqlCompletionSmokeChecks
         AddTable("inner_scope", "alpha", true, fields: ["shared","inner_id","right_only"]);
         AddTable("join_scope", "alpha", true, fields: ["shared","left_only","right_only"]);
         AddTable("future_scope", "alpha", true, fields: ["future_id"]);
+        AddTable("设备测点", "alpha", true, "设备", ["状态 值","时间"]);
         for (int i = 0; i < 100; i++) AddTable($"table_{i:000}", "alpha", true);
         var editor = new SqlEditor { ObjectTreeRoots = new[] { root }, ConnectionName = connection.Name, DatabaseName = "alpha" };
         var window = new Window { Content = editor, Width = 900, Height = 500 };
@@ -251,6 +252,40 @@ internal static class SqlCompletionSmokeChecks
             Check(schema.ObjectCalls==1&&schema.Calls==1&&Items().Any(c=>c.Text=="deferred_id")&&Items().Any(c=>c.Text=="chosen"),"Mixed derived expansion reuses lazy cache.");
 
 
+            await Show("INSERT INTO public.outer_scope (shared, |) VALUES (1,2)");
+            Check(Items().Select(c=>c.Text).Order().SequenceEqual(new[]{"left_only","outer_id"}),"INSERT target list filters already selected fields.");
+            Accept("outer_id");
+            Check(textEditor.Text=="INSERT INTO public.outer_scope (shared, outer_id) VALUES (1,2)","Accept INSERT field without qualifier.");
+            Popup()?.Close();
+            editor.SqlText="INSERT INTO public.outer_scope ";
+            textEditor.CaretOffset=textEditor.Text.Length;textEditor.Focus();
+            textEditor.TextArea.RaiseEvent(new TextInputEventArgs {RoutedEvent=InputElement.TextInputEvent,Text="("});
+            await WaitFor(()=>Items().Any(c=>c.Text=="outer_id"));
+            Check(Items().All(c=>c.Text!="SELECT"),"Typing left parenthesis triggers INSERT target field hints.");
+            await Show("INSERT INTO \"设备\".\"设备测点\" (\"状态 值\", |) VALUES (1,2)");
+            Accept("时间");
+            Check(textEditor.Text.Contains("\"状态 值\", 时间)"),"Quoted Chinese target and names are preserved.");
+            await Show("SELECT \"设备 t\".状| FROM \"设备\".\"设备测点\" AS \"设备 t\" WHERE 1=1");
+            Accept("状态 值");
+            Check(textEditor.Text.Contains("\"设备 t\".\"状态 值\""),"Chinese quoted alias accepts special-name field.");
+            await Show("UPDATE public.outer_scope o SET shared=1, | FROM public.inner_scope i WHERE o.shared=i.shared");
+            Check(Items().Select(c=>c.Content.ToString()).Order().SequenceEqual(new[]{"left_only","outer_id"}),"UPDATE LHS exposes target only without invalid qualifier.");
+            Accept("outer_id");
+            Check(textEditor.Text.Contains("SET shared=1, outer_id FROM"),"UPDATE LHS inserts bare column.");
+            await Show("UPDATE public.outer_scope o SET left_only=i.| FROM public.inner_scope i WHERE o.shared=i.shared");
+            Check(Items().Any(c=>c.Text=="inner_id")&&Items().All(c=>c.Text!="outer_id"),"UPDATE RHS source alias.");
+            await Show("UPDATE public.outer_scope o SET left_only=(SELECT i.inner_id FROM public.inner_scope i WHERE i.shared=o.|)");
+            Check(Items().Any(c=>c.Text=="outer_id")&&Items().All(c=>c.Text!="inner_id"),"UPDATE correlated expression target.");
+            await Show("INSERT INTO public.outer_scope AS o(shared,outer_id) VALUES(1,2) ON CONFLICT(shared) DO UPDATE SET outer_id=excluded.|");
+            Check(Items().Any(c=>c.Text=="outer_id")&&Items().All(c=>c.Text!="inner_id"),"UPSERT excluded alias resolves target fields.");
+            await Show("DELETE FROM public.outer_scope o USING public.inner_scope i WHERE i.|");
+            Check(Items().Any(c=>c.Text=="inner_id")&&Items().All(c=>c.Text!="outer_id"),"DELETE USING source alias.");
+            await Show("DELETE FROM public.outer_scope o USING public.in| WHERE true");
+            Check(Items().Any(c=>c.Text=="inner_scope")&&Items().All(c=>c.Text!="inner_id"),"DELETE USING relation prompt.");
+            await Show("INSERT INTO public.outer_scope(shared) VALUES(1) RETURNING o|");
+            Check(Items().Any(c=>c.Text=="outer_id"),"INSERT RETURNING target fields.");
+            await Show("MERGE INTO public.outer_scope o USING public.inner_scope i ON i.| WHEN MATCHED THEN UPDATE SET left_only='x'");
+            Check(Items().Any(c=>c.Text=="inner_id")&&Items().All(c=>c.Text!="outer_id"),"MERGE ON source fields.");
             await Show("-- SELECT u.|");
             Check(Popup() is null, "No completion in comments.");
             await Show("SELECT 'u.na|");
