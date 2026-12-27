@@ -505,9 +505,11 @@ namespace SqlAnalyser.Core
 
                     Default_value_partContext defaultValue = parameter.default_value_part();
 
-                    if (defaultValue != null)
+                    // default_value_part 的文本含 DEFAULT 关键字（且丢失空格），
+                    // 生成器会自己补 DEFAULT / =，这里只取默认值表达式本身。
+                    if (defaultValue?.expression() is { } defaultExpression)
                     {
-                        parameterInfo.DefaultValue = new TokenInfo(defaultValue);
+                        parameterInfo.DefaultValue = new TokenInfo(defaultExpression);
                     }
 
                     this.SetParameterType(parameterInfo, parameter.children);

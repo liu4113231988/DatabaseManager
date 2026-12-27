@@ -72,6 +72,7 @@ END");
 
         CheckPostgresRoutineAssignments();
         CheckNestedCastArguments();
+        CheckParameterDefaults();
 
         Console.WriteLine("Translation checks passed: no residual T-SQL @/@@ after SqlServer→Postgres.");
     }
@@ -169,6 +170,86 @@ END");
         Assert(formula.GetArgs(" AS ").SequenceEqual(new[]
             { "COALESCE([name AS )], 'it''s AS (') /* inner /* AS */ AS */", "decimal(5,2)" }),
             "标识符、字面量与注释里的 AS 不是分隔符。");
+    }
+
+    /// <summary>
+    /// 参数默认值属于调用契约：能表达的目标必须正确输出（Oracle 源的 DEFAULT 关键字不能重复），
+    /// MySQL 没有参数默认值语法，必须显式拒绝而不是静默丢弃。
+    /// </summary>
+    private static void CheckParameterDefaults()
+    {
+        const string oracleSource = """
+            CREATE OR REPLACE FUNCTION f_disc(p_amount NUMBER DEFAULT 100, p_label VARCHAR2 DEFAULT 'x') RETURN NUMBER IS
+            BEGIN
+              RETURN p_amount * 0.1;
+            END;
+            """;
+
+        string toSqlServer = Translate<Function>(DatabaseType.Oracle, DatabaseType.SqlServer, oracleSource);
+        Assert(Regex.IsMatch(toSqlServer, @"p_amount[^\r\n]*=100\b"),
+            "Oracle 源默认值转 SQL Server 只输出 =值：" + toSqlServer);
+        Assert(Regex.IsMatch(toSqlServer, @"p_label[^\r\n]*='x'"),
+            "Oracle 源字符串默认值要保留：" + toSqlServer);
+        Assert(!toSqlServer.Contains("DEFAULT", StringComparison.OrdinalIgnoreCase),
+            "SQL Server 参数默认值不能带 DEFAULT 关键字：" + toSqlServer);
+
+        string toPostgres = Translate<Function>(DatabaseType.Oracle, DatabaseType.Postgres, oracleSource);
+        Assert(Regex.IsMatch(toPostgres, @"p_amount\s+numeric\s+DEFAULT 100\b"),
+            "Oracle→PostgreSQL 参数默认值只出现一次 DEFAULT：" + toPostgres);
+        Assert(Regex.IsMatch(toPostgres, @"p_label\s+character varying\(\d+\)\s+DEFAULT 'x'"),
+            "Oracle→PostgreSQL 字符串默认值：" + toPostgres);
+        Assert(!toPostgres.Contains("DEFAULT DEFAULT", StringComparison.OrdinalIgnoreCase),
+            "DEFAULT 关键字不能重复：" + toPostgres);
+
+        AssertRejected<Function>(DatabaseType.Oracle, DatabaseType.MySql, oracleSource, "default values");
+
+        const string tsqlSource = """
+            CREATE FUNCTION f_disc(@p_amount numeric(18,2) = 100.00)
+            RETURNS numeric(18,2)
+            AS
+            BEGIN
+              RETURN @p_amount * 0.1;
+            END
+            """;
+
+        string tsqlToOracle = Translate<Function>(DatabaseType.SqlServer, DatabaseType.Oracle, tsqlSource);
+        Assert(tsqlToOracle.Contains("DEFAULT 100.00", StringComparison.OrdinalIgnoreCase),
+            "T-SQL 参数默认值转 Oracle 输出 DEFAULT：" + tsqlToOracle);
+
+        string tsqlToPostgres = Translate<Function>(DatabaseType.SqlServer, DatabaseType.Postgres, tsqlSource);
+        Assert(tsqlToPostgres.Contains("DEFAULT 100.00", StringComparison.OrdinalIgnoreCase),
+            "T-SQL 参数默认值转 PostgreSQL 输出 DEFAULT：" + tsqlToPostgres);
+
+        AssertRejected<Function>(DatabaseType.SqlServer, DatabaseType.MySql, tsqlSource, "default values");
+    }
+
+    private static string Translate<T>(DatabaseType sourceType, DatabaseType targetType, string sql)
+        where T : ScriptDbObject, new()
+    {
+        var source = DbInterpreterHelper.GetDbInterpreter(sourceType, new ConnectionInfo(), new DbInterpreterOption());
+        var target = DbInterpreterHelper.GetDbInterpreter(targetType, new ConnectionInfo(), new DbInterpreterOption
+        {
+            ScriptOutputMode = GenerateScriptOutputMode.WriteToString,
+        });
+        var option = new DbConverterOption { OutputRemindInformation = false, ContinueWhenErrorOccurs = true };
+        var obj = new T { Definition = sql, Name = "probe" };
+        new ScriptTranslator<T>(source, target, new[] { obj }) { Option = option, AutoMakeupSchemaName = false }.Translate();
+        return obj.Definition ?? string.Empty;
+    }
+
+    private static void AssertRejected<T>(DatabaseType sourceType, DatabaseType targetType, string sql, string reason)
+        where T : ScriptDbObject, new()
+    {
+        string? result = null;
+        try
+        {
+            result = Translate<T>(sourceType, targetType, sql);
+        }
+        catch (Exception ex) when (ex.Message.Contains(reason, StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+        throw new InvalidOperationException($"{sourceType}→{targetType} 例程应拒绝并提示 '{reason}'，实际生成：{result}");
     }
 
     private static void AssertRejected(string reason, string sql)

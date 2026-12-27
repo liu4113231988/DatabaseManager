@@ -106,7 +106,7 @@
 - ~~PL/pgSQL 正文里的 `::` 后置转换当前显式拒绝~~（2026-12-27 已修复）：解析前按 PostgreSQL 语法改写为 `CAST(expr AS type)` 并映射目标类型（Oracle `TO_CHAR` / MySQL `CONVERT` / SQL Server `CONVERT`），同步平移 token 坐标保证改写后的变量引用与字面量不被破坏；覆盖 `LANGUAGE sql` 正文、嵌套转换与赋值/INSERT 场景。残留的 `::` / `||` 仍由 `SourceSyntaxGuard` 统一拦截兜底。
 - ~~`LANGUAGE sql` 中读取表的正文（`SELECT ... FROM ...`）尚未支持，需要 `RETURN (SELECT ...)` 生成能力。~~（2026-12-27 已修复）：末条单列查询读取表时生成 `RETURN (SELECT ...)` 标量子查询（无行 NULL、多行报错，与 PostgreSQL 一致）；多列、通配符列、CTE / 集合运算与 `SELECT ... INTO` 仍显式拒绝。
 - ~~`SELECT ... INTO <变量>` 暂停转换，需实现取得首行、无结果时置空的赋值语义~~（2026-12-27 已修复）：PL/pgSQL 源改写成「目标变量先置 NULL + 单行查询赋值」（Oracle `FETCH NEXT 1 ROWS ONLY` / MySQL `LIMIT 0,1` / SQL Server `TOP 1`），支持多列与嵌套分支；带 OFFSET、CTE/集合运算、通配符列或非正整数字面量 LIMIT 的 `SELECT ... INTO` 仍显式拒绝。
-- MySQL 例程生成器不输出参数默认值，带默认值的例程转 MySQL 会被拒绝（保留调用契约优先于覆盖）。
+- ~~MySQL 例程生成器不输出参数默认值，带默认值的例程转 MySQL 会被拒绝（保留调用契约优先于覆盖）。~~（2026-12-27 确认）：MySQL 本身不支持参数默认值语法，转 MySQL 时继续显式拒绝而不静默丢弃；SQL Server / Oracle / PostgreSQL 目标正常输出默认值，并修复 Oracle 源参数默认值把 `DEFAULT` 关键字带入输出的问题（原生成 `=DEFAULT100` / `DEFAULT DEFAULT100`）。
 - PostgreSQL 触发器的正文存放在独立函数中，触发器本身必须依赖函数转换结果手工改写（当前显式拒绝）。
 - Oracle `SYSTIMESTAMP` → MySQL/SQLite 的精度与类型细节、`MINUS`、外连接 `(+)` 尚未纳入残留语法检查，遇到时可能仍需人工确认。
 
