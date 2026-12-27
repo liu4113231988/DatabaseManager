@@ -83,8 +83,8 @@
 - Oracle `SYSTIMESTAMP` → MySQL/SQLite 精度细节、`MINUS`、外连接 `(+)` 未纳入残留语法检查，遇到时可能需人工确认。
 - 生成 Oracle / SQL Server / MySQL 的 `EXCEPTION` 等价块仍需实现整块自动回滚。
 
-**通用：**
-- `ORDER BY` 表达式型排序键（`LOWER(a.name) DESC`、`a.x + 1`）按源码原样输出，内部标识符未走逐段引用符处理，Oracle 目标有大小写风险。
+**通用（2026-12-27 更新）：**
+- ~~`ORDER BY` 表达式型排序键（`LOWER(a.name) DESC`、`a.x + 1`）按源码原样输出，内部标识符未走逐段引用符处理~~ → **已修复**：表达式型排序键现逐词扫描，函数名/关键字/字面量保持原样，列引用逐段加引用符（限定符保持裸名）；含 `::` 的排序键仍交由 `SourceSyntaxGuard` 拒绝。
 
 ### 3.2 表设计器限制（源码 `DefaultTableDesignService` 显式拒绝项）
 

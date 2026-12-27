@@ -900,6 +900,27 @@ internal static class PostgresRoutineChecks
             "CREATE OR REPLACE VIEW v_ord AS SELECT id, name FROM acc ORDER BY id DESC;");
         Assert(postgres.Contains("ORDER BY \"id\" DESC", StringComparison.OrdinalIgnoreCase),
             "Oracle 源的 ORDER BY 不能把方向一起加引用符：" + postgres);
+
+        // 表达式型排序键：函数名/关键字/字面量保持原样，表达式内部的列引用逐段加引用符。
+        string expressionOracle = Translate<View>(DatabaseType.Postgres, DatabaseType.Oracle,
+            "CREATE VIEW public.v_ord AS SELECT a.id, a.name, a.amount FROM acc a "
+            + "ORDER BY LOWER(a.name) DESC, a.amount + 1, CASE WHEN a.amount > 0 THEN a.id ELSE 0 END ASC;");
+        Assert(expressionOracle.Contains("ORDER BY LOWER(a.\"name\") DESC", StringComparison.OrdinalIgnoreCase),
+            "表达式排序键里的函数调用应保留、列名应加引用符：" + expressionOracle);
+        Assert(expressionOracle.Contains("a.\"amount\" + 1", StringComparison.OrdinalIgnoreCase),
+            "算术表达式排序键里的列引用应加引用符、字面量保持原样：" + expressionOracle);
+        Assert(expressionOracle.Contains("CASE WHEN a.\"amount\" > 0 THEN a.\"id\" ELSE 0 END ASC",
+                StringComparison.OrdinalIgnoreCase),
+            "CASE 表达式排序键的关键字应保留、列引用应加引用符：" + expressionOracle);
+
+        string expressionSqlServer = Translate<View>(DatabaseType.Postgres, DatabaseType.SqlServer,
+            "CREATE VIEW public.v_ord AS SELECT a.id, a.name, a.amount FROM acc a "
+            + "ORDER BY COALESCE(a.name, 'x') ASC, CAST(a.amount AS varchar(20)) DESC;");
+        Assert(expressionSqlServer.Contains("ISNULL(a.[name],'x') ASC", StringComparison.OrdinalIgnoreCase)
+               && expressionSqlServer.Contains("CONVERT(varchar(20),a.[amount]) DESC",
+                   StringComparison.OrdinalIgnoreCase),
+            "SQL Server 目标的表达式排序键应只在列引用处使用方括号、函数与类型名不加引用符："
+            + expressionSqlServer);
     }
 
     /// <summary>

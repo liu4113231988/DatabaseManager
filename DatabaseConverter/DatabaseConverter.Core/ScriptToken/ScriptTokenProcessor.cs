@@ -414,14 +414,18 @@ namespace DatabaseConverter.Core
 
         /// <summary>
         /// 排序键（可选方向的）标识符加引用符：<c>a.id DESC</c> → <c>"a"."id" DESC</c>。
-        /// 表达式型的排序键（函数调用、算术）保持原样，只有直接标识符才能安全地逐段加引用符。
+        /// 表达式型排序键（函数调用、算术、CASE 等）逐词扫描：函数名、关键字与字面量保持原样，
+        /// 只给其中的列引用加引用符（限定符保持裸名，与 FROM 别名一致）：<c>LOWER(a.name) DESC</c> → <c>LOWER(a."name") DESC</c>。
+        /// 遇到无法安全改写的结构（如 :: 后置转换）时保持原文。
         /// </summary>
         private string QuoteOrderByKey(string symbol)
         {
             if (string.IsNullOrEmpty(symbol))
                 return symbol;
 
-            string text = this.ReplaceEmbeddedQuotationChars(symbol);
+            string original = this.ReplaceEmbeddedQuotationChars(symbol);
+
+            string text = original;
 
             var tails = new List<string>();
 
@@ -436,26 +440,300 @@ namespace DatabaseConverter.Core
                 text = text.Substring(0, suffix.Index).TrimEnd();
             }
 
-            var quoted = new List<string>();
-            string[] parts = text.Split('.');
+            string quotedExpression = this.QuoteOrderByExpression(text.Trim());
 
-            for (int i = 0; i < parts.Length; i++)
+            if (quotedExpression == null)
+                return original;
+
+            return tails.Count == 0 ? quotedExpression : quotedExpression + " " + string.Join(" ", tails);
+        }
+
+        private static readonly HashSet<string> OrderByExpressionKeywords = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "ASC", "DESC", "NULLS", "FIRST", "LAST", "USING",
+            "CASE", "WHEN", "THEN", "ELSE", "END",
+            "AND", "OR", "NOT", "IS", "NULL", "IN", "LIKE", "ILIKE", "BETWEEN", "EXISTS",
+            "TRUE", "FALSE", "DISTINCT", "ALL", "ANY", "SOME", "AS", "CAST", "INTERVAL", "COLLATE",
+            "OVER", "PARTITION", "BY", "ORDER", "ROWS", "RANGE", "GROUPS", "UNBOUNDED", "PRECEDING",
+            "FOLLOWING", "CURRENT", "ROW", "FILTER", "WITHIN", "GROUP", "EXTRACT", "FROM", "FOR", "AT",
+            "TIME", "ZONE", "SIMILAR", "TO", "ESCAPE", "BINARY", "DATE", "TIMESTAMP"
+        };
+
+        /// <summary>
+        /// 返回 null 表示表达式含有当前扫描器无法安全处理的结构，调用方应保持原文。
+        /// </summary>
+        private string QuoteOrderByExpression(string expression)
+        {
+            if (string.IsNullOrEmpty(expression))
+                return expression;
+
+            var builder = new System.Text.StringBuilder(expression.Length + 16);
+            int index = 0;
+            string previousKeyword = string.Empty;
+
+            while (index < expression.Length)
             {
-                string name = parts[i].Trim().Trim('"', '`', '[', ']');
+                char current = expression[index];
 
-                if (name.Length == 0 || !Regex.IsMatch(name, @"\A[A-Za-z_][A-Za-z0-9_$]*\z"))
+                if (char.IsWhiteSpace(current))
                 {
-                    return this.ReplaceEmbeddedQuotationChars(symbol);
+                    builder.Append(current);
+                    index++;
+                    continue;
                 }
 
-                // 限定符（表名 / 别名）在 FROM 里是不带引用符的，这里也必须保持一致，
-                // 否则 Oracle 的 "a" 与别名 a（折叠成 A）对不上。只有列名加引用符。
-                quoted.Add(i == parts.Length - 1 ? this.GetNewQuotedString(name) : name);
+                // 字符串字面量原样复制（'' 转义）。
+                if (current == '\'')
+                {
+                    int end = SkipSingleQuotedLiteral(expression, index);
+                    if (end < 0)
+                        return null;
+                    builder.Append(expression, index, end - index);
+                    index = end;
+                    continue;
+                }
+
+                // 源方言后置类型转换留在原文，由 SourceSyntaxGuard 给出明确诊断。
+                if (current == ':' && index + 1 < expression.Length && expression[index + 1] == ':')
+                    return null;
+
+                if (current == '@')
+                {
+                    // 变量引用（如 T-SQL @var）原样保留。
+                    int end = index + 1;
+                    while (end < expression.Length && IsOrderByWordChar(expression[end]))
+                        end++;
+                    builder.Append(expression, index, end - index);
+                    index = end;
+                    previousKeyword = string.Empty;
+                    continue;
+                }
+
+                if (char.IsDigit(current))
+                {
+                    // 数值字面量：整数、小数与科学计数法原样复制。
+                    int end = index + 1;
+                    while (end < expression.Length && (char.IsDigit(expression[end]) || expression[end] == '.'))
+                        end++;
+                    if (end < expression.Length && (expression[end] == 'e' || expression[end] == 'E'))
+                    {
+                        int exponent = end + 1;
+                        if (exponent < expression.Length && (expression[exponent] == '+' || expression[exponent] == '-'))
+                            exponent++;
+                        if (exponent < expression.Length && char.IsDigit(expression[exponent]))
+                        {
+                            end = exponent;
+                            while (end < expression.Length && char.IsDigit(expression[end]))
+                                end++;
+                        }
+                    }
+                    builder.Append(expression, index, end - index);
+                    index = end;
+                    previousKeyword = string.Empty;
+                    continue;
+                }
+
+                // 标识符链：a.b.c，可能以目标方言引用符开头。
+                if (IsOrderByIdentifierStart(expression, index))
+                {
+                    var segments = new List<(string Name, bool Quoted)>();
+
+                    while (true)
+                    {
+                        if (IsTargetQuoteStart(expression, index))
+                        {
+                            (string name, int end) = ReadTargetQuotedIdentifier(expression, index);
+                            if (end < 0)
+                                return null;
+                            segments.Add((name, true));
+                            index = end;
+                        }
+                        else if (expression[index] == '*')
+                        {
+                            segments.Add(("*", true));
+                            index++;
+                        }
+                        else if (char.IsLetter(expression[index]) || expression[index] == '_')
+                        {
+                            int end = index + 1;
+                            while (end < expression.Length && IsOrderByWordChar(expression[end]))
+                                end++;
+                            segments.Add((expression.Substring(index, end - index), false));
+                            index = end;
+                        }
+                        else
+                        {
+                            break;
+                        }
+
+                        int lookahead = SkipWhitespace(expression, index);
+
+                        if (lookahead < expression.Length && expression[lookahead] == '.')
+                        {
+                            index = SkipWhitespace(expression, lookahead + 1);
+                            continue;
+                        }
+
+                        break;
+                    }
+
+                    string firstWord = segments[0].Name;
+                    bool followedByCall = !segments[0].Quoted && segments.Count == 1
+                        && SkipWhitespace(expression, index) < expression.Length
+                        && expression[SkipWhitespace(expression, index)] == '(';
+
+                    if (followedByCall)
+                    {
+                        // 函数调用名（LOWER / CAST / COALESCE ...）保持原样。
+                        builder.Append(firstWord);
+                        previousKeyword = firstWord.ToUpperInvariant() == "CAST" ? "CAST" : string.Empty;
+                        continue;
+                    }
+
+                    if (segments.Count == 1 && !segments[0].Quoted && OrderByExpressionKeywords.Contains(firstWord))
+                    {
+                        builder.Append(firstWord);
+                        previousKeyword = string.Equals(firstWord, "AS", StringComparison.OrdinalIgnoreCase)
+                            ? "AS"
+                            : string.Equals(firstWord, "COLLATE", StringComparison.OrdinalIgnoreCase)
+                                ? "COLLATE"
+                                : string.Empty;
+                        continue;
+                    }
+
+                    if (segments.Count == 1 && !segments[0].Quoted
+                        && (previousKeyword == "AS" || previousKeyword == "COLLATE"))
+                    {
+                        // CAST(... AS type) 的类型名与 COLLATE 排序规则名不能加列引用符。
+                        builder.Append(firstWord);
+                        if (previousKeyword == "AS" && SkipWhitespace(expression, index) < expression.Length
+                            && expression[SkipWhitespace(expression, index)] == '(')
+                        {
+                            // 类型精度（DECIMAL(10,2)）由后续扫描原样复制。
+                        }
+                        previousKeyword = string.Empty;
+                        continue;
+                    }
+
+                    for (int s = 0; s < segments.Count; s++)
+                    {
+                        if (s > 0)
+                            builder.Append('.');
+
+                        bool isLast = s == segments.Count - 1;
+                        string name = segments[s].Name;
+
+                        if (!segments[s].Quoted && !Regex.IsMatch(name, @"\A[A-Za-z_][A-Za-z0-9_$]*\z"))
+                            return null;
+
+                        if (name == "*")
+                        {
+                            builder.Append('*');
+                        }
+                        else if (!isLast)
+                        {
+                            // 限定符（表名 / 别名）保持裸名，与 FROM 里不带引用符的别名一致。
+                            builder.Append(name);
+                        }
+                        else
+                        {
+                            builder.Append(this.GetNewQuotedString(name));
+                        }
+                    }
+
+                    previousKeyword = string.Empty;
+                    continue;
+                }
+
+                builder.Append(current);
+                index++;
+                previousKeyword = string.Empty;
             }
 
-            string result = string.Join(".", quoted);
+            return builder.ToString();
+        }
 
-            return tails.Count == 0 ? result : result + " " + string.Join(" ", tails);
+        private bool IsTargetQuoteStart(string text, int index)
+        {
+            char? left = this.TargetDbInterpreter.QuotationLeftChar;
+            char? right = this.TargetDbInterpreter.QuotationRightChar;
+
+            if (left.HasValue && right.HasValue && text[index] == left.Value)
+                return true;
+
+            return text[index] == '"' || text[index] == '`' || text[index] == '[';
+        }
+
+        private (string Name, int End) ReadTargetQuotedIdentifier(string text, int index)
+        {
+            char left = text[index];
+            char right = left switch
+            {
+                '[' => ']',
+                _ => left
+            };
+
+            var builder = new System.Text.StringBuilder();
+            int i = index + 1;
+
+            while (i < text.Length)
+            {
+                if (text[i] == right)
+                {
+                    // 成对右引号是转义。
+                    if (i + 1 < text.Length && text[i + 1] == right)
+                    {
+                        builder.Append(right);
+                        i += 2;
+                        continue;
+                    }
+
+                    return (builder.ToString(), i + 1);
+                }
+
+                builder.Append(text[i]);
+                i++;
+            }
+
+            return (string.Empty, -1);
+        }
+
+        private static int SkipSingleQuotedLiteral(string text, int index)
+        {
+            int i = index + 1;
+
+            while (i < text.Length)
+            {
+                if (text[i] == '\'')
+                {
+                    if (i + 1 < text.Length && text[i + 1] == '\'')
+                    {
+                        i += 2;
+                        continue;
+                    }
+
+                    return i + 1;
+                }
+
+                i++;
+            }
+
+            return -1;
+        }
+
+        private static bool IsOrderByWordChar(char c) => char.IsLetterOrDigit(c) || c == '_' || c == '$';
+
+        private static bool IsOrderByIdentifierStart(string text, int index)
+        {
+            char c = text[index];
+            return char.IsLetter(c) || c == '_' || c == '"' || c == '`' || c == '[';
+        }
+
+        private static int SkipWhitespace(string text, int index)
+        {
+            while (index < text.Length && char.IsWhiteSpace(text[index]))
+                index++;
+            return index;
         }
 
         private static readonly Regex OrderByDirectionSuffix = new Regex(
