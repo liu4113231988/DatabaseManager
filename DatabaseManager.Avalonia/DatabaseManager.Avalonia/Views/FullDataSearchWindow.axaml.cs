@@ -1,6 +1,7 @@
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
+using Avalonia.VisualTree;
 using DatabaseManager.AppCore.Models;
 using DatabaseManager.AppCore.Services;
 
@@ -20,6 +21,31 @@ public partial class FullDataSearchWindow : Window
     private CancellationTokenSource? _cts;
     private CancellationTokenSource? _databaseLoadCts;
     private bool _searching;
+    private bool _opening;
+    private int _revision;
+    private SearchContext? _resultContext;
+    private SearchContext? _runningContext;
+
+    private sealed record SearchForm(ConnectionItem? Connection, string? Database, string? Schema, string? Keyword,
+        bool TextOnly, bool IncludeViews, string? PerTable, string? MaxTables);
+    private sealed record SearchContext(ConnectionItem Profile, ConnectionItem Target, string Keyword, int Revision, SearchForm Form);
+
+    private SearchForm CaptureForm()
+    {
+        var profile = CmbConnection.SelectedItem as ConnectionItem;
+        return new SearchForm(profile, profile is null ? null : GetDatabase(profile), TxtSchema.Text, TxtKeyword.Text,
+            ChkTextOnly.IsChecked == true, ChkIncludeViews.IsChecked == true, TxtPerTable.Text, TxtMaxTables.Text);
+    }
+
+    private void OnFormEdited()
+    {
+        // Avalonia text/selection notifications can be delivered after clicking Search.
+        // Invalidate only a genuinely different input snapshot, not a queued
+        // notification for the values the active search already captured.
+        var active = _runningContext ?? _resultContext;
+        if (active is not null && active.Form == CaptureForm()) return;
+        InvalidateResults();
+    }
 
     public FullDataSearchWindow()
     {
@@ -35,7 +61,47 @@ public partial class FullDataSearchWindow : Window
         _searchService = searchService;
         _connectionService = connectionService;
         _openSqlCallback = openSqlCallback;
+        CmbDatabase.PropertyChanged += (_, e) =>
+        {
+            if (e.Property == ComboBox.TextProperty || e.Property == ComboBox.SelectedItemProperty) OnFormEdited();
+        };
+        foreach (var input in new[] { TxtSchema, TxtKeyword, TxtPerTable, TxtMaxTables })
+            input.TextChanged += (_, _) => OnFormEdited();
+        ChkTextOnly.IsCheckedChanged += (_, _) => OnFormEdited();
+        ChkIncludeViews.IsCheckedChanged += (_, _) => OnFormEdited();
+        ResultsTree.SelectionChanged += (_, _) => UpdateSelection();
     }
+
+    private void InvalidateResults()
+    {
+        _revision++;
+        _cts?.Cancel();
+        _resultContext = null;
+        ResultsTree.SelectedItem = null;
+        ResultsTree.ItemsSource = null;
+        TxtProgress.Text = string.Empty;
+        TxtSummary.Text = "搜索条件已更改，请重新搜索。";
+        UpdateSelection();
+    }
+
+    private void UpdateSelection()
+    {
+        MatchDetails.ResetView();
+        MatchDetails.Text = _resultContext is { } context ? ResultsTree.SelectedItem switch
+        {
+            FullDataSearchTableResult table => $"目标：{context.Target.Name} / {context.Target.Database} / {table.DisplayName}\n关键字：{context.Keyword}\n命中字段：{string.Join("、", table.MatchedColumns.Distinct())}",
+            FullDataSearchRow row when FindParentTable(row) is { } parent =>
+                $"目标：{context.Target.Name} / {context.Target.Database} / {parent.DisplayName}\n" +
+                string.Join(Environment.NewLine, row.Conditions.Select(x => $"{x.Key} = {x.Value}")),
+            _ => null
+        } : null;
+        BtnOpenSelect.IsEnabled = !_searching && !_opening && _resultContext is not null && _openSqlCallback is not null
+            && ResultsTree.SelectedItem is FullDataSearchTableResult { MatchedColumns.Count: > 0 } or FullDataSearchRow { Conditions.Count: > 0 };
+    }
+
+    private string GetDatabase(ConnectionItem profile) =>
+        !string.IsNullOrWhiteSpace(CmbDatabase.Text) ? CmbDatabase.Text.Trim()
+        : (CmbDatabase.SelectedItem as string) ?? profile.Database;
 
     protected override async void OnOpened(EventArgs e)
     {
@@ -59,6 +125,11 @@ public partial class FullDataSearchWindow : Window
 
     private async void CmbConnection_SelectionChanged(object? sender, SelectionChangedEventArgs e)
     {
+        InvalidateResults();
+        _databaseLoadCts?.Cancel();
+        CmbDatabase.ItemsSource = null;
+        CmbDatabase.SelectedItem = null;
+        CmbDatabase.Text = string.Empty;
         if (CmbConnection.SelectedItem is not ConnectionItem connection)
             return;
 
@@ -68,18 +139,20 @@ public partial class FullDataSearchWindow : Window
         _databaseLoadCts = cts;
 
         // 加载连接下的数据库列表（与连接编辑器同源）。
-        CmbDatabase.ItemsSource = null;
+        CmbDatabase.Text = connection.Database;
         try
         {
             var databases = await _connectionService.TestConnectionAsync(connection, cts.Token);
             if (!IsVisible || cts.IsCancellationRequested || !ReferenceEquals(CmbConnection.SelectedItem, connection))
                 return;
+            var requested = CmbDatabase.Text;
             CmbDatabase.ItemsSource = databases;
             if (databases.Count > 0)
             {
                 var target = databases.FirstOrDefault(d =>
-                    string.Equals(d, connection.Database, StringComparison.OrdinalIgnoreCase));
-                CmbDatabase.SelectedItem = target ?? databases[0];
+                    string.Equals(d, requested, StringComparison.OrdinalIgnoreCase));
+                CmbDatabase.SelectedItem = target;
+                CmbDatabase.Text = target ?? requested ?? connection.Database;
             }
         }
         catch (OperationCanceledException)
@@ -100,6 +173,7 @@ public partial class FullDataSearchWindow : Window
     protected override void OnClosed(EventArgs e)
     {
         // 关闭窗口后立即停止搜索与连接加载，避免后台继续占用连接并回写已关闭窗口。
+        _revision++;
         _cts?.Cancel();
         _databaseLoadCts?.Cancel();
         base.OnClosed(e);
@@ -139,8 +213,20 @@ public partial class FullDataSearchWindow : Window
             return;
         }
 
+        if (!int.TryParse(TxtPerTable.Text, out int perTable) || perTable is < 1 or > 10000 ||
+            !int.TryParse(TxtMaxTables.Text, out int maxTables) || maxTables is < 1 or > 10000)
+        {
+            TxtSummary.Text = "每表上限和表数上限请输入 1–10000 之间的整数。";
+            return;
+        }
+        InvalidateResults();
         _searching = true;
-        _cts = new CancellationTokenSource();
+        using var run = new CancellationTokenSource();
+        _cts = run;
+        var target = connection.Clone();
+        target.Database = GetDatabase(connection);
+        var context = new SearchContext(connection.Clone(), target, keyword, _revision, CaptureForm());
+        _runningContext = context;
         BtnSearch.IsEnabled = false;
         BtnCancel.IsEnabled = true;
         Progress.IsVisible = true;
@@ -151,26 +237,31 @@ public partial class FullDataSearchWindow : Window
         {
             var options = new FullDataSearchOptions
             {
-                Database = (CmbDatabase.SelectedItem as string) ?? CmbDatabase.Text,
+                Database = target.Database,
                 Schema = string.IsNullOrWhiteSpace(TxtSchema.Text) ? null : TxtSchema.Text.Trim(),
                 TextColumnsOnly = ChkTextOnly.IsChecked == true,
                 IncludeViews = ChkIncludeViews.IsChecked == true,
-                MaxMatchesPerTable = TryParseInt(TxtPerTable.Text, 20),
-                MaxTables = TryParseInt(TxtMaxTables.Text, 500),
+                MaxMatchesPerTable = perTable,
+                MaxTables = maxTables,
             };
 
             // 服务在线程池执行，进度经 Progress 封送回 UI 线程并忽略已关闭窗口。
             IProgress<string> progress = new Progress<string>(msg =>
             {
-                if (IsVisible) TxtProgress.Text = msg;
+                if (IsVisible && _revision == context.Revision && !run.IsCancellationRequested && ReferenceEquals(_cts, run)) TxtProgress.Text = msg;
             });
             var result = await _searchService.SearchAsync(
-                connection, keyword, options, progress.Report, _cts.Token);
+                target, keyword, options, progress.Report, run.Token);
 
-            if (!IsVisible || _cts is null || _cts.IsCancellationRequested)
+            if (!IsVisible || _revision != context.Revision || context.Form != CaptureForm()) return;
+            if (run.IsCancellationRequested)
+            {
+                TxtSummary.Text = "搜索已取消。";
                 return;
+            }
 
             var matches = result.Tables.Where(t => t.Rows.Count > 0).ToList();
+            _resultContext = context;
             ResultsTree.ItemsSource = matches;
 
             TxtSummary.Text = result.Error is not null
@@ -179,60 +270,62 @@ public partial class FullDataSearchWindow : Window
         }
         catch (OperationCanceledException)
         {
-            if (IsVisible) TxtSummary.Text = "搜索已取消。";
+            if (IsVisible && _revision == context.Revision) TxtSummary.Text = "搜索已取消。";
         }
         catch (Exception ex)
         {
-            if (IsVisible) TxtSummary.Text = $"搜索失败：{ex.Message}";
+            if (IsVisible && _revision == context.Revision) TxtSummary.Text = $"搜索失败：{ex.Message}";
         }
         finally
         {
             _searching = false;
-            _cts?.Dispose();
+            _runningContext = null;
             _cts = null;
             BtnSearch.IsEnabled = true;
             BtnCancel.IsEnabled = false;
             Progress.IsVisible = false;
+            UpdateSelection();
         }
     }
 
-    private void ResultsTree_DoubleTapped(object? sender, RoutedEventArgs e)
+    private async void ResultsTree_DoubleTapped(object? sender, RoutedEventArgs e)
     {
-        OpenSelectedSelect();
+        // Do not open the previously selected item when double-clicking blank tree space.
+        if (e.Source is not global::Avalonia.Visual visual || !visual.GetSelfAndVisualAncestors().OfType<TreeViewItem>().Any())
+            return;
+        await OpenSelectedSelectAsync();
     }
 
-    private void BtnOpenSelect_Click(object? sender, RoutedEventArgs e) => OpenSelectedSelect();
+    private async void BtnOpenSelect_Click(object? sender, RoutedEventArgs e) => await OpenSelectedSelectAsync();
 
-    /// <summary>把选中对象/行的 SELECT 打开到新查询标签。</summary>
-    private void OpenSelectedSelect()
+    /// <summary>Open a match only against the exact searched route and keyword.</summary>
+    private async Task OpenSelectedSelectAsync()
     {
-        if (_openSqlCallback is null || CmbConnection.SelectedItem is not ConnectionItem connection)
+        if (!BtnOpenSelect.IsEnabled || _resultContext is not { } context || context.Form != CaptureForm() || _openSqlCallback is null
+            || ResultsTree.SelectedItem is not { } selected || string.IsNullOrWhiteSpace(context.Profile.Id))
             return;
 
-        string? database = (CmbDatabase.SelectedItem as string) ?? CmbDatabase.Text;
-        if (!Enum.TryParse<DatabaseInterpreter.Model.DatabaseType>(connection.DatabaseType, true, out var dbType))
-            return;
-
-        if (ResultsTree.SelectedItem is FullDataSearchTableResult table)
+        _opening = true;
+        UpdateSelection();
+        try
         {
-            string columns = table.MatchedColumns.Count > 0
-                ? string.Join(" OR ", table.MatchedColumns.Distinct()
-                    .Select(c => $"{SqlDialectHelper.QuoteIdentifier(dbType, c)} LIKE '%{SqlDialectHelper.EscapeLiteral(TxtKeyword.Text?.Trim() ?? string.Empty)}%'"))
-                : "1 = 1";
-            _openSqlCallback(connection.Name, database,
-                $"SELECT * FROM {SqlDialectHelper.QuoteQualifiedIdentifier(dbType, table.DisplayName)}\nWHERE {columns};");
-        }
-        else if (ResultsTree.SelectedItem is FullDataSearchRow row)
-        {
-            var parent = FindParentTable(row);
-            if (parent is null)
+            var saved = await _connectionService.GetConnectionByIdAsync(context.Profile.Id);
+            if (!IsVisible || !ReferenceEquals(_resultContext, context) || _revision != context.Revision || context.Form != CaptureForm()
+                || !ReferenceEquals(ResultsTree.SelectedItem, selected)) return;
+            if (saved is null || !ScheduleConnectionBinding.Matches(saved, context.Profile.Id, ScheduleConnectionBinding.Capture(context.Profile)))
+            {
+                InvalidateResults();
+                TxtSummary.Text = "连接配置已变更，请重新搜索；未打开 SELECT。";
                 return;
-
-            string conditions = string.Join("\n  AND ", row.Conditions
-                .Select(kv => $"{SqlDialectHelper.QuoteIdentifier(dbType, kv.Key)} = '{SqlDialectHelper.EscapeLiteral(kv.Value)}'"));
-            _openSqlCallback(connection.Name, database,
-                $"SELECT * FROM {SqlDialectHelper.QuoteQualifiedIdentifier(dbType, parent.DisplayName)}\nWHERE {(conditions.Length > 0 ? conditions : "1 = 1")};");
+            }
+            if (!Enum.TryParse<DatabaseInterpreter.Model.DatabaseType>(context.Target.DatabaseType, true, out var dbType)) return;
+            var table = selected as FullDataSearchTableResult ?? (selected is FullDataSearchRow row ? FindParentTable(row) : null);
+            if (table is null) return;
+            var sql = DefaultFullDataSearchService.BuildMatchSelectSql(dbType, table, context.Keyword, selected as FullDataSearchRow);
+            if (sql is not null) _openSqlCallback(saved.Name, context.Target.Database, sql);
         }
+        catch (Exception ex) { if (IsVisible && _revision == context.Revision) TxtSummary.Text = $"无法打开 SELECT：{ex.Message}"; }
+        finally { _opening = false; UpdateSelection(); }
     }
 
     /// <summary>按行对象反查所属表结果（结果树为两级结构）。</summary>
@@ -242,6 +335,4 @@ public partial class FullDataSearchWindow : Window
 
     private void BtnClose_Click(object? sender, RoutedEventArgs e) => Close();
 
-    private static int TryParseInt(string? text, int fallback)
-        => int.TryParse(text, out int value) && value > 0 ? value : fallback;
 }

@@ -31,7 +31,7 @@ namespace DatabaseManager.Core
             {
                 SchemaInfoFilter tableForeignKeysFilter = this.GetTableSchemaInfoFilter(dbObject);
 
-                var foreignKeys = await this.dbInterpreter.GetTableForeignKeysAsync(tableForeignKeysFilter, denpendOnThis);
+                var foreignKeys = await this.dbInterpreter.GetTableForeignKeyItemsAsync(tableForeignKeysFilter, denpendOnThis);
 
                 var fkGroups = foreignKeys.GroupBy(item => new { item.Schema, item.TableName, item.ReferencedSchema, item.ReferencedTableName })
                      .OrderBy(item => item.Key.Schema).ThenBy(item => item.Key.TableName);
@@ -63,7 +63,7 @@ namespace DatabaseManager.Core
 
             #region View Dependencies
 
-            if (objType == DatabaseObjectType.Table || objType == DatabaseObjectType.View)
+            if ((objType == DatabaseObjectType.Table && denpendOnThis) || objType == DatabaseObjectType.View)
             {
                 SchemaInfoFilter viewTablesFilter = denpendOnThis ? this.GetTableSchemaInfoFilter(dbObject) : this.GetViewSchemaInfoFilter(dbObject);
 
@@ -173,7 +173,7 @@ namespace DatabaseManager.Core
             {
                 string body = ScriptParser.ExtractScriptBody(scriptDbObject.Definition);
 
-                if (Regex.IsMatch(body, $@"\b{name}\b", RegexOptions.Multiline | RegexOptions.IgnoreCase))
+                if (Regex.IsMatch(body ?? "", $@"\b{Regex.Escape(name)}\b", RegexOptions.Multiline | RegexOptions.IgnoreCase))
                 {
                     RoutineScriptUsage usage = new RoutineScriptUsage() { ObjectType = scriptDbObject.GetType().Name, ObjectSchema = scriptDbObject.Schema, ObjectName = scriptDbObject.Name };
 
@@ -196,7 +196,7 @@ namespace DatabaseManager.Core
 
             foreach (ScriptDbObject sdb in scriptDbObjects.Where(item => !(item.Schema == refDbObject.Schema && item.Name == refDbObject.Name)))
             {
-                if (Regex.IsMatch(sdb.Definition, $@"\b{refDbObject.Name}\b", RegexOptions.Multiline | RegexOptions.IgnoreCase))
+                if (Regex.IsMatch(sdb.Definition ?? "", $@"\b{Regex.Escape(refDbObject.Name)}\b", RegexOptions.Multiline | RegexOptions.IgnoreCase))
                 {
                     RoutineScriptUsage usage = new RoutineScriptUsage() { ObjectType = sdb.GetType().Name, ObjectSchema = sdb.Schema, ObjectName = sdb.Name };
 

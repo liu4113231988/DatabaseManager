@@ -21,8 +21,11 @@ public static class AiSqlAssistant
         if (string.IsNullOrWhiteSpace(settings.Model) || string.IsNullOrWhiteSpace(instruction)) throw new ArgumentException("请填写模型和请求。");
         if (selectedSchema.Length + instruction.Length + sql.Length > 100000) throw new ArgumentException("上下文过长，请减少选中的对象或 SQL。");
         using var client = handler is null ? new HttpClient(new HttpClientHandler { AllowAutoRedirect = false }) : new HttpClient(handler, false);
-        client.Timeout = TimeSpan.FromSeconds(120);
-        string key = Environment.GetEnvironmentVariable(settings.ApiKeyEnvironmentVariable) ?? "";
+        // ResponseHeadersRead ends HttpClient.Timeout at the headers. Keep one deadline for the body too.
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        deadline.CancelAfter(TimeSpan.FromSeconds(120));
+        client.Timeout = Timeout.InfiniteTimeSpan;
+        string key = string.IsNullOrWhiteSpace(settings.ApiKeyEnvironmentVariable) ? "" : Environment.GetEnvironmentVariable(settings.ApiKeyEnvironmentVariable) ?? "";
         using var request = new HttpRequestMessage(HttpMethod.Post, uri);
         if (!string.IsNullOrEmpty(key)) request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key);
         using var payloadBuffer = new MemoryStream();
@@ -44,25 +47,31 @@ public static class AiSqlAssistant
             writer.WriteEndObject();
         }
         request.Content = new StringContent(Encoding.UTF8.GetString(payloadBuffer.ToArray()), Encoding.UTF8, "application/json");
-        using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
-        if (!response.IsSuccessStatusCode) throw new InvalidOperationException($"AI 接口返回 HTTP {(int)response.StatusCode}；请检查接口、模型与密钥配置。");
-        await using var stream = await response.Content.ReadAsStreamAsync(ct);
-        using var buffer = new MemoryStream(); var block = new byte[8192]; int read;
-        while ((read = await stream.ReadAsync(block, ct)) > 0) { if (buffer.Length + read > 2 * 1024 * 1024) throw new InvalidOperationException("AI 响应超过 2 MiB。"); buffer.Write(block, 0, read); }
-        string? content = null;
-        using (var document = JsonDocument.Parse(buffer.ToArray()))
+        try
         {
-            if (document.RootElement.TryGetProperty("choices", out var choices)
-                && choices.ValueKind == JsonValueKind.Array
-                && choices.GetArrayLength() > 0
-                && choices[0].TryGetProperty("message", out var message)
-                && message.ValueKind == JsonValueKind.Object
-                && message.TryGetProperty("content", out var contentElement)
-                && contentElement.ValueKind == JsonValueKind.String)
+            using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, deadline.Token);
+            if (!response.IsSuccessStatusCode) throw new InvalidOperationException($"AI 接口返回 HTTP {(int)response.StatusCode}；请检查接口、模型与密钥配置。");
+            await using var stream = await response.Content.ReadAsStreamAsync(deadline.Token);
+            using var buffer = new MemoryStream(); var block = new byte[8192]; int read;
+            while ((read = await stream.ReadAsync(block, deadline.Token)) > 0) { if (buffer.Length + read > 2 * 1024 * 1024) throw new InvalidOperationException("AI 响应超过 2 MiB。"); buffer.Write(block, 0, read); }
+            string? content = null;
+            using (var document = JsonDocument.Parse(buffer.ToArray()))
             {
-                content = contentElement.GetString();
+                if (document.RootElement.TryGetProperty("choices", out var choices)
+                    && choices.ValueKind == JsonValueKind.Array
+                    && choices.GetArrayLength() > 0
+                    && choices[0].TryGetProperty("message", out var message)
+                    && message.ValueKind == JsonValueKind.Object
+                    && message.TryGetProperty("content", out var contentElement)
+                    && contentElement.ValueKind == JsonValueKind.String)
+                {
+                    content = contentElement.GetString();
+                }
             }
+            return string.IsNullOrWhiteSpace(content) ? throw new InvalidOperationException("AI 接口未返回文本内容。") : content;
         }
-        return string.IsNullOrWhiteSpace(content) ? throw new InvalidOperationException("AI 接口未返回文本内容。") : content;
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested && deadline.IsCancellationRequested)
+        { throw new TimeoutException("AI 请求超过 120 秒，未收到完整回答。"); }
+
     }
 }

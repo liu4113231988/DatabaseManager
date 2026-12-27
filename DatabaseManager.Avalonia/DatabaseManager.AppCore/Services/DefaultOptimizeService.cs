@@ -31,14 +31,15 @@ public class DefaultOptimizeService : IOptimizeService
                 // 优化操作可能失败，让解释器抛出异常以便定位；不开启 BulkCopy 等数据专用选项。
                 new DbInterpreterOption
                 {
-                    ThrowExceptionWhenErrorOccurs = true,
+                    ThrowExceptionWhenErrorOccurs = true, AllowSqlServerDefaultDatabaseFallback = false,
+                    QuoteAndQualifyExportIdentifiers = true,
                 });
 
             var optimizer = new Optimizer(dbInterpreter);
 
             onFeedback?.Report("开始执行数据库优化（注意：优化语句按数据库方言自动提交，无法跨对象回滚）...");
 
-            var result = await optimizer.Optimize();
+            var result = await optimizer.Optimize(cancellationToken);
 
             var items = (result.Details ?? new())
                 .Select(d => new OptimizeResultItem(d))
@@ -56,9 +57,9 @@ public class DefaultOptimizeService : IOptimizeService
                 onFeedback?.Report($"{prefix} {detail.ObjectType} {detail.ObjectName}{sizeInfo}{msg}");
             }
 
-            if (!result.IsOK && !string.IsNullOrWhiteSpace(result.Message))
+            if (!string.IsNullOrWhiteSpace(result.Message))
             {
-                onFeedback?.Report($"错误汇总：{result.Message}");
+                onFeedback?.Report(result.Message);
             }
 
             var okCount = items.Count(i => i.IsOK);

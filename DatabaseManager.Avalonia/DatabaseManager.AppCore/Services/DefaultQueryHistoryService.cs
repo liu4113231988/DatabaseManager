@@ -16,9 +16,10 @@ public class DefaultQueryHistoryService : IQueryHistoryService
 
     private readonly string _connectionString;
 
-    public DefaultQueryHistoryService()
+    public DefaultQueryHistoryService() : this(Path.Combine(AppContext.BaseDirectory, "Profiles")) { }
+
+    internal DefaultQueryHistoryService(string dir)
     {
-        var dir = Path.Combine(AppContext.BaseDirectory, "Profiles");
         Directory.CreateDirectory(dir);
         _connectionString = new SqliteConnectionStringBuilder
         {
@@ -47,7 +48,9 @@ public class DefaultQueryHistoryService : IQueryHistoryService
             try
             {
                 using var connection = OpenConnection();
+                using var tx = connection.BeginTransaction();
                 using var insert = connection.CreateCommand();
+                insert.Transaction = tx;
                 insert.CommandText = """
                     INSERT INTO QueryHistory (Time, ConnectionName, Database, SqlText, IsSuccess, RowCount, ElapsedMilliseconds, ErrorMessage, IsFavorite)
                     VALUES (@time, @connectionName, @database, @sqlText, @isSuccess, @rowCount, @elapsed, @errorMessage, @isFavorite);
@@ -63,8 +66,10 @@ public class DefaultQueryHistoryService : IQueryHistoryService
                 insert.Parameters.AddWithValue("@errorMessage", (object?)entry.ErrorMessage ?? DBNull.Value);
                 insert.Parameters.AddWithValue("@isFavorite", entry.IsFavorite ? 1 : 0);
 
-                entry.Id = Convert.ToInt64(insert.ExecuteScalar());
-                TrimExcessEntries(connection);
+                long id = Convert.ToInt64(insert.ExecuteScalar());
+                TrimExcessEntries(connection, tx);
+                tx.Commit();
+                entry.Id = id;
             }
             catch
             {
@@ -75,102 +80,84 @@ public class DefaultQueryHistoryService : IQueryHistoryService
 
     public void Update(QueryHistoryEntry entry)
     {
-        if (entry is null || entry.Id <= 0)
-        {
-            return;
-        }
-
+        ArgumentNullException.ThrowIfNull(entry);
         lock (FileLock)
         {
-            try
-            {
-                using var connection = OpenConnection();
-                using var update = connection.CreateCommand();
-                update.CommandText = """
-                    UPDATE QueryHistory
-                    SET Time = @time, ConnectionName = @connectionName, Database = @database, SqlText = @sqlText,
-                        IsSuccess = @isSuccess, RowCount = @rowCount, ElapsedMilliseconds = @elapsed,
-                        ErrorMessage = @errorMessage, IsFavorite = @isFavorite
-                    WHERE Id = @id
-                    """;
-                update.Parameters.AddWithValue("@time", entry.Time);
-                update.Parameters.AddWithValue("@connectionName", entry.ConnectionName ?? string.Empty);
-                update.Parameters.AddWithValue("@database", entry.Database ?? string.Empty);
-                update.Parameters.AddWithValue("@sqlText", entry.SqlText ?? string.Empty);
-                update.Parameters.AddWithValue("@isSuccess", entry.IsSuccess ? 1 : 0);
-                update.Parameters.AddWithValue("@rowCount", entry.RowCount);
-                update.Parameters.AddWithValue("@elapsed", entry.ElapsedMilliseconds);
-                update.Parameters.AddWithValue("@errorMessage", (object?)entry.ErrorMessage ?? DBNull.Value);
-                update.Parameters.AddWithValue("@isFavorite", entry.IsFavorite ? 1 : 0);
-                update.Parameters.AddWithValue("@id", entry.Id);
-                update.ExecuteNonQuery();
-            }
-            catch
-            {
-                // 更新失败时忽略（收藏标记丢失可重新切换）。
-            }
+            using var connection = OpenConnection();
+            using var tx = connection.BeginTransaction();
+            using var update = connection.CreateCommand();
+            update.Transaction = tx;
+            update.CommandText = "UPDATE QueryHistory SET IsFavorite = @favorite WHERE Id = @id";
+            update.Parameters.AddWithValue("@id", entry.Id);
+            update.Parameters.AddWithValue("@favorite", entry.IsFavorite ? 1 : 0);
+            if (update.ExecuteNonQuery() != 1) throw new InvalidOperationException("记录已不存在，请刷新。");
+            if (!entry.IsFavorite) TrimExcessEntries(connection, tx);
+            tx.Commit();
         }
     }
 
     public IReadOnlyList<QueryHistoryEntry> GetRecent(int maxCount = 200)
+        => ReadPage("", false, null, Math.Max(1, maxCount), default);
+
+    public IReadOnlyList<QueryHistoryEntry> ReadPage(string filter, bool favoritesOnly, long? beforeId, int limit, CancellationToken token)
     {
         var result = new List<QueryHistoryEntry>();
-        lock (FileLock)
+        token.ThrowIfCancellationRequested();
+        if (limit <= 0) return result;
+        // Each read owns its connection and SQLite snapshot. Don't hold the global writer
+        // lock while filtering SQL text, which would block unrelated query completions.
+        using var connection = OpenConnection();
+        using var select = connection.CreateCommand();
+        var conditions = new List<string>();
+        if (beforeId.HasValue)
         {
-            try
+            conditions.Add("Id < @before");
+            select.Parameters.AddWithValue("@before", beforeId.Value);
+        }
+        if (favoritesOnly) conditions.Add("IsFavorite = 1");
+        if (!string.IsNullOrEmpty(filter))
+        {
+            connection.CreateFunction<string?, bool>("history_matches", value =>
             {
-                using var connection = OpenConnection();
-                using var select = connection.CreateCommand();
-                select.CommandText = """
-                    SELECT Id, Time, ConnectionName, Database, SqlText, IsSuccess, RowCount, ElapsedMilliseconds, ErrorMessage, IsFavorite
-                    FROM QueryHistory
-                    ORDER BY Id DESC
-                    LIMIT @limit
-                    """;
-                select.Parameters.AddWithValue("@limit", Math.Max(1, maxCount));
-
-                using var reader = select.ExecuteReader();
-                while (reader.Read())
-                {
-                    result.Add(new QueryHistoryEntry
-                    {
-                        Id = reader.GetInt64(0),
-                        Time = reader.GetDateTime(1),
-                        ConnectionName = reader.IsDBNull(2) ? string.Empty : reader.GetString(2),
-                        Database = reader.IsDBNull(3) ? string.Empty : reader.GetString(3),
-                        SqlText = reader.IsDBNull(4) ? string.Empty : reader.GetString(4),
-                        IsSuccess = !reader.IsDBNull(5) && reader.GetInt64(5) != 0,
-                        RowCount = reader.IsDBNull(6) ? 0 : reader.GetInt64(6),
-                        ElapsedMilliseconds = reader.IsDBNull(7) ? 0 : reader.GetInt64(7),
-                        ErrorMessage = reader.IsDBNull(8) ? null : reader.GetString(8),
-                        IsFavorite = !reader.IsDBNull(9) && reader.GetInt64(9) != 0,
-                    });
-                }
-            }
-            catch
+                token.ThrowIfCancellationRequested();
+                return value?.Contains(filter, StringComparison.OrdinalIgnoreCase) == true;
+            });
+            conditions.Add("(history_matches(ConnectionName) OR history_matches(SqlText))");
+        }
+        var where = conditions.Count == 0 ? "" : " WHERE " + string.Join(" AND ", conditions);
+        select.CommandText = "SELECT Id, Time, ConnectionName, Database, SqlText, IsSuccess, RowCount, ElapsedMilliseconds, ErrorMessage, IsFavorite FROM QueryHistory"
+            + where + " ORDER BY Id DESC LIMIT @limit";
+        select.Parameters.AddWithValue("@limit", limit);
+        using var reader = select.ExecuteReader();
+        while (reader.Read())
+        {
+            token.ThrowIfCancellationRequested();
+            result.Add(new QueryHistoryEntry
             {
-                // 读取失败时返回空列表，不影响主流程。
-            }
+                Id = reader.GetInt64(0),
+                Time = reader.GetDateTime(1),
+                ConnectionName = reader.IsDBNull(2) ? string.Empty : reader.GetString(2),
+                Database = reader.IsDBNull(3) ? string.Empty : reader.GetString(3),
+                SqlText = reader.IsDBNull(4) ? string.Empty : reader.GetString(4),
+                IsSuccess = !reader.IsDBNull(5) && reader.GetInt64(5) != 0,
+                RowCount = reader.IsDBNull(6) ? 0 : reader.GetInt64(6),
+                ElapsedMilliseconds = reader.IsDBNull(7) ? 0 : reader.GetInt64(7),
+                ErrorMessage = reader.IsDBNull(8) ? null : reader.GetString(8),
+                IsFavorite = !reader.IsDBNull(9) && reader.GetInt64(9) != 0,
+            });
         }
 
         return result;
     }
 
-    public void Clear()
+    public void Clear(bool includeFavorites = true)
     {
         lock (FileLock)
         {
-            try
-            {
-                using var connection = OpenConnection();
-                using var delete = connection.CreateCommand();
-                delete.CommandText = "DELETE FROM QueryHistory";
-                delete.ExecuteNonQuery();
-            }
-            catch
-            {
-                // 清空失败时忽略。
-            }
+            using var connection = OpenConnection();
+            using var delete = connection.CreateCommand();
+            delete.CommandText = includeFavorites ? "DELETE FROM QueryHistory" : "DELETE FROM QueryHistory WHERE IsFavorite = 0";
+            delete.ExecuteNonQuery();
         }
     }
 
@@ -195,6 +182,7 @@ public class DefaultQueryHistoryService : IQueryHistoryService
                     IsFavorite         INTEGER NOT NULL DEFAULT 0
                 );
                 CREATE INDEX IF NOT EXISTS IX_QueryHistory_Id_Favorite ON QueryHistory (Id, IsFavorite);
+                CREATE INDEX IF NOT EXISTS IX_QueryHistory_Favorite_Id ON QueryHistory(IsFavorite, Id);
                 """;
             create.ExecuteNonQuery();
         }
@@ -205,34 +193,16 @@ public class DefaultQueryHistoryService : IQueryHistoryService
     }
 
     /// <summary>裁剪超出上限的记录：只删除最旧的非收藏项，收藏项不参与裁剪。</summary>
-    private void TrimExcessEntries(SqliteConnection connection)
+    private static void TrimExcessEntries(SqliteConnection connection, SqliteTransaction tx)
     {
-        using var countCommand = connection.CreateCommand();
-        countCommand.CommandText = "SELECT COUNT(*) FROM QueryHistory";
-        var count = Convert.ToInt64(countCommand.ExecuteScalar() ?? 0L);
-        var excess = count - MaxEntries;
-        if (excess <= 0)
-        {
-            return;
-        }
-
-        // 定位最旧 excess 条非收藏记录的最大 Id 作为删除上界。
-        using var cutoffCommand = connection.CreateCommand();
-        cutoffCommand.CommandText = """
-            SELECT COALESCE(MAX(Id), 0) FROM (
-                SELECT Id FROM QueryHistory WHERE IsFavorite = 0 ORDER BY Id ASC LIMIT @excess
+        using var delete = connection.CreateCommand();
+        delete.Transaction = tx;
+        delete.CommandText = """
+            DELETE FROM QueryHistory WHERE IsFavorite = 0 AND Id <= (
+                SELECT Id FROM QueryHistory WHERE IsFavorite = 0 ORDER BY Id DESC LIMIT 1 OFFSET @keep
             )
             """;
-        cutoffCommand.Parameters.AddWithValue("@excess", excess);
-        var cutoff = Convert.ToInt64(cutoffCommand.ExecuteScalar() ?? 0L);
-        if (cutoff <= 0)
-        {
-            return;
-        }
-
-        using var delete = connection.CreateCommand();
-        delete.CommandText = "DELETE FROM QueryHistory WHERE IsFavorite = 0 AND Id <= @cutoff";
-        delete.Parameters.AddWithValue("@cutoff", cutoff);
+        delete.Parameters.AddWithValue("@keep", MaxEntries);
         delete.ExecuteNonQuery();
     }
 

@@ -21,9 +21,9 @@ public class RecordCountItem
     public string TableName { get; }
 
     /// <summary>记录数。</summary>
-    public int RecordCount { get; }
+    public long RecordCount { get; }
 
-    public RecordCountItem(string tableName, int recordCount)
+    public RecordCountItem(string tableName, long recordCount)
     {
         TableName = tableName;
         RecordCount = recordCount;

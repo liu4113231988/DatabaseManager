@@ -18,6 +18,9 @@ public partial class ExportViewModel : ToolViewModelBase
     private readonly IExportImportService _exportImportService;
     private readonly ITaskCenterService _taskCenter;
     private TaskRun? _currentRun;
+    private bool _closed;
+    public Func<string, Task<bool>>? ConfirmOverwrite { get; set; }
+    public void Close() { _closed = true; ConfirmOverwrite = null; _loadTableVersion++; CancelConnectionRefresh(); }
 
     /// <summary>快速切换连接时，淘汰过期的异步加载结果（竞态防护）。</summary>
     private int _loadTableVersion;
@@ -92,6 +95,7 @@ public partial class ExportViewModel : ToolViewModelBase
         // 捕获当前版本号；如果后续发起了新的加载，当前结果抵达时应被丢弃。
         var currentVersion = ++_loadTableVersion;
 
+        SelectedTable = null;
         if (connection is null)
         {
             Tables.Clear();
@@ -161,6 +165,7 @@ public partial class ExportViewModel : ToolViewModelBase
     [RelayCommand]
     private async Task ExportAsync()
     {
+        if (IsBusy || _closed) return;
         if (IsTablesLoading)
         {
             StatusMessage = "正在加载表列表，请稍候。";
@@ -189,7 +194,8 @@ public partial class ExportViewModel : ToolViewModelBase
         StatusMessage = string.Empty;
         Logs.Clear();
 
-        var connection = SelectedConnection;
+        var selected = SelectedConnection;
+        var connection = selected.Clone();
         var table = SelectedTable;
         var format = SelectedFormat;
         var filePath = FilePath;
@@ -197,13 +203,34 @@ public partial class ExportViewModel : ToolViewModelBase
         var encoding = SelectedEncoding;
         var startPage = StartPageNumber;
 
+        try
+        {
+            var info = new FileInfo(filePath);
+            if (info.Exists)
+            {
+                if (startPage > 1) { IsBusy = false; StatusMessage = "从指定页导出的只是剩余数据，请另存新文件，不能覆盖已有输出。"; return; }
+                var stamp = (info.Length, info.LastWriteTimeUtc);
+                if (ConfirmOverwrite is null || !await ConfirmOverwrite($"替换已有导出文件？\n{info.FullName}"))
+                { IsBusy = false; StatusMessage = "已取消覆盖。"; return; }
+                info.Refresh();
+                if (!info.Exists || stamp != (info.Length, info.LastWriteTimeUtc))
+                { IsBusy = false; StatusMessage = "目标文件已变化，请重新确认。"; return; }
+            }
+            var saved = string.IsNullOrWhiteSpace(connection.Id) ? null : await _connectionService.GetConnectionByIdAsync(connection.Id);
+            if (_closed || saved is null || !connection.HasSameExecutionTarget(saved) ||
+                !ReferenceEquals(selected, SelectedConnection) || !ReferenceEquals(table, SelectedTable) || !Tables.Contains(table) || FilePath != filePath)
+            { IsBusy = false; StatusMessage = "导出连接、对象或文件路径已变更，未执行。"; return; }
+            connection = saved.Clone();
+        }
+        catch (Exception ex) { IsBusy = false; StatusMessage = $"无法核对导出目标：{ex.Message}"; return; }
+
         AppendLog($"连接：{connection.Description}");
         AppendLog($"对象：{table.DisplayName}{(table.IsView ? "（视图）" : "（表）")}");
         AppendLog($"格式：{format}");
         AppendLog($"文件：{filePath}");
         if (startPage > 1)
         {
-            AppendLog($"起始页：{startPage}（续传模式）");
+            AppendLog($"起始页：{startPage}（另存剩余数据，不追加原文件）");
         }
         AppendLog("开始导出...");
 

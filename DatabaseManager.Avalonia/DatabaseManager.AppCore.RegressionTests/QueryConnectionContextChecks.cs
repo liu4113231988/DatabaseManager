@@ -30,6 +30,26 @@ internal static class QueryConnectionContextChecks
             await vm.ConnectConnectionNodeAsync(explorer.FindConnectionNode(a.Name)!);
             Check(draft.ConnectionName == a.Name && draft.DatabaseName == a.Database,
                 "First successful connection must bind the unbound draft.");
+            // The user may close a tab while its execution confirmation is still open.
+            var closingDraft = vm.OpenSqlInNewTab(a.Name, "UPDATE marker SET value='must not run'", a.Database);
+            closingDraft.SqlText += ";";
+            closingDraft.DangerousSqlConfirmationEnabled = true;
+            var consent = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            closingDraft.RequestDangerousExecution = (_,_,_) => consent.Task;
+            var pendingWrite = closingDraft.ExecuteAsync();
+            var closeDecision = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            int prompts = 0;
+            vm.RequestCloseTab = _ => { prompts++; return closeDecision.Task; };
+            var firstClose = vm.CloseQueryTabAsync(closingDraft);
+            Check(!await vm.CloseQueryTabAsync(closingDraft) && prompts == 1, "Concurrent closes must not duplicate the prompt.");
+            closeDecision.SetResult(false);
+            Check(!await firstClose && vm.QueryTabs.Contains(closingDraft), "Declining close must retain the draft.");
+            vm.RequestCloseTab = _ => Task.FromResult(true);
+            Check(await vm.CloseQueryTabAsync(closingDraft), "Confirmed close must remove the tab.");
+            consent.SetResult(true);
+            await pendingWrite;
+            Check((await query.ExecuteStandaloneAsync(a,"SELECT value FROM marker")).Rows.Single()[0] == a.Name,
+                "Late confirmation on a closed tab must never execute SQL.");
             var tabA = vm.OpenSqlInNewTab(a.Name, "SELECT value FROM marker", a.Database);
             await vm.ConnectConnectionNodeAsync(explorer.FindConnectionNode(b.Name)!);
             Check(draft.ConnectionName == a.Name && tabA.ConnectionName == a.Name && tabA.DatabaseName == a.Database,
@@ -45,6 +65,38 @@ internal static class QueryConnectionContextChecks
             tabB.SqlText = "SELECT value FROM marker";
             await tabB.ExecuteAsync();
             Check(tabB.Rows.Single()[0] == b.Name, "B tab must execute against database B.");
+
+            // Real metadata result from A, while both the browser and selected query are on B.
+            Check((await query.ExecuteStandaloneAsync(a, """CREATE TABLE "select.with.dot" ("result.id" TEXT); INSERT INTO "select.with.dot" VALUES ('only A');""")).IsSuccess, "Search fixture creation.");
+            var search = new SearchViewModel(schema);
+            search.SetConnections([a.Name, b.Name], a.Name, a.Database);
+            search.Keyword = "select.with.dot";
+            await search.SearchCommand.ExecuteAsync(null);
+            var hit = search.Results.Single(r => r.Kind == SearchObjectKind.Table);
+            Check(vm.OpenSearchSelectDraft(hit), "A real hit must open a draft.");
+            var searchTab = vm.SelectedQueryTab!;
+            Check(searchTab.ConnectionName == a.Name && searchTab.DatabaseName == a.Database && !searchTab.Rows.Any() &&
+                searchTab.SqlText.Contains("\"select.with.dot\""), "Draft must target the hit, quote literal dots and not execute.");
+            await searchTab.ExecuteAsync();
+            Check(searchTab.Rows.Single()[0] == "only A", "Generated SQL must execute on the intended SQLite database.");
+            search.Keyword = "result.id";
+            await search.SearchCommand.ExecuteAsync(null);
+            var columnHit = search.Results.Single(r => r.Kind == SearchObjectKind.Column);
+            Check(columnHit.ParentName == "select.with.dot" && !vm.OpenSearchSelectDraft(columnHit), "Column hits retain parent identity and cannot generate a table draft.");
+            var invalidDb = new ConnectionItem { Name = "invalid", DatabaseType = "Sqlite", Database = Path.Combine(folder, "invalid.db") };
+            await File.WriteAllTextAsync(invalidDb.Database, "invalid database contents");
+            var invalidSearch = new SearchViewModel(new DefaultDbSchemaService(new QueryExecutionChecks.Connections(invalidDb)));
+            invalidSearch.SetConnections([invalidDb.Name], invalidDb.Name, invalidDb.Database);
+            invalidSearch.Keyword = "sample";
+            await invalidSearch.SearchCommand.ExecuteAsync(null);
+            Check(invalidSearch.Results.Count == 0 && invalidSearch.StatusMessage.Contains("未能读取"),
+                "An unreadable SQLite catalog must not be reported as a successful zero-hit search.");
+            var originalId = a.Id;
+            a.Id = "replacement-with-same-name";
+            Check(!vm.OpenSearchSelectDraft(hit) && ReferenceEquals(vm.SelectedQueryTab, searchTab), "Same-name replacement profiles must not receive prior search hits.");
+            a.Id = originalId;
+            hit.ConnectionName = "deleted profile";
+            Check(!vm.OpenSearchSelectDraft(hit) && ReferenceEquals(vm.SelectedQueryTab, searchTab), "Removed profiles cannot fall back to an unrelated connection.");
 
             vm.SelectedQueryTab = tabA;
             await vm.QueryEditor.SetAutoCommitAsync(false);
@@ -81,6 +133,23 @@ internal static class QueryConnectionContextChecks
             var gateEntry = acquireGate.Invoke(query, new object[] { a.Name })!;
             var gate = (SemaphoreSlim)gateEntry.GetType()
                 .GetProperty("Semaphore")!.GetValue(gateEntry)!;
+            var runningTab = vm.OpenSqlInNewTab(a.Name, "SELECT value FROM marker", a.Database);
+            await gate.WaitAsync();
+            Task activeQuery;
+            try
+            {
+                activeQuery = runningTab.ExecuteAsync();
+                vm.RequestCloseTab = _ => Task.FromResult(false);
+                Check(!await vm.CloseQueryTabAsync(runningTab) && runningTab.IsExecuting &&
+                    !activeQuery.IsCompleted, "Declining close must not cancel an active query.");
+            }
+            finally { gate.Release(); }
+            await activeQuery;
+            Check(runningTab.Rows.Single()[0] == "manual", "Retained tab must still receive the original successful result.");
+            vm.RequestCloseTab = _ => Task.FromResult(true);
+            await vm.CloseQueryTabAsync(runningTab);
+            vm.SelectedQueryTab = tabA;
+
             await gate.WaitAsync();
             Task modeChange;
             try

@@ -43,16 +43,46 @@ public partial class SchemaCompareItem : ObservableObject
     public IList<SchemaCompareItem> Children { get; } = new List<SchemaCompareItem>();
 
     /// <summary>是否选中（用于选择性生成/应用变更脚本；默认全选，父节点勾选会传播到子节点）。</summary>
-    [ObservableProperty]
     private bool _isSelected = true;
+    private SchemaCompareItem? _parent;
+    internal long SelectionRevision { get; private set; }
+    public bool IsSelected { get => SelectionState == true; set => SelectionState = value; }
 
-    partial void OnIsSelectedChanged(bool value)
+    // A mixed group is never authorization to generate the whole table.
+    public bool? SelectionState
     {
-        // 文件夹/表节点勾选状态传播到全部子节点（叶子无子节点，不会形成循环）。
-        foreach (var child in Children)
+        get
         {
-            child.IsSelected = value;
+            if (Children.Count == 0) return _isSelected;
+            var first = Children[0].SelectionState;
+            return first.HasValue && Children.Skip(1).All(c => c.SelectionState == first) ? first : null;
         }
+        set
+        {
+            if (!value.HasValue || SelectionState == value) return;
+            SetBranch(value.Value);
+            for (var p = _parent; p != null; p = p._parent) p.NotifySelection();
+        }
+    }
+
+    private void SetBranch(bool selected)
+    {
+        _isSelected = selected;
+        foreach (var child in Children) child.SetBranch(selected);
+        NotifySelection();
+    }
+
+    private void NotifySelection()
+    {
+        SelectionRevision++;
+        OnPropertyChanged(nameof(SelectionState));
+        OnPropertyChanged(nameof(IsSelected));
+    }
+
+    internal void AddChild(SchemaCompareItem child)
+    {
+        Children.Add(child);
+        child._parent = this;
     }
 
     public SchemaCompareItem(SchemaCompareDifference difference)

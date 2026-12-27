@@ -21,12 +21,12 @@ DatabaseManager.Avalonia/
 
 | 用途 | 选型 |
 |------|------|
-| 框架 | Avalonia 12.1.5（.NET 10；DataGrid 保持 12.1.2） |
-| 主题 | **AtomUI 6.2.7**（Ant Design 风格） |
-| 停靠布局 | **Dock.Avalonia 12.1.0.4** |
+| 框架 | Avalonia 12.2.2（.NET 10；DataGrid 12.1.2） |
+| 主题 | Semi.Avalonia 12.2.0 / Ursa 2.3.2 |
+| SQL 编辑 | AvaloniaEdit 12.0.0 |
 | MVVM | CommunityToolkit.Mvvm |
 | DI | Microsoft.Extensions.DependencyInjection |
-| 消息框 | MessageBox.Avalonia |
+| 消息框 | Ursa |
 
 ## 在对象树查看用户与角色
 
@@ -70,10 +70,12 @@ DatabaseManager.Avalonia/
 - **SQL 开发**：多标签编辑、语法高亮、关键字/对象/字段智能提示、SQL 格式化、参数化执行、可视化执行计划（树形 + 节点详情 + 成本/耗时热点）、选区执行、超时与取消、危险 SQL 二次确认、错误行号定位、事务（自动提交 / Commit / Rollback）、查询历史（SQLite 存储）、脚本库与收藏查询、专注模式、结果分页与导出。
 - **查询上下文与事务**：已有标签保留独立连接/数据库；事务工具栏和执行计划跟随当前标签。关闭自动提交后由查询服务开启事务，提交/回滚后保留手动模式；启用自动提交异步提交已有事务。同一连接的标签共享事务并串行执行查询和事务操作，不同连接可并行；分组连接也包含在“断开全部”中。详见 [查询连接与事务说明](./docs/query-database-selection.md)。
 - **上下文智能提示**：匹配表、字段、别名、Schema 与 SQL 上下文，按标签连接/数据库过滤；字段异步加载，支持 Ctrl+Space、Tab/Enter 接受，注释和字符串内不弹出。候选使用已加载元数据，暂不推断 CTE/派生表输出列。大脚本只对当前语句创建解析标记，测量及限制见 [智能提示说明](./docs/sql-completion.md)。
-- **SQL 编辑器辅助**：选中文本右键菜单与快捷键——执行选中 / 新标签执行选中（`Ctrl+Enter`、`Ctrl+Shift+Enter`）、显示执行计划（`Ctrl+L`）、保存选中到脚本库（`Ctrl+Shift+S`）、美化选区 SQL（`Ctrl+Shift+F`）、查找与替换（`Ctrl+F` / `Ctrl+R`）、注释与取消注释行（`Ctrl+Shift+C`）、选中内容大小写转换（`Ctrl+Shift+U` / `Ctrl+Shift+L`）、增减缩进、复制当前行或选区（`Ctrl+D`）、删除行（`Ctrl+Shift+K`）、上下移动行（`Alt+↑` / `Alt+↓`）、复制选中 SQL 为一行 / JSON 字符串 / C# 字面量。
+- **SQL 编辑器辅助**：选中文本右键菜单与快捷键——执行选中 / 新标签执行选中（`Ctrl+Enter`、`Ctrl+Shift+Enter`）、显示执行计划（`Ctrl+L`）、保存选中到脚本库（`Ctrl+Shift+S`）、美化选区 SQL（`Ctrl+Shift+F`）、查找与替换（`Ctrl+F` / `Ctrl+R`）、切换行注释（`Ctrl+/`，兼容 `Ctrl+Shift+C`），单独注释 / 取消（`Ctrl+K, Ctrl+C/U`），格式化全文 / 仅选区（`Ctrl+K, Ctrl+D/F`）、选中内容大小写转换（`Ctrl+Shift+U` / `Ctrl+Shift+L`）、增减缩进、复制当前行或选区（`Ctrl+D`）、删除行（`Ctrl+Shift+K`）、上下移动行（`Alt+↑` / `Alt+↓`）、复制选中 SQL 为一行 / JSON 字符串 / C# 字面量。
 - **查询结果**：独立结果标签与左右对照窗口、最多固定 3 份快照（单次最多 64 结果集 / 100000 行 / 约 32 MiB 文本预算）、结果网格右键「复制为格式」（CSV / 制表符 / JSON / Markdown / INSERT）。
 - **数据与表设计**：查询结果内联增删改保存（事务 + 乐观锁）、表/视图数据分页查看、图片/JSON 单元格查看器；外键候选、单记录表单、批量查找替换、文本 / 十六进制 / 文件二进制编辑；表、列、主键、索引、外键和约束的设计、DDL 预览与保存；分区只读元数据/DDL 回放 Tab、主键/索引/外键列选择器与内联编辑。
 - **转换、对比与分析**：数据库转换（含 Schema 预览、Schema 映射、列映射）、结构对比、数据对比与同步 / 回滚脚本、依赖分析、诊断、优化、统计和索引碎片分析。
+  - 结构对比只列出可识别的差异。展开表可按列、索引等子项勾选；半选表不会自动变成整表同步。部分选择中的删改列/主键、需要自动重建整表的 SQLite 操作会被拒绝，请另行审阅。
+  - 变更与回滚均需在预览中确认目标及脚本。切换连接、对象类型或更改原差异勾选后，请重新生成预览。PostgreSQL 的结构同步删除不做级联，未选依赖可能使目标库拒绝执行；回滚脚本不是数据库备份，不能恢复已删除的数据。
 - **备份与交付**：备份与恢复、CSV/Excel/SQL/JSON/XML 导入导出（SQLite 支持参数化 BulkCopy 批量导入）、代码生成（C#/Java 实体）、Word 列文档生成；扩展导入来源（ODBC / Access / dBASE III）。
 - **数据工作台（效率与数据治理）**：查询/视图构建器、测试数据生成、数据质量剖析、数据字典与 PDF/HTML 文档、AI SQL 助手（生成 / 解释 / 纠错 / 优化，仅预览不自动执行）、仪表盘（图表 / 计算字段 / 联动 / HTML 快照）、数据脱敏。
 - **任务与外观**：任务中心（后台任务运行 / 取消 / 历史 / 通知）、任务定时调度（每天定时 / 每 N 分钟 / 五段 Cron 表达式，覆盖 SQL 脚本 / 备份 / 导出 / 导入 / 迁移 / 结构·数据同步、顺序批处理、失败停止或继续、持久化日志、TLS SMTP 通知）、亮暗高对比主题、字体缩放、结果区浮动 / 停靠。
@@ -129,3 +131,7 @@ dotnet run --project DatabaseManager.Avalonia/DatabaseManager.Avalonia -c Releas
 - [docs/kingbasees-support-plan.md](./docs/kingbasees-support-plan.md)：KingbaseES 支持计划、能力矩阵与兼容性边界。
 - [docs/testing/](./docs/testing/)：KingbaseES 各阶段测试证据（TDD）。
 - 根目录 [Roadmap.md](../Roadmap.md)：产品功能取舍与优先级决策。
+
+### SQLite 备份与恢复
+
+文件型 SQLite 备份通过在线备份 API 读取一致快照，不截断源库 WAL。快照通过检查后才发布为独立文件或 ZIP；每次使用独立文件名，不覆盖旧备份。密码库的快照仍使用原密码。恢复前请核对弹窗中的备份路径、目标连接及数据库，停止目标库写入；ZIP 请先解压。

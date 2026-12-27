@@ -1,4 +1,8 @@
+using System.Collections.Specialized;
+using System.ComponentModel;
 using Avalonia;
+using Avalonia.Threading;
+using Avalonia.Input;
 using Avalonia.Controls;
 using Avalonia.Interactivity;
 using DatabaseManager.Avalonia.Controls;
@@ -14,6 +18,7 @@ public partial class FloatingResultWindow : Window
 {
     private readonly QueryTabViewModel _tab;
     private readonly Action _onDockBack;
+    private bool _columnsPending;
 
     public FloatingResultWindow(QueryTabViewModel tab, Action onDockBack)
     {
@@ -24,7 +29,14 @@ public partial class FloatingResultWindow : Window
 
         DataContext = tab;
         Title = $"查询结果（浮动）- {tab.Title}";
-        Closed += (_, _) => _onDockBack();
+        _tab.Columns.CollectionChanged += ColumnsChanged;
+        _tab.PropertyChanged += TabChanged;
+        Closed += (_, _) =>
+        {
+            _tab.Columns.CollectionChanged -= ColumnsChanged;
+            _tab.PropertyChanged -= TabChanged;
+            _onDockBack();
+        };
     }
 
     private void FloatingGrid_AttachedToVisualTree(object? sender, VisualTreeAttachmentEventArgs e)
@@ -33,6 +45,34 @@ public partial class FloatingResultWindow : Window
         {
             ResultGridHelper.RebuildColumns(grid, _tab);
         }
+    }
+
+    private void ColumnsChanged(object? sender, NotifyCollectionChangedEventArgs e) => QueueColumns();
+
+    private void TabChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName is nameof(QueryTabViewModel.IsResultEditable) or nameof(QueryTabViewModel.HasResult))
+            QueueColumns();
+    }
+
+    private void QueueColumns()
+    {
+        if (_columnsPending) return;
+        _columnsPending = true;
+        Dispatcher.UIThread.Post(() =>
+        {
+            _columnsPending = false;
+            if (IsVisible) ResultGridHelper.RebuildColumns(FloatingGrid, _tab);
+        }, DispatcherPriority.Render);
+    }
+
+    private void GridContextRequested(object? sender, ContextRequestedEventArgs e)
+    {
+        if (sender is not DataGrid grid) return;
+        var menu = new ContextMenu();
+        ResultGridHelper.AddCellActions(menu, grid, _tab, e);
+        menu.Open(grid);
+        e.Handled = true;
     }
 
     private void DockBack_Click(object? sender, RoutedEventArgs e)

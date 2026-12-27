@@ -53,16 +53,16 @@
                 <!-- 中部：日志 -->
                 <Border BorderBrush="{DynamicResource AppDividerBrush}" BorderThickness="1">
                     <Grid>
-                        <ListBox ItemsSource="{Binding Logs}" IsHitTestVisible="False"
-                                 ScrollViewer.HorizontalScrollBarVisibility="Auto"
+                        <ctrl:ReadOnlyLogList ItemsSource="{Binding Logs}"
+                                 ScrollViewer.HorizontalScrollBarVisibility="Disabled"
                                  ScrollViewer.VerticalScrollBarVisibility="Auto">
                             <ListBox.ItemTemplate>
                                 <DataTemplate>
                                     <TextBlock Text="{Binding}" TextWrapping="Wrap"
-                                               FontFamily="Consolas,Menlo,monospace" FontSize="12" />
+                                               FontFamily="Consolas,Menlo,monospace" FontSize="13" />
                                 </DataTemplate>
                             </ListBox.ItemTemplate>
-                        </ListBox>
+                        </ctrl:ReadOnlyLogList>
                         <TextBlock Text="暂无日志，执行备份或恢复后将在此显示进度"
                                    IsVisible="{Binding !HasLogs}"
                                    HorizontalAlignment="Center" VerticalAlignment="Center"
@@ -76,7 +76,7 @@
             <StackPanel Orientation="Horizontal" Spacing="8">
                 <Button x:Name="BackupButton" Content="开始备份" Classes="Primary" Command="{Binding BackupCommand}"
                              IsEnabled="{Binding CanBackup}" />
-                <Button x:Name="RestoreButton" Content="恢复备份" Click="BtnRestore_Click" IsEnabled="{Binding CanRestore}" />
+                <Button x:Name="RestoreButton" Content="恢复备份" Command="{Binding RestoreCommand}" IsEnabled="{Binding CanRestore}" />
                 <Button Content="刷新连接" Click="BtnRefresh_Click" IsEnabled="{Binding !IsBusy}" />
                 <Button Content="关闭" Click="BtnClose_Click" IsCancel="True" />
             </StackPanel>

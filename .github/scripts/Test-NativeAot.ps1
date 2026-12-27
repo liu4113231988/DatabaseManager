@@ -12,6 +12,9 @@ foreach ($file in @($exe, (Join-Path $package 'sqlite3mc.dll'), (Join-Path $pack
     if (!(Test-Path -LiteralPath $file -PathType Leaf)) { throw "Missing Native AOT package file: $file" }
 }
 $label = if ($Managed) { 'Windows x64' } else { 'Native AOT' }
+# 记录原始字节数，便于在后续依赖升级时直接比较相同发布类型。
+$packageBytes = (Get-ChildItem -LiteralPath $package -Recurse -File | Measure-Object -Property Length -Sum).Sum
+Write-Host "$label executable bytes: $((Get-Item -LiteralPath $exe).Length); package bytes: $packageBytes"
 if ($Managed) {
     foreach ($file in @('coreclr.dll', 'hostfxr.dll', 'System.Private.CoreLib.dll')) {
         if (!(Test-Path -LiteralPath (Join-Path $package $file) -PathType Leaf)) { throw "Missing self-contained Windows runtime: $file" }

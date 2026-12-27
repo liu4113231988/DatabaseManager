@@ -15,7 +15,7 @@ public sealed partial class MaskWindow : Window
     public MaskWindow(IServiceProvider services, string? connectionName = null, string? database = null, QueryResult? result = null)
     {
         InitializeComponent();
-        _sourceResult = result;
+
         _shell = new WorkbenchSupport
         {
             Window = this, Services = services, ConnectionBox = ConnectionBox, DatabaseBox = DatabaseBox, LoadButton = LoadButton,
@@ -24,10 +24,16 @@ public sealed partial class MaskWindow : Window
             InitialConnection = connectionName, InitialDatabase = database
         };
 
+        bool tableSource = false;
+        void Invalidate() { _sourceResult = _masked = null; _shell.ClearPreview(); }
+        _shell.ContextCleared += Invalidate;
+        TableBox.SelectionChanged += (_, _) => { if (tableSource) Invalidate(); };
         _shell.Bind(ReadSampleButton, async ct =>
         {
+            tableSource = true; Invalidate();
             var table = _shell.Table;
             var sample = await P2TableReader.ReadAsync(_shell.Connection, table.Name, table.Schema, 100000, ct);
+            ct.ThrowIfCancellationRequested();
             _sourceResult = sample.ToResult(); _masked = null;
             _shell.SetOutput("可用列：" + string.Join(", ", sample.Columns) + (sample.IsSample ? "\n已达到采样上限，导出也仅包含此样本。" : ""));
         });
@@ -48,18 +54,20 @@ public sealed partial class MaskWindow : Window
             _rules.RemoveAll(r => r.Column.Equals(rule.Column, StringComparison.OrdinalIgnoreCase)); _rules.Add(rule); Refresh();
             return Task.CompletedTask;
         });
-        _shell.Bind(PreviewButton, _ =>
+        _shell.Bind(PreviewButton, async ct =>
         {
             if (_sourceResult is null || _rules.Count == 0) throw new InvalidOperationException("请读取结果并添加规则。");
-            _masked = DataMasker.Apply(_sourceResult, _rules);
+            var source = _sourceResult; var rules = _rules.ToArray(); _masked = null; _shell.ClearPreview();
+            var masked = await Task.Run(() => DataMasker.Apply(source, rules, ct), ct);
+            ct.ThrowIfCancellationRequested(); if (!ReferenceEquals(source, _sourceResult)) return;
+            _masked = masked;
             _shell.ShowData(_masked); _shell.SetOutput("脱敏副本已生成；源结果和数据库保持原值。");
-            return Task.CompletedTask;
         });
         _shell.Bind(ExportCsvButton, async ct =>
         {
             if (_masked is null) throw new InvalidOperationException("请先重新生成脱敏预览。");
             var path = await _shell.SavePath("masked-result.csv"); if (path is null) return;
-            await File.WriteAllLinesAsync(path, new[] { ExternalImportSource.Csv(_masked.Columns) }.Concat(_masked.Rows.Select(ExternalImportSource.Csv)), new System.Text.UTF8Encoding(true), ct);
+            await WorkbenchFileOutput.PublishAsync(path, (temp, token) => File.WriteAllLinesAsync(temp, new[] { ExternalImportSource.Csv(_masked.Columns) }.Concat(_masked.Rows.Select(ExternalImportSource.Csv)), new System.Text.UTF8Encoding(true), token), ct);
         });
         _shell.Bind(SaveRulesButton, _ => { WorkbenchSupport.SaveSettings("mask-rules.json", _rules, WorkbenchJsonContext.Default.ListMaskRule); return Task.CompletedTask; });
         _shell.Bind(LoadRulesButton, _ =>
@@ -68,12 +76,16 @@ public sealed partial class MaskWindow : Window
             return Task.CompletedTask;
         });
         _shell.Bind(ClearRulesButton, _ => { _rules.Clear(); Refresh(); return Task.CompletedTask; });
-        _shell.Initialize();
+        _shell.Initialize(_ =>
+        {
+            if (result != null && ConnectionBox.SelectedItem is ConnectionItem c && c.Name == connectionName &&
+                DatabaseBox.Text == database) _sourceResult = result;
+        });
     }
 
     private void Refresh()
     {
         RulesText.Text = string.Join("\n", _rules.Select(r => $"{r.Column}：{r.Kind}"));
-        _masked = null;
+        _masked = null; _shell.ClearPreview();
     }
 }

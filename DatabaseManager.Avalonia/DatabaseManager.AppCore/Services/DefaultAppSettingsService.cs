@@ -21,29 +21,28 @@ public class DefaultAppSettingsService : IAppSettingsService
 
     public AppSettings Settings { get; private set; }
 
-    public DefaultAppSettingsService()
-    {
-        var dir = Path.Combine(AppContext.BaseDirectory, "Profiles");
-        Directory.CreateDirectory(dir);
-        _filePath = Path.Combine(dir, "app-settings.json");
+    public DefaultAppSettingsService() : this(Path.Combine(AppContext.BaseDirectory, "Profiles", "app-settings.json")) { }
 
+    public DefaultAppSettingsService(string filePath)
+    {
+        _filePath = Path.GetFullPath(filePath);
+        Directory.CreateDirectory(Path.GetDirectoryName(_filePath)!);
         Settings = Load();
     }
 
     public void Save()
     {
+        try { SaveExplicit(); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        { System.Diagnostics.Trace.WriteLine("Automatic settings save failed: " + ex.Message); }
+    }
+
+    public void SaveExplicit()
+    {
         lock (FileLock)
         {
-            try
-            {
-                // 持久化前统一规范化，避免调用方写入越界值后下次加载才发现。
-                Settings.Normalize();
-                File.WriteAllText(_filePath, JsonSerializer.Serialize(Settings, AppSettingsJsonContext.Default.AppSettings));
-            }
-            catch
-            {
-                // 写入失败（磁盘只读等）静默忽略，设置仍在内存中生效。
-            }
+            Settings.Normalize();
+            ConnectionSidecarFile.Write(_filePath, JsonSerializer.Serialize(Settings, AppSettingsJsonContext.Default.AppSettings));
         }
     }
 

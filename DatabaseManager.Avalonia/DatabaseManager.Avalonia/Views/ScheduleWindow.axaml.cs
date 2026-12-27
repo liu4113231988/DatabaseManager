@@ -29,11 +29,13 @@ public class ScheduleRow
     {
         "EveryNMinutes" => $"每 {Definition.IntervalMinutes} 分钟",
         "Cron" => $"Cron: {Definition.CronExpression}",
-        _ => $"每天 {Definition.DailyTime}",
+        "EveryDay" => $"每天 {Definition.DailyTime}",
+        _ => "未知调度类型",
     };
 
     public string NextRunText => !Definition.HasConnectionBindings ? "待重新绑定连接" : Definition.Enabled
-        ? FormatTime(OwnerService?.ComputeNextRun(Definition, Definition.LastRunAt ?? Definition.CreatedAt))
+        ? OwnerService?.ComputeNextRun(Definition, Definition.LastRunAt ?? Definition.CreatedAt) is { } next
+            ? FormatTime(next) : "无有效时间（请编辑计划）"
         : "未启用";
 
     public string LastRunText => FormatTime(Definition.LastRunAt);
@@ -285,9 +287,9 @@ public partial class ScheduleWindow : Window
             2 => "Cron",
             _ => "EveryDay",
         };
-        definition.DailyTime = string.IsNullOrWhiteSpace(TxtDailyTime.Text) ? "02:00" : TxtDailyTime.Text.Trim();
-        definition.IntervalMinutes = int.TryParse(TxtIntervalMinutes.Text, out int minutes) ? Math.Max(1, minutes) : 60;
-        definition.CronExpression = string.IsNullOrWhiteSpace(TxtCronExpression.Text) ? "0 2 * * *" : TxtCronExpression.Text.Trim();
+        definition.DailyTime = TxtDailyTime.Text?.Trim() ?? "";
+        definition.IntervalMinutes = int.TryParse(TxtIntervalMinutes.Text, out int minutes) ? minutes : 0;
+        definition.CronExpression = TxtCronExpression.Text?.Trim() ?? "";
         if (definition.ScheduleKind == "Cron"
             && !CronSchedule.TryGetNextOccurrence(definition.CronExpression, DateTime.Now, out _, out var cronError))
         {

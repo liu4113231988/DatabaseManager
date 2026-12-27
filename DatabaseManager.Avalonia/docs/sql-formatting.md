@@ -33,3 +33,14 @@ MySQL 允许的无条件 `JOIN` 在某些目标方言中不可直接执行；本
 2026-11-06：Release 解决方案构建通过；完整回归（包含 SQLite 加密检查）输出 `All regression checks passed.`；Windows P0 隔离 UI 冒烟退出码为 0。转换引擎、AppCore、客户端与回归项目的依赖图均只引用 Hogimn 2.0.5，不再包含旧格式化包。
 
 运行命令见 [验证与冒烟说明](../../docs/smoke/verification.md)。本地评估依据为 [Hogimn 2.0.4 官方说明](https://www.nuget.org/packages/Hogimn.Sql.Formatter/2.0.4)；存储过程、真实数据库回放与性能基准未在本轮验收。
+
+## 查询编辑器操作
+
+| 操作 | 快捷键 |
+|---|---|
+| 切换当前行或选中行的注释 | Ctrl+/（保留 Ctrl+Shift+C） |
+| 仅注释 / 仅取消注释 | Ctrl+K，随后 Ctrl+C / Ctrl+U |
+| 优先格式化选区，没有选区则格式化全文 | Ctrl+Shift+F |
+| 总是格式化全文 / 仅格式化选区 | Ctrl+K，随后 Ctrl+D / Ctrl+F |
+
+组合键先后按下；Esc、离开编辑器或停顿 2.5 秒取消前缀。以上命令也可从编辑器右键菜单使用。行注释保留缩进与空行，不重复注释；若选区截止于下一行开头，不影响该行。格式化选区还会校验替换后全文的方言 token，不能确认保真则保留原文。整篇格式化不会将全文选中。每次编辑均可单步撤销。格式化不是 SQL 语法检查，也不执行 SQL。

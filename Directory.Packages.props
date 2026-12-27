@@ -1,46 +1,48 @@
 <Project>
   <PropertyGroup>
     <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
+    <!-- 审计所有直接和传递依赖（也覆盖 netstandard 子项目）。 -->
+    <NuGetAuditMode>all</NuGetAuditMode>
   </PropertyGroup>
 
   <ItemGroup>
     <PackageVersion Include="Antlr4.Runtime.Standard" Version="4.13.1" />
-    <PackageVersion Include="Avalonia" Version="12.1.5" />
+    <PackageVersion Include="Avalonia" Version="12.2.2" />
     <PackageVersion Include="Avalonia.AvaloniaEdit" Version="12.0.0" />
     <PackageVersion Include="Avalonia.Controls.DataGrid" Version="12.1.2" />
-    <PackageVersion Include="Avalonia.Desktop" Version="12.1.5" />
+    <PackageVersion Include="Avalonia.Desktop" Version="12.2.2" />
     <PackageVersion Include="CommunityToolkit.Mvvm" Version="8.4.2" />
-    <PackageVersion Include="CompareNETObjects" Version="4.84.0" />
+    <PackageVersion Include="CompareNETObjects" Version="4.86.0" />
     <PackageVersion Include="CoreCLR-NCalc" Version="3.1.253" />
-    <PackageVersion Include="CsvHelper" Version="34.0.0" />
+    <PackageVersion Include="CsvHelper" Version="34.1.0" />
     <PackageVersion Include="DocumentFormat.OpenXml" Version="3.5.1" />
     <PackageVersion Include="DM.DmProvider" Version="8.3.1.47463" />
     <PackageVersion Include="DuckDB.NET.Data.Full" Version="1.5.6.1" />
-    <PackageVersion Include="Hogimn.Sql.Formatter" Version="2.0.5" />
+    <PackageVersion Include="Hogimn.Sql.Formatter" Version="2.1.1" />
     <PackageVersion Include="Humanizer.Core" Version="3.0.10" />
-    <PackageVersion Include="Irihi.Ursa" Version="2.3.1" />
-    <PackageVersion Include="Irihi.Ursa.Themes.Semi" Version="2.3.1" />
-    <PackageVersion Include="Kdbndp_V9" Version="10.0.1.1011" />
-    <PackageVersion Include="Microsoft.Data.SqlClient" Version="7.1.1" />
-    <PackageVersion Include="Microsoft.Data.Sqlite.Core" Version="10.0.14" />
-    <PackageVersion Include="Microsoft.Extensions.DependencyInjection" Version="10.0.14" />
+    <PackageVersion Include="Irihi.Ursa" Version="2.3.2" />
+    <PackageVersion Include="Irihi.Ursa.Themes.Semi" Version="2.3.2" />
+    <PackageVersion Include="Kdbndp_V9" Version="10.0.1.1224" />
+    <PackageVersion Include="Microsoft.Data.SqlClient" Version="7.1.2" />
+    <PackageVersion Include="Microsoft.Data.Sqlite.Core" Version="10.0.16" />
+    <PackageVersion Include="Microsoft.Extensions.DependencyInjection" Version="10.0.16" />
     <PackageVersion Include="Microsoft.SqlServer.Types" Version="170.1000.7" />
     <PackageVersion Include="MiniProfiler.Shared" Version="4.5.4" />
-    <PackageVersion Include="MiniExcel" Version="1.46.0" />
+    <PackageVersion Include="MiniExcel" Version="1.47.1" />
     <PackageVersion Include="MySqlConnector" Version="2.6.2" />
     <PackageVersion Include="Newtonsoft.Json" Version="13.0.4" />
-    <PackageVersion Include="Npgsql" Version="10.0.3" />
-    <PackageVersion Include="Npgsql.NetTopologySuite" Version="10.0.3" />
-    <PackageVersion Include="Oracle.ManagedDataAccess.Core" Version="23.26.400" />
-    <PackageVersion Include="Semi.Avalonia" Version="12.1.0.2" />
-    <PackageVersion Include="Semi.Avalonia.DataGrid" Version="12.1.0.2" />
+    <PackageVersion Include="Npgsql" Version="10.0.4" />
+    <PackageVersion Include="Npgsql.NetTopologySuite" Version="10.0.4" />
+    <PackageVersion Include="Oracle.ManagedDataAccess.Core" Version="23.26.401" />
+    <PackageVersion Include="Semi.Avalonia" Version="12.2.0" />
+    <PackageVersion Include="Semi.Avalonia.DataGrid" Version="12.2.0" />
     <PackageVersion Include="SharpZipLib" Version="1.4.2" />
-    <PackageVersion Include="SQLite3MC.PCLRaw.bundle" Version="2.6.1" />
+    <PackageVersion Include="SQLite3MC.PCLRaw.bundle" Version="2.8.0" />
     <PackageVersion Include="SqlParserSharp" Version="2.2.0" />
-    <PackageVersion Include="SSH.NET" Version="2026.0.0" />
-    <PackageVersion Include="System.Data.Odbc" Version="10.0.14" />
-    <PackageVersion Include="System.Security.Cryptography.ProtectedData" Version="10.0.14" />
-    <PackageVersion Include="System.Security.Cryptography.Pkcs" Version="10.0.14" />
+    <PackageVersion Include="SSH.NET" Version="2026.0.1" />
+    <PackageVersion Include="System.Data.Odbc" Version="10.0.16" />
+    <PackageVersion Include="System.Security.Cryptography.ProtectedData" Version="10.0.16" />
+    <PackageVersion Include="System.Security.Cryptography.Pkcs" Version="10.0.16" />
     <PackageVersion Include="System.Text.Json" Version="10.0.16" />
     <PackageVersion Include="TSQL.Parser" Version="2.6.0" />
   </ItemGroup>

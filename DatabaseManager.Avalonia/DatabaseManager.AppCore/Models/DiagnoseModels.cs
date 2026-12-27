@@ -27,7 +27,7 @@ public class TableDiagnoseResultItem
     public string ObjectName { get; }
 
     /// <summary>异常记录数。</summary>
-    public int RecordCount { get; }
+    public long RecordCount { get; }
 
     /// <summary>定位异常的 SQL。</summary>
     public string? Sql { get; }
@@ -36,7 +36,7 @@ public class TableDiagnoseResultItem
     public string DisplayName =>
         string.IsNullOrEmpty(Schema) ? $"{TableName}.{ObjectName}" : $"{Schema}.{TableName}.{ObjectName}";
 
-    public TableDiagnoseResultItem(string objectType, string schema, string tableName, string objectName, int recordCount, string? sql)
+    public TableDiagnoseResultItem(string objectType, string schema, string tableName, string objectName, long recordCount, string? sql)
     {
         ObjectType = objectType;
         Schema = schema ?? string.Empty;

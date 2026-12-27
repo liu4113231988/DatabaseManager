@@ -42,7 +42,7 @@
                             <TextBlock Text="模板内容" />
                             <TextBox Text="{Binding EditingContent}" AcceptsReturn="True" Classes="multiline" MinHeight="190" VerticalContentAlignment="Top" FontFamily="Consolas,Menlo,monospace" />
                             <TextBlock Text="示例预览" />
-                            <TextBox Text="{Binding PreviewText, Mode=OneWay}" IsReadOnly="True" AcceptsReturn="True" Classes="multiline" MinHeight="160" VerticalContentAlignment="Top" FontFamily="Consolas,Menlo,monospace" />
+                            <ctrl:ReadOnlyTextView Text="{Binding PreviewText, Mode=OneWay}" MinHeight="160" FontFamily="Consolas,Menlo,monospace" />
                         </StackPanel>
                     </ScrollViewer>
                 </Grid>

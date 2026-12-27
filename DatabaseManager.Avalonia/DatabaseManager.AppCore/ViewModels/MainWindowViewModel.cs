@@ -193,8 +193,14 @@ public partial class MainWindowViewModel : ViewModelBase
             if (_appSettingsService is null
                 || _appSettingsService.Settings.RequireDeleteNameConfirmation == value)
                 return;
+            bool previous = _appSettingsService.Settings.RequireDeleteNameConfirmation;
             _appSettingsService.Settings.RequireDeleteNameConfirmation = value;
-            _appSettingsService.Save();
+            try { _appSettingsService.SaveExplicit(); }
+            catch (Exception ex)
+            {
+                _appSettingsService.Settings.RequireDeleteNameConfirmation = previous;
+                QueryEditor.StatusMessage = $"设置未保存，删除确认选项未更改：{ex.Message}";
+            }
             OnPropertyChanged();
         }
     }
@@ -553,52 +559,39 @@ public partial class MainWindowViewModel : ViewModelBase
         return newTab;
     }
 
-    /// <summary>关闭指定的查询标签页（带未保存提示）。返回是否真正关闭（false=用户取消）。</summary>
+    private readonly HashSet<QueryTabViewModel> _closingTabs = new();
+
+    /// <summary>只有确认最终关闭后才取消查询；重复关闭同一页不弹出第二个确认。</summary>
     public async Task<bool> CloseQueryTabAsync(QueryTabViewModel tab)
     {
-        if (!QueryTabs.Contains(tab))
-            return true;
-
-        // 有未保存修改、正在保存或正在执行时都先经用户确认。
-        if (tab.IsModified || tab.HasPendingChanges || tab.IsSavingChanges || tab.IsExecuting)
+        if (!QueryTabs.Contains(tab)) return true;
+        if (!_closingTabs.Add(tab)) return false;
+        try
         {
-            // 通过回调请求 UI 层显示确认对话框
-            if (RequestCloseTab is not null)
+            if (tab.IsModified || tab.HasPendingChanges || tab.IsSavingChanges || tab.IsExecuting)
             {
-                var canClose = await RequestCloseTab(tab);
-                if (!canClose)
-                    return false;
+                if (RequestCloseTab is null || !await RequestCloseTab(tab)) return false;
             }
-            // 如果没有设置回调，直接关闭（静默模式）
+            if (tab.IsSavingChanges) return false;
+            RemoveClosedTab(tab);
+            return true;
         }
-
-        // 关闭前取消仍在执行的查询，防止结果回写到已关闭页签。
-        tab.CancelExecutionForClose();
-        QueryTabs.Remove(tab);
-
-        // 如果关闭的是当前选中标签，自动切换
-        if (SelectedQueryTab == tab && QueryTabs.Count > 0)
-        {
-            SelectedQueryTab = QueryTabs[^1];
-        }
-
-        return true;
+        finally { _closingTabs.Remove(tab); }
     }
 
-    /// <summary>同步版本的关闭方法（用于非异步场景）。</summary>
+    /// <summary>仅静默关闭空闲、无修改的页签；交互入口使用异步确认。</summary>
     public void CloseQueryTab(QueryTabViewModel tab)
     {
-        // 注意：此方法不显示未保存提示，直接关闭
-        // 需要提示请使用 CloseQueryTabAsync
-        if (QueryTabs.Contains(tab))
-        {
-            QueryTabs.Remove(tab);
-            
-            if (SelectedQueryTab == tab && QueryTabs.Count > 0)
-            {
-                SelectedQueryTab = QueryTabs[^1];
-            }
-        }
+        if (QueryTabs.Contains(tab) && !_closingTabs.Contains(tab) && !tab.IsModified &&
+            !tab.HasPendingChanges && !tab.IsSavingChanges && !tab.IsExecuting) RemoveClosedTab(tab);
+    }
+
+    private void RemoveClosedTab(QueryTabViewModel tab)
+    {
+        var selected = ReferenceEquals(SelectedQueryTab, tab);
+        tab.MarkClosed();
+        QueryTabs.Remove(tab);
+        if (selected) SelectedQueryTab = QueryTabs.LastOrDefault();
     }
 
     /// <summary>连接指定的连接节点（dbeaver 风格：双击或右键连接）。</summary>
@@ -839,6 +832,26 @@ public partial class MainWindowViewModel : ViewModelBase
             node,
             sql,
             $"已生成 {node.DbObject.Name} 的查询脚本，点击「执行」运行。");
+    }
+
+    /// <summary>从搜索命中直接生成草稿，不依赖当前选中的标签或对象树节点，也不执行 SQL。</summary>
+    public bool OpenSearchSelectDraft(SearchResultItem result)
+    {
+        var profile = ObjectsExplorer.FindConnectionNode(result.ConnectionName)?.Connection;
+        if (result.Kind is not (SearchObjectKind.Table or SearchObjectKind.View) ||
+            string.IsNullOrEmpty(result.Name) || string.IsNullOrEmpty(result.DatabaseName) ||
+            profile is null || !result.MatchesProfile(profile) || !Enum.TryParse<DatabaseType>(profile.DatabaseType, true, out var dialect) ||
+            !Enum.IsDefined(dialect) || dialect == DatabaseType.Unknown)
+        {
+            QueryEditor.StatusMessage = "搜索结果的连接、数据库或对象不可用，未生成 SELECT。";
+            return false;
+        }
+
+        var name = SqlDialectHelper.QuoteIdentifier(dialect, result.Name);
+        if (!string.IsNullOrEmpty(result.Schema))
+            name = SqlDialectHelper.QuoteIdentifier(dialect, result.Schema) + "." + name;
+        NewObjectDefinitionQuery($"SELECT * FROM {name};", profile.Name, result.DatabaseName);
+        return true;
     }
 
     /// <summary>新建查询标签页并填入 SQL（用于对象树右键菜单的「查询数据/编辑数据/生成 SQL」等场景）。</summary>

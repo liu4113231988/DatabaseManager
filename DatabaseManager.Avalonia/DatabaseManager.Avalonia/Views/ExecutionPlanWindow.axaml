@@ -43,7 +43,7 @@
                                 </TreeDataTemplate>
                             </TreeView.ItemTemplate>
                         </TreeView>
-                        <TextBox Grid.Column="1" Text="{Binding SelectedNode.Details}" IsReadOnly="True" AcceptsReturn="True" TextWrapping="Wrap" Classes="multiline"
+                        <ctrl:ReadOnlyTextView Grid.Column="1" Text="{Binding SelectedNode.Details}" TextWrapping="Wrap"
                                  Background="{DynamicResource AppSurfaceBrush}" BorderBrush="{DynamicResource AppBorderBrush}" BorderThickness="1" />
                     </Grid>
                     <Border Grid.Row="1" BorderBrush="{DynamicResource AppDividerBrush}" BorderThickness="1"

@@ -38,7 +38,7 @@ public partial class StatisticWindow : Window
 
     protected override void OnClosed(EventArgs e)
     {
-        _vm?.CancelConnectionRefresh();
+        _vm?.Close();
         base.OnClosed(e);
         if (_vm is null) return;
 

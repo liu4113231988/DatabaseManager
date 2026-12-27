@@ -21,6 +21,44 @@ public partial class SchemaCompareViewModel : ToolViewModelBase
 
     /// <summary>最近一次结构对比的完整上下文（供生成变更/回滚脚本）。</summary>
     private SchemaCompareContext? _context;
+    private long _generation;
+    private bool _closed;
+
+    partial void OnSourceConnectionChanged(ConnectionItem? value) => Invalidate();
+    partial void OnTargetConnectionChanged(ConnectionItem? value) => Invalidate();
+    partial void OnSelectedObjectTypeChanged(ObjectTypeOption? value) => Invalidate();
+
+    private void Invalidate()
+    {
+        _generation++;
+        CancelBusy();
+        _context = null;
+        if (DifferenceRoots.Count > 0) DifferenceRoots.Clear();
+        SelectedDifference = null;
+        StatusMessage = "请按当前源、目标和对象类型重新对比。";
+        NotifyActions();
+    }
+
+    public void Close()
+    {
+        _closed = true;
+        CancelConnectionRefresh();
+        Invalidate();
+    }
+
+    private bool CanCompare() => !_closed && !IsBusy && SourceConnection != null && TargetConnection != null && SelectedObjectType != null;
+    private bool CanGenerate() => CanCompare() && _context?.Roots.Count > 0;
+    protected override void OnBusyChanged() => NotifyActions();
+    private void NotifyActions()
+    {
+        ExecuteCommand.NotifyCanExecuteChanged();
+        GenerateScriptsCommand.NotifyCanExecuteChanged();
+        GenerateRollbackCommand.NotifyCanExecuteChanged();
+    }
+
+    private bool SameScope(ConnectionItem source, ConnectionItem target)
+        => SourceConnection?.HasSameExecutionTarget(source) == true && TargetConnection?.HasSameExecutionTarget(target) == true;
+
 
     /// <summary>全部已保存连接（源/目标下拉共用）。</summary>
     public ObservableCollection<ConnectionItem> Connections { get; } = new();
@@ -29,7 +67,7 @@ public partial class SchemaCompareViewModel : ToolViewModelBase
     public IReadOnlyList<ObjectTypeOption> ObjectTypes { get; }
 
     /// <summary>结构差异根节点（树）。</summary>
-    public ObservableCollection<SchemaCompareItem> DifferenceRoots { get; } = new();
+    public RangeObservableCollection<SchemaCompareItem> DifferenceRoots { get; } = new();
 
     [ObservableProperty]
     private ConnectionItem? _sourceConnection;
@@ -84,7 +122,7 @@ public partial class SchemaCompareViewModel : ToolViewModelBase
     }
 
     private ConnectionItem? FindConnection(string? id)
-        => Connections.FirstOrDefault(c => c.Id == id);
+        => string.IsNullOrEmpty(id) ? null : Connections.FirstOrDefault(c => c.Id == id);
 
     partial void OnSelectedDifferenceChanged(SchemaCompareItem? value)
     {
@@ -110,9 +148,10 @@ public partial class SchemaCompareViewModel : ToolViewModelBase
         DetailText = string.Join(Environment.NewLine, parts);
     }
 
-    [RelayCommand]
+    [RelayCommand(CanExecute = nameof(CanCompare))]
     private async Task ExecuteAsync()
     {
+        if (IsBusy || _closed) return;
         if (SelectedObjectType is null)
         {
             StatusMessage = "请选择要对比的对象类型。";
@@ -125,7 +164,11 @@ public partial class SchemaCompareViewModel : ToolViewModelBase
             return;
         }
 
-        BeginBusy();
+        long generation = ++_generation;
+        var source = SourceConnection.Clone();
+        var target = TargetConnection.Clone();
+        var objectType = SelectedObjectType.Value;
+        var token = BeginBusy();
         StatusMessage = string.Empty;
         Logs.Clear();
         _context = null;
@@ -134,7 +177,7 @@ public partial class SchemaCompareViewModel : ToolViewModelBase
 
         try
         {
-            var progress = new Progress<string>(AppendLog);
+            var progress = new Progress<string>(message => { if (generation == _generation && !token.IsCancellationRequested && IsBusy) AppendLog(message); });
 
             AppendLog($"源：{SourceConnection.Description}");
             AppendLog($"目标：{TargetConnection.Description}");
@@ -142,27 +185,24 @@ public partial class SchemaCompareViewModel : ToolViewModelBase
             AppendLog("开始对比...");
 
             var context = await _compareService.CompareSchemaAsync(
-                SourceConnection,
-                TargetConnection,
-                SelectedObjectType.Value,
-                progress,
-                BusyToken);
+                source, target, objectType, progress, token);
+            if (generation != _generation) return;
+            token.ThrowIfCancellationRequested();
+            if (!SameScope(source, target)) { Invalidate(); return; }
 
             if (!string.IsNullOrWhiteSpace(context.ErrorMessage))
                 throw new InvalidOperationException(context.ErrorMessage);
 
             _context = context;
 
-            foreach (var root in context.Roots)
-            {
-                DifferenceRoots.Add(root);
-            }
+            DifferenceRoots.ReplaceRange(context.Roots);
 
             StatusMessage = context.Roots.Count == 0
                 ? "对比完成，未发现差异。"
                 : $"对比完成，共 {context.Roots.Count} 类对象存在差异。";
             AppendLog(StatusMessage);
         }
+        catch (Exception) when (generation != _generation) { }
         catch (OperationCanceledException)
         {
             StatusMessage = "对比已取消。";
@@ -182,14 +222,14 @@ public partial class SchemaCompareViewModel : ToolViewModelBase
     }
 
     /// <summary>生成选中差异的变更脚本（应用到目标库）并打开脚本预览窗口。</summary>
-    [RelayCommand]
+    [RelayCommand(CanExecute = nameof(CanGenerate))]
     private async Task GenerateScriptsAsync()
     {
         await GenerateAndPreviewAsync(isRollback: false);
     }
 
     /// <summary>生成选中差异的回滚脚本（恢复目标库为对比前状态）并打开脚本预览窗口。</summary>
-    [RelayCommand]
+    [RelayCommand(CanExecute = nameof(CanGenerate))]
     private async Task GenerateRollbackAsync()
     {
         await GenerateAndPreviewAsync(isRollback: true);
@@ -208,15 +248,24 @@ public partial class SchemaCompareViewModel : ToolViewModelBase
             return;
         }
 
-        BeginBusy();
+        var context = _context;
+        var selectionRevisions = context.Roots.Select(item => item.SelectionRevision).ToArray();
+        bool IsCurrent() => !_closed && ReferenceEquals(_context, context) && SameScope(context.Source, context.Target) &&
+            context.Roots.Select(item => item.SelectionRevision).SequenceEqual(selectionRevisions);
+        if (_closed || !SameScope(context.Source, context.Target)) { Invalidate(); return; }
+        long generation = ++_generation;
+        var token = BeginBusy();
         try
         {
-            var progress = new Progress<string>(AppendLog);
+            var progress = new Progress<string>(message => { if (generation == _generation && !token.IsCancellationRequested && IsBusy) AppendLog(message); });
 
             var scripts = isRollback
-                ? await _syncScriptService.GenerateStructuralRollbackScriptsAsync(_context, _context.Roots, progress, BusyToken)
-                : await _syncScriptService.GenerateStructuralScriptsAsync(_context, _context.Roots, progress, BusyToken);
+                ? await _syncScriptService.GenerateStructuralRollbackScriptsAsync(context, context.Roots, progress, token)
+                : await _syncScriptService.GenerateStructuralScriptsAsync(context, context.Roots, progress, token);
 
+            if (generation != _generation) return;
+            token.ThrowIfCancellationRequested();
+            if (!IsCurrent()) { StatusMessage = "对比范围或勾选已变化，请重新生成脚本。"; return; }
             if (scripts.Count == 0)
             {
                 StatusMessage = isRollback
@@ -228,10 +277,11 @@ public partial class SchemaCompareViewModel : ToolViewModelBase
 
             var previewVm = new ScriptPreviewViewModel(_syncScriptService, _taskCenter)
             {
-                TargetConnection = _context.Target,
+                TargetConnection = context.Target.Clone(),
+                IsOriginCurrent = IsCurrent,
                 SourceDescription = isRollback
-                    ? $"结构对比回滚（{_context.Source.Database} → 恢复 {_context.Target.Database}）"
-                    : $"结构对比（{_context.Source.Database} → 应用到 {_context.Target.Database}）",
+                    ? $"结构对比回滚（{context.Source.Database} → 恢复 {context.Target.Database}）"
+                    : $"结构对比（{context.Source.Database} → 应用到 {context.Target.Database}）",
             };
             foreach (var script in scripts)
             {
@@ -242,6 +292,7 @@ public partial class SchemaCompareViewModel : ToolViewModelBase
             AppendLog(StatusMessage);
             RequestScriptPreview?.Invoke(previewVm);
         }
+        catch (Exception) when (generation != _generation) { }
         catch (OperationCanceledException)
         {
             StatusMessage = "脚本生成已取消。";

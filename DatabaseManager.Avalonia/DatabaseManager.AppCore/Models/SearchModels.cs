@@ -23,6 +23,14 @@ public class SearchResultItem
     /// <summary>发起搜索的连接名称。</summary>
     public string ConnectionName { get; set; } = string.Empty;
 
+    internal string? SourceProfileId { get; set; }
+    internal string? SourceRoute { get; set; }
+
+    // URI navigation has no search snapshot; search hits carry the non-secret route read from the saved profile.
+    public bool MatchesProfile(ConnectionItem? connection) => connection is not null && (SourceRoute is null ||
+        (string.Equals(SourceProfileId, connection.Id, StringComparison.OrdinalIgnoreCase) &&
+         SourceRoute == Services.ScheduleConnectionBinding.Capture(connection)));
+
     /// <summary>所属数据库名。</summary>
     public string DatabaseName { get; set; } = string.Empty;
 
@@ -34,6 +42,16 @@ public class SearchResultItem
 
     /// <summary>父对象名（Kind=Column 时为所属表/视图名）。</summary>
     public string? ParentName { get; set; }
+
+    /// <summary>Match catalog identity, not the display label. A column belongs to its parent relation.</summary>
+    public DbObjectTreeNode? FindRelationOrObject(IEnumerable<DbObjectTreeNode> nodes)
+    {
+        var name = Kind == SearchObjectKind.Column ? ParentName : Name;
+        if (string.IsNullOrEmpty(name)) return null;
+        var matches = nodes.Where(n => n.NodeType == DbObjectTreeNodeType.DbObject && n.Name == name &&
+            (string.IsNullOrEmpty(Schema) || n.Schema == Schema)).Take(2).ToArray();
+        return matches.Length == 1 ? matches[0] : null;
+    }
 
     /// <summary>类别显示文本。</summary>
     public string KindText => Kind switch
@@ -54,4 +72,10 @@ public class SearchResultItem
     public string DisplayText => Kind == SearchObjectKind.Column
         ? $"{ParentName}.{Name}"
         : FullName;
+}
+
+/// <summary>Indicates that at least one requested metadata read failed; available hits remain useful.</summary>
+public sealed class MetadataSearchResultList : List<SearchResultItem>
+{
+    public bool IsIncomplete { get; internal set; }
 }

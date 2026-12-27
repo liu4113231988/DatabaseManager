@@ -12,9 +12,6 @@ namespace DatabaseManager.AppCore.Services;
 /// </summary>
 public class DefaultDiagnoseService : IDiagnoseService
 {
-    /// <summary>DbDiagnosis.GetInstance 返回按 (DbType,ConnectionString) 缓存的单例，
-    /// 并发设置 Schema / OnFeedback 会竞态，这里用信号量序列化诊断调用。</summary>
-    private static readonly SemaphoreSlim DbDiagnosisLock = new(1, 1);
 
     public Task<IReadOnlyList<TableDiagnoseResultItem>> DiagnoseTableAsync(
         ConnectionItem connection,
@@ -34,41 +31,33 @@ public class DefaultDiagnoseService : IDiagnoseService
             cancellationToken.ThrowIfCancellationRequested();
             onFeedback?.Report("正在初始化诊断器...");
 
-            // 信号量内部：获取单例 → 设置状态 → 执行诊断 → 读取结果，整段串行化避免竞态。
-            await DbDiagnosisLock.WaitAsync(cancellationToken);
-            try
+            cancellationToken.ThrowIfCancellationRequested();
+
+            var dbDiagnosis = DbDiagnosis.GetInstance(dbType, ToConnectionInfo(connection));
+            dbDiagnosis.Schema = schema;
+            dbDiagnosis.CancellationToken = cancellationToken;
+
+            var feedback = new FeedbackObserver(onFeedback);
+            dbDiagnosis.OnFeedback = feedback.Notify;
+
+            var result = await dbDiagnosis.DiagnoseTable(diagnoseType);
+
+            cancellationToken.ThrowIfCancellationRequested();
+
+            var items = result.Details.Select(detail =>
             {
-                cancellationToken.ThrowIfCancellationRequested();
+                var obj = detail.DatabaseObject;
+                return new TableDiagnoseResultItem(
+                    GetObjectTypeName(obj),
+                    obj.Schema,
+                    GetTableName(obj),
+                    obj.Name,
+                    detail.RecordCount,
+                    detail.Sql);
+            }).ToList();
 
-                var dbDiagnosis = DbDiagnosis.GetInstance(dbType, ToConnectionInfo(connection));
-                dbDiagnosis.Schema = schema;
-
-                var feedback = new FeedbackObserver(onFeedback);
-                dbDiagnosis.OnFeedback = feedback.Notify;
-
-                var result = await dbDiagnosis.DiagnoseTable(diagnoseType);
-
-                cancellationToken.ThrowIfCancellationRequested();
-
-                var items = result.Details.Select(detail =>
-                {
-                    var obj = detail.DatabaseObject;
-                    return new TableDiagnoseResultItem(
-                        GetObjectTypeName(obj),
-                        obj.Schema,
-                        GetTableName(obj),
-                        obj.Name,
-                        detail.RecordCount,
-                        detail.Sql);
-                }).ToList();
-
-                onFeedback?.Report($"表诊断完成，共检出 {items.Count} 处问题。");
-                return (IReadOnlyList<TableDiagnoseResultItem>)items;
-            }
-            finally
-            {
-                DbDiagnosisLock.Release();
-            }
+            onFeedback?.Report($"表诊断完成，共检出 {items.Count} 处问题。");
+            return (IReadOnlyList<TableDiagnoseResultItem>)items;
         }, cancellationToken);
     }
 
@@ -90,42 +79,35 @@ public class DefaultDiagnoseService : IDiagnoseService
             cancellationToken.ThrowIfCancellationRequested();
             onFeedback?.Report("正在初始化诊断器...");
 
-            await DbDiagnosisLock.WaitAsync(cancellationToken);
-            try
+            cancellationToken.ThrowIfCancellationRequested();
+
+            var dbDiagnosis = DbDiagnosis.GetInstance(dbType, ToConnectionInfo(connection));
+            dbDiagnosis.Schema = schema;
+            dbDiagnosis.CancellationToken = cancellationToken;
+
+            var feedback = new FeedbackObserver(onFeedback);
+            dbDiagnosis.OnFeedback = feedback.Notify;
+
+            var results = await dbDiagnosis.DiagnoseScript(diagnoseType);
+
+            cancellationToken.ThrowIfCancellationRequested();
+
+            var items = results.Select(r =>
             {
-                cancellationToken.ThrowIfCancellationRequested();
+                var obj = r.DbObject;
+                var details = r.Details
+                    .Select(d => $"{d.ObjectType}: {d.InvalidName} → {d.Name} (位置 {d.Index})")
+                    .ToList();
 
-                var dbDiagnosis = DbDiagnosis.GetInstance(dbType, ToConnectionInfo(connection));
-                dbDiagnosis.Schema = schema;
+                return new ScriptDiagnoseResultItem(
+                    obj?.GetType().Name ?? string.Empty,
+                    obj?.Schema ?? string.Empty,
+                    obj?.Name ?? string.Empty,
+                    details);
+            }).ToList();
 
-                var feedback = new FeedbackObserver(onFeedback);
-                dbDiagnosis.OnFeedback = feedback.Notify;
-
-                var results = await dbDiagnosis.DiagnoseScript(diagnoseType);
-
-                cancellationToken.ThrowIfCancellationRequested();
-
-                var items = results.Select(r =>
-                {
-                    var obj = r.DbObject;
-                    var details = r.Details
-                        .Select(d => $"{d.ObjectType}: {d.InvalidName} → {d.Name} (位置 {d.Index})")
-                        .ToList();
-
-                    return new ScriptDiagnoseResultItem(
-                        obj?.GetType().Name ?? string.Empty,
-                        obj?.Schema ?? string.Empty,
-                        obj?.Name ?? string.Empty,
-                        details);
-                }).ToList();
-
-                onFeedback?.Report($"脚本诊断完成，共检出 {items.Count} 处对象异常。");
-                return (IReadOnlyList<ScriptDiagnoseResultItem>)items;
-            }
-            finally
-            {
-                DbDiagnosisLock.Release();
-            }
+            onFeedback?.Report($"脚本诊断完成，共检出 {items.Count} 处对象异常。");
+            return (IReadOnlyList<ScriptDiagnoseResultItem>)items;
         }, cancellationToken);
     }
 

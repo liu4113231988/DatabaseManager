@@ -1,7 +1,7 @@
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using DatabaseManager.AppCore.Common;
-using DatabaseInterpreter.Utility;
+using System.Text;
 using System.IO;
 
 namespace DatabaseManager.AppCore.ViewModels;
@@ -35,33 +35,63 @@ public partial class ImageViewerViewModel : ViewModelBase
         (new byte[] { 0x4D, 0x4D, 0x00, 0x2A }, "tif"),
     ];
 
-    [RelayCommand]
-    private void ViewImage()
+    private const int MaxImageBytes = 8 * 1024 * 1024;
+    private int _revision;
+
+    partial void OnHexTextChanged(string value)
     {
+        _revision++;
+        ImageBytes = null;
+        DetectedExtension = string.Empty;
+        StatusMessage = string.IsNullOrWhiteSpace(value) ? "请输入十六进制内容。" : "内容已更改，请重新预览。";
+    }
+
+    [RelayCommand]
+    private async Task ViewImageAsync()
+    {
+        ImageBytes = null;
+        DetectedExtension = string.Empty;
         if (string.IsNullOrWhiteSpace(HexText))
         {
             StatusMessage = "请输入十六进制内容。";
             return;
         }
-
+        string input = HexText;
+        int revision = _revision;
+        StatusMessage = "正在解析图片内容…";
         try
         {
-            var content = HexText.Trim();
-            var bytes = ValueHelper.HexStringToBytes(content);
-
-            // OLE 头处理（原逻辑：0x15 开头跳过 78 字节）
-            if (content.StartsWith("0x15", StringComparison.OrdinalIgnoreCase) && bytes.Length > 78)
+            var bytes = await Task.Run(() =>
             {
-                bytes = bytes.Skip(78).ToArray();
-            }
-
-            var ext = TryGetExtension(bytes);
-            DetectedExtension = ext ?? "未知";
+                if (input.Length > MaxImageBytes * 4 + 2)
+                    throw new ArgumentException("输入内容过长（最多 8 MiB 图片数据）。");
+                var normalized = new StringBuilder(Math.Min(input.Length, MaxImageBytes * 2 + 2));
+                foreach (char c in input)
+                {
+                    if (char.IsWhiteSpace(c)) continue;
+                    if (normalized.Length >= MaxImageBytes * 2 + 2)
+                        throw new ArgumentException("图片数据超过 8 MiB。");
+                    normalized.Append(c);
+                }
+                string text = normalized.ToString();
+                bool hasPrefix = text.StartsWith("0x", StringComparison.OrdinalIgnoreCase);
+                if (hasPrefix) text = text[2..];
+                if (text.Length == 0 || text.Length > MaxImageBytes * 2)
+                    throw new ArgumentException("图片数据为空或超过 8 MiB。");
+                var result = Convert.FromHexString(text);
+                // Preserve the original OLE header convention, regardless of optional prefix.
+                if (text.StartsWith("15", StringComparison.OrdinalIgnoreCase) && result.Length > 78)
+                    result = result[78..];
+                return result;
+            });
+            if (revision != _revision) return;
+            DetectedExtension = TryGetExtension(bytes) ?? "未知";
+            StatusMessage = $"已识别格式：{DetectedExtension}，正在生成预览…";
             ImageBytes = bytes;
-            StatusMessage = ext is null ? "已加载（未识别格式）" : $"已识别格式：{ext}";
         }
         catch (Exception ex)
         {
+            if (revision != _revision) return;
             StatusMessage = $"预览失败：{ex.Message}";
             ImageBytes = null;
             DetectedExtension = string.Empty;
@@ -71,6 +101,7 @@ public partial class ImageViewerViewModel : ViewModelBase
     [RelayCommand]
     private void Clear()
     {
+        _revision++;
         HexText = string.Empty;
         ImageBytes = null;
         DetectedExtension = string.Empty;

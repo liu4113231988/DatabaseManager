@@ -21,10 +21,16 @@ internal static class P2FeatureChecks
         var sql = VisualQueryBuilder.Build(design, DatabaseType.Postgres, "test_view", "public");
         Check(sql.Contains("CREATE VIEW") && sql.Contains("LEFT JOIN") && sql.Contains("GROUP BY") && sql.Contains(" OR ") && sql.Contains("ORDER BY SUM"), "Query builder grouping, joins, view and sort.");
         Check(VisualQueryBuilder.Build(design, DatabaseType.MySql).Contains("CONVERT(X'"), "MySQL values use SQL-mode independent encoding.");
+        design.Joins.Add(new("LEFT", "c", "id", "o", "customer_id"));
+        Throws(() => VisualQueryBuilder.Build(design, DatabaseType.Sqlite), "Backward join must not be silently omitted.");
+        design.Joins.RemoveAt(1);
+        Throws(() => VisualQueryBuilder.Build(design, DatabaseType.SqlServer, "ordered_view"), "SQL Server ordered view rejected.");
         design.Joins.Clear(); Throws(() => VisualQueryBuilder.Build(design, DatabaseType.Postgres), "Disconnected join rejected.");
         var quoted = new QueryDesign { Tables = new() { new("a\"b", null, "t") }, Fields = new() { new("t", "x\"y") } };
         Check(VisualQueryBuilder.Build(quoted, DatabaseType.Postgres).Contains("\"a\"\"b\""), "Quoted identifiers escaped.");
 
+        var big = DataQualityProfiler.Analyze(["sequence"], [new string?[] { "9007199254740993" }, new string?[] { "9007199254740992" }], false);
+        Check(big.Columns.Single().Minimum == "9007199254740992" && big.Columns.Single().Maximum == "9007199254740993", "BIGINT limits retain exact adjacent integers.");
         var columns = new[] { "phone", "number", "name" };
         IReadOnlyList<IReadOnlyList<string?>> rows = new[] { new string?[] { "13812345678", "1", null }, new[] { "13812345678", "1", "" }, new[] { "13912345678", "2", "a" }, new[] { "13712345678", "2", "b" }, new[] { "13612345678", "100", "c" } };
         var quality = DataQualityProfiler.Analyze(columns, rows, true);
@@ -76,7 +82,30 @@ internal static class P2FeatureChecks
             var dbf = Path.Combine(folder, "input.dbf"); WriteDbf(dbf);
             var csv = Path.Combine(folder, "snapshot.csv");
             Check(await ExternalImportSource.SnapshotDbfAsync(dbf, csv, "UTF-8", default) == 2, "DBF snapshot row count.");
-            var content = await File.ReadAllTextAsync(csv); Check(content.Contains("alpha") && content.Contains("beta"), "DBF values preserved.");
+            var content = await File.ReadAllTextAsync(csv);
+            Check(content.Contains("\"  alpha\"") && content.Contains("beta"), "DBF C columns preserve leading spaces.");
+            var bad = Path.Combine(folder, "bad.dbf"); var invalid = await File.ReadAllBytesAsync(dbf); invalid[96] = 0;
+            await File.WriteAllBytesAsync(bad, invalid);
+            try { await ExternalImportSource.SnapshotDbfAsync(bad, csv, "UTF-8", default); throw new Exception("Expected invalid header terminator."); }
+            catch (ArgumentException) { Check(await File.ReadAllTextAsync(csv)==content, "Failed DBF read must preserve output."); }
+            if (Environment.GetEnvironmentVariable("DBM_TEST_SQLITE_ODBC_DRIVER") is { Length: > 0 } driver)
+            {
+                var cs = new System.Data.Odbc.OdbcConnectionStringBuilder { Driver = driver };
+                cs["Database"] = Path.Combine(folder,"odbc-test.sqlite");
+                using (var db = new System.Data.Odbc.OdbcConnection(cs.ConnectionString))
+                {
+                    await db.OpenAsync();
+                    using var create = db.CreateCommand(); create.CommandText = "CREATE TABLE sample(id INTEGER, caption TEXT, observed DATETIME)"; await create.ExecuteNonQueryAsync();
+                    create.CommandText = "INSERT INTO sample VALUES(1,'  alpha','2026-01-02 03:04:05.123'),(2,'comma,value','2026-01-02 03:04:05.456')"; await create.ExecuteNonQueryAsync();
+                }
+                var odbcRows = await ExternalImportSource.SnapshotOdbcAsync(cs.ConnectionString, "SELECT id, caption FROM sample ORDER BY id", csv, default);
+                var lines = await File.ReadAllLinesAsync(csv);
+                Check(odbcRows==2 && lines.Length==3 && lines[1]=="\"1\",\"  alpha\"" && lines[2]=="\"2\",\"comma,value\"", "Real SQLite ODBC driver snapshot.");
+                await ExternalImportSource.SnapshotOdbcAsync(cs.ConnectionString, "SELECT observed FROM sample ORDER BY id", csv, default);
+                var timestamps = await File.ReadAllLinesAsync(csv);
+                Check(timestamps[1].Contains("03:04:05.123") && timestamps[2].Contains("03:04:05.456"), "ODBC fractional seconds must survive CSV snapshot.");
+                Console.WriteLine("Real SQLite ODBC snapshot passed: header, rows, leading spaces, fractional seconds and CSV escaping.");
+            }
             if (Environment.GetEnvironmentVariable("DBM_TEST_ODBC") == "1")
             {
                 var odbc = new System.Data.Odbc.OdbcConnectionStringBuilder { Driver = "Microsoft Access dBASE Driver (*.dbf, *.ndx, *.mdx)" }; odbc["Dbq"] = folder;
@@ -118,6 +147,20 @@ internal static class P2FeatureChecks
             Directory.Delete(Path.Combine(folder, "dashboard-charts.json.tmp"));
             await DataDictionaryService.SaveAsync(doc, Path.Combine(folder, "doc.html"), default);
             Check((await File.ReadAllTextAsync(Path.Combine(folder, "doc.html"))).Contains("&lt;script&gt;"), "Dictionary HTML escaping.");
+            var manyLines = Enumerable.Range(0, 4501).Select(i => "字段 " + i).ToArray();
+            var large = new DictionaryDocument("large", manyLines);
+            var preview = DataDictionaryService.Preview(large);
+            Check(preview.Contains("字段 999") && !preview.Contains("字段 1000") && preview.Contains("导出仍包含全部内容"), "Preview is explicitly bounded.");
+            var path = Path.Combine(folder, "large.pdf");
+            await DataDictionaryService.SaveAsync(large, path, default);
+            string document = await File.ReadAllTextAsync(path);
+            Check(document.Contains("/Count 101 ") && document.Contains(Convert.ToHexString(Encoding.BigEndianUnicode.GetBytes("字段 4500"))), "Full paginated export preserves the last row beyond the preview.");
+            await File.WriteAllTextAsync(path, "previous");
+            using var stop = new CancellationTokenSource();
+            var interrupted = new DictionaryDocument("cancel", new CancelLines(manyLines, stop));
+            try { await DataDictionaryService.SaveAsync(interrupted, path, stop.Token); throw new Exception("Expected mid-document cancellation."); }
+            catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
+            Check(await File.ReadAllTextAsync(path) == "previous" && !Directory.GetFiles(folder, ".dbm-*.tmp").Any(), "Canceled PDF export preserves existing destination.");
             var pdf = SimpleDocumentPdf.Create(Enumerable.Range(0, 120).Select(i => "中文字段说明 " + i));
             Check(Encoding.ASCII.GetString(pdf).StartsWith("%PDF-1.4") && Encoding.ASCII.GetString(pdf).Contains("/Count 3"), "PDF pagination.");
             var artifact = Path.GetFullPath("artifacts/p2-tests"); Directory.CreateDirectory(artifact); await File.WriteAllBytesAsync(Path.Combine(artifact, "dictionary.pdf"), pdf);
@@ -129,12 +172,20 @@ internal static class P2FeatureChecks
         try { await AiSqlAssistant.AskAsync(new() { Model = "test" }, "生成", "test", "", "", default, handler); throw new Exception("Expected AI error."); } catch (InvalidOperationException ex) { Check(ex.Message.Contains("401"), "AI HTTP error is actionable."); }
         Console.WriteLine("P2 core checks passed: builder, generation, quality, masks, encrypted transfer, DBF snapshot, dictionary/PDF, dashboard and AI contract.");
     }
+    private sealed class CancelLines(string[] lines, CancellationTokenSource stop) : IReadOnlyList<string>
+    {
+        public int Count => lines.Length;
+        public string this[int index] => lines[index];
+        public IEnumerator<string> GetEnumerator() { for (int i=0; i<Count; i++) { if (i==100) stop.Cancel(); yield return lines[i]; } }
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+
     private static void WriteDbf(string path)
     {
         using var stream = File.Create(path); using var writer = new BinaryWriter(stream);
         var header = new byte[32]; header[0] = 3; BitConverter.GetBytes(2).CopyTo(header, 4); BitConverter.GetBytes((ushort)97).CopyTo(header, 8); BitConverter.GetBytes((ushort)17).CopyTo(header, 10); writer.Write(header);
         foreach (var f in new[] { ("name", 'C', 12), ("id", 'N', 4) }) { var field = new byte[32]; Encoding.ASCII.GetBytes(f.Item1).CopyTo(field, 0); field[11] = (byte)f.Item2; field[16] = (byte)f.Item3; writer.Write(field); }
-        writer.Write((byte)13); writer.Write(Encoding.ASCII.GetBytes(" " + "alpha".PadRight(12) + "1".PadLeft(4))); writer.Write(Encoding.ASCII.GetBytes(" " + "beta".PadRight(12) + "2".PadLeft(4))); writer.Write((byte)26);
+        writer.Write((byte)13); writer.Write(Encoding.ASCII.GetBytes(" " + "  alpha".PadRight(12) + "1".PadLeft(4))); writer.Write(Encoding.ASCII.GetBytes(" " + "beta".PadRight(12) + "2".PadLeft(4))); writer.Write((byte)26);
     }
     private sealed class FakeAiHandler : HttpMessageHandler
     {

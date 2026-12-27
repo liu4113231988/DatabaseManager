@@ -71,10 +71,20 @@ public partial class DependencyViewModel : ToolViewModelBase
         }, cancellationToken);
     }
 
+    private bool _closed;
+    private int _generation;
+    public void Close() { _closed = true; CancelConnectionRefresh(); CancelBusy(); }
+    private void Invalidate() { _generation++; Nodes.Clear(); CancelBusy(); }
+    partial void OnSelectedConnectionChanged(ConnectionItem? value) => Invalidate();
+    partial void OnSelectedObjectTypeChanged(string value) => Invalidate();
+    partial void OnSelectedDirectionChanged(DependencyDirectionOption? value) => Invalidate();
+    partial void OnSchemaChanged(string value) => Invalidate();
+    partial void OnObjectNameChanged(string value) => Invalidate();
+
     [RelayCommand]
     private async Task AnalyzeAsync()
     {
-        if (SelectedConnection is null)
+        if (IsBusy || _closed || SelectedConnection is null)
         {
             StatusMessage = "请选择连接。";
             return;
@@ -92,28 +102,30 @@ public partial class DependencyViewModel : ToolViewModelBase
             return;
         }
 
-        BeginBusy();
+        var connection = SelectedConnection.Clone(); var generation = _generation;
+        var token = BeginBusy();
         StatusMessage = string.Empty;
-        Nodes.Clear();
+        Nodes.Clear(); Logs.Clear();
 
         try
         {
-            AppendLog($"连接：{SelectedConnection.Description}");
+            AppendLog($"连接：{connection.Description}");
             AppendLog($"对象：{Schema}.{ObjectName}（{SelectedObjectType}）");
             AppendLog($"方向：{SelectedDirection.DisplayName}");
             AppendLog("开始分析依赖关系...");
 
             var nodes = await _dependencyService.FetchAsync(
-                SelectedConnection, SelectedObjectType,
+                connection, SelectedObjectType,
                 string.IsNullOrWhiteSpace(Schema) ? null : Schema,
-                ObjectName.Trim(), SelectedDirection.DependOnThis, BusyToken);
+                ObjectName.Trim(), SelectedDirection.DependOnThis, token);
 
+            token.ThrowIfCancellationRequested(); if (_closed || generation != _generation) return;
             foreach (var node in nodes)
             {
                 Nodes.Add(node);
             }
 
-            StatusMessage = $"分析完成，共 {nodes.Count} 个依赖对象。";
+            StatusMessage = $"分析完成，共 {nodes.Count} 个依赖对象；脚本文本推断的依赖需进一步核对。";
             AppendLog(StatusMessage);
         }
         catch (OperationCanceledException)

@@ -10,6 +10,8 @@ namespace DatabaseInterpreter.Model
         public bool RemoveEmoji { get; set; }
         public bool TreatBytesAsNullForReading { get; set; }
         public bool TreatBytesAsNullForExecuting { get; set; }
+        // Diff-based sync authorizes selected objects only, not cascading dependent drops.
+        public bool RestrictSchemaSyncDrops { get; set; }
         public bool QuoteAndQualifyExportIdentifiers { get; set; }
         public bool TreatBytesAsHexStringForFile { get; set; }     
         public bool ExcludeGeometryForData { get; set; }
@@ -25,6 +27,9 @@ namespace DatabaseInterpreter.Model
         public bool AllowSqlServerDefaultDatabaseFallback { get; set; } = true;
         public bool? IncludeBuiltinDatabases { get; set; }
         public bool RequireInfoMessage { get; set; }
+        // Independent catalog reads can apply a per-interpreter budget.
+        public int? MetadataCommandTimeoutSeconds { get; set; }
+        public System.Threading.CancellationToken MetadataCancellationToken { get; set; }
         public bool BulkCopy { get; set; }       
         public bool IncludePrimaryKeyWhenGetTableIndex { get; set; }
     }

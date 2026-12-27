@@ -274,6 +274,21 @@ public class DefaultQueryService : IQueryService
     /// 读取单个单元格文本：支持安全长度探测的驱动会先用 GetBytes 获取 BLOB 长度并按剩余配额判定，
     /// 避免大 BLOB 在超限前被完整读入内存；其余驱动回退到 GetValue 并在取得值后按配额判定。
     /// </summary>
+    internal static byte[] ReadDeclaredBlob(int length, Func<byte[], int, int, long> read)
+    {
+        var bytes = new byte[length];
+        int offset = 0;
+        while (offset < length)
+        {
+            int remaining = length - offset;
+            long count = read(bytes, offset, remaining);
+            if (count <= 0 || count > remaining)
+                throw new InvalidDataException("BLOB 读取长度与驱动声明不符，未返回不完整数据。");
+            offset += (int)count;
+        }
+        return bytes;
+    }
+
     private static bool TryReadCellText(DbDataReader reader, int ordinal, bool binaryField,
         bool allowBlobLengthProbe, long budget, out string text, out bool isNull, out bool overflow)
     {
@@ -302,19 +317,12 @@ public class DefaultQueryService : IQueryService
                 }
                 try
                 {
-                    var bytes = new byte[(int)blobLength];
-                    int total = 0;
-                    while (total < bytes.Length)
-                    {
-                        int read = (int)reader.GetBytes(ordinal, total, bytes, total, bytes.Length - total);
-                        if (read <= 0) break;
-                        total += read;
-                    }
-                    if (total < bytes.Length) Array.Resize(ref bytes, total);
+                    var bytes = ReadDeclaredBlob((int)blobLength,
+                        (buffer, offset, count) => reader.GetBytes(ordinal, offset, buffer, offset, count));
                     text = "0x" + Convert.ToHexString(bytes);
                     return true;
                 }
-                catch (Exception ex) when (ex is not OutOfMemoryException)
+                catch (Exception ex) when (ex is NotSupportedException or NotImplementedException)
                 {
                     // 驱动不支持通过 GetBytes 读取时回退到 GetValue。
                 }

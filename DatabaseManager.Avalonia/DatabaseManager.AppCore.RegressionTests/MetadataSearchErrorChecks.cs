@@ -30,18 +30,13 @@ internal static class MetadataSearchErrorChecks
                 "A healthy metadata search should return matches without warnings.");
 
             var corruptConnection = new ConnectionItem { Name = "corrupt", DatabaseType = "Sqlite", Database = corruptPath };
-            bool failedExplicitly = false;
-            try
-            {
-                await new DefaultDbSchemaService(new ConnectionFixture(corruptConnection))
-                    .SearchMetadataAsync("corrupt", "user", databaseName: "corrupt");
-            }
-            catch (InvalidOperationException ex)
-            {
-                failedExplicitly = ex.Message.Contains("元数据搜索失败", StringComparison.Ordinal);
-            }
-            Check(failedExplicitly,
-                "Metadata read failures must surface an explicit error instead of showing zero results.");
+            var corruptWarnings = new List<string>();
+            var corruptItems = await new DefaultDbSchemaService(new ConnectionFixture(corruptConnection))
+                .SearchMetadataAsync("corrupt", "user", databaseName: "corrupt", onWarning: corruptWarnings.Add);
+            Check(corruptItems.Count == 0 && corruptItems is MetadataSearchResultList { IsIncomplete: true },
+                "Metadata read failures must mark the result incomplete instead of showing zero hits as a clean search.");
+            Check(corruptWarnings.Count > 0 && corruptWarnings.Any(w => w.Contains("读取失败", StringComparison.Ordinal)),
+                "Metadata read failures must report the failing category through the warning callback.");
 
             Console.WriteLine("Metadata search error checks passed: healthy search and explicit failure reporting.");
         }

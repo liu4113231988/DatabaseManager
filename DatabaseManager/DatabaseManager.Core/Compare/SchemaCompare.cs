@@ -1,5 +1,6 @@
 ﻿using DatabaseInterpreter.Core;
 using DatabaseInterpreter.Model;
+using DatabaseInterpreter.Utility;
 using DatabaseManager.Core.Model;
 using KellermanSoftware.CompareNetObjects;
 using System.Collections.Generic;
@@ -41,7 +42,7 @@ namespace DatabaseManager.Core
             {
                 SchemaCompareDifference difference = new SchemaCompareDifference() { Type = nameof(Table), DatabaseObjectType = DatabaseObjectType.Table };
 
-                Table source = this.sourceShemaInfo.Tables.FirstOrDefault(item => this.IsNameEquals(item.Name, target.Name));
+                Table source = this.sourceShemaInfo.Tables.FirstOrDefault(item => this.SameCatalogObject(item, target));
 
                 if (source == null)
                 {
@@ -58,9 +59,8 @@ namespace DatabaseManager.Core
 
                     differences.Add(difference);
 
-                    bool isTableEquals = this.IsDbObjectEquals(source, target);
-
-                    if (isTableEquals)
+                    // Providers can return different CREATE TABLE text precisely because columns differ.
+                    // Always compare their structured child definitions rather than skipping those tables.
                     {
                         #region Column
                         IEnumerable<TableColumn> sourceColumns = this.sourceShemaInfo.TableColumns.Where(item => item.Schema == source.Schema && item.TableName == source.Name);
@@ -123,7 +123,7 @@ namespace DatabaseManager.Core
 
                         difference.SubDifferences.ForEach(item => item.Parent = difference);
 
-                        if (difference.SubDifferences.Any(item => item.DifferenceType != SchemaCompareDifferenceType.None))
+                        if (!ValueHelper.IsStringEquals(source.Comment, target.Comment) || difference.SubDifferences.Any(item => item.DifferenceType != SchemaCompareDifferenceType.None))
                         {
                             difference.DifferenceType = SchemaCompareDifferenceType.Modified;
                         }
@@ -135,7 +135,7 @@ namespace DatabaseManager.Core
 
             foreach (var source in sortedSourceTables)
             {
-                if (!targetSchemaInfo.Tables.Any(item => this.IsNameEquals(item.Name, source.Name)))
+                if (!targetSchemaInfo.Tables.Any(item => this.SameCatalogObject(item, source)))
                 {
                     SchemaCompareDifference difference = new SchemaCompareDifference() { Type = nameof(Table), DatabaseObjectType = DatabaseObjectType.Table };
                     difference.DifferenceType = SchemaCompareDifferenceType.Added;
@@ -163,7 +163,7 @@ namespace DatabaseManager.Core
             {
                 SchemaCompareDifference difference = new SchemaCompareDifference() { Type = type, DatabaseObjectType = databaseObjectType };
 
-                T source = sourceObjects.FirstOrDefault(item => this.IsNameEquals(item.Name, target.Name));
+                T source = sourceObjects.FirstOrDefault(item => this.SameCatalogObject(item, target));
 
                 if (source == null)
                 {
@@ -188,7 +188,7 @@ namespace DatabaseManager.Core
 
             foreach (T source in sourceObjects)
             {
-                if (!targetObjects.Any(item => this.IsNameEquals(item.Name, source.Name)))
+                if (!targetObjects.Any(item => this.SameCatalogObject(item, source)))
                 {
                     SchemaCompareDifference difference = new SchemaCompareDifference() { Type = type, DatabaseObjectType = databaseObjectType };
                     difference.DifferenceType = SchemaCompareDifferenceType.Added;
@@ -201,6 +201,17 @@ namespace DatabaseManager.Core
             return differences;
         }
 
+
+        private bool SameCatalogObject(DatabaseObject left, DatabaseObject right)
+        {
+            // In these engines a schema is a namespace within the chosen database, not the database name.
+            if (databaseType is DatabaseType.Postgres or DatabaseType.KingbaseES)
+                return left.Schema == right.Schema && left.Name == right.Name
+                    && (!(left is Function or Procedure) || ((ScriptDbObject)left).IdentitySignature == ((ScriptDbObject)right).IdentitySignature);
+            if (databaseType == DatabaseType.SqlServer && !IsNameEquals(left.Schema, right.Schema))
+                return false;
+            return IsNameEquals(left.Name, right.Name);
+        }
 
         private List<SchemaCompareDifference> CompareTableChildren<T>(string type, DatabaseObjectType databaseObjectType, IEnumerable<T> sourceObjects, IEnumerable<T> targetObjects)
             where T : TableChild

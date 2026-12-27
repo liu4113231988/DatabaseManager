@@ -45,6 +45,8 @@ public partial class SettingsWindow : Window
         ChkDeleteConfirm.IsChecked = settings.RequireDeleteNameConfirmation;
         ChkAutoSaveSession.IsChecked = settings.AutoSaveSession;
         ChkDangerousConfirm.IsChecked = settings.ConfirmDangerousSql;
+        SelectByTag(CmbSqlCompletion, settings.SqlCompletionMode);
+        ChkSqlCompletionMetadata.IsChecked = settings.SqlCompletionReadMetadata;
         TxtMaxRows.Text = settings.QueryResultMaxRows.ToString(CultureInfo.InvariantCulture);
         TxtCommandTimeout.Text = settings.QueryCommandTimeoutSeconds.ToString(CultureInfo.InvariantCulture);
     }
@@ -74,19 +76,36 @@ public partial class SettingsWindow : Window
 
     private void BtnSave_Click(object? sender, RoutedEventArgs e)
     {
+        if (!int.TryParse(TxtMaxRows.Text, out int maxRows) || maxRows is < 1000 or > 1_000_000 ||
+            !int.TryParse(TxtCommandTimeout.Text, out int timeout) || timeout is < 0 or > 3600)
+        {
+            SaveError.Text = "请输入整数：最大行数 1000–1000000，命令超时 0–3600 秒。";
+            return;
+        }
         var settings = _settingsService.Settings;
+        var previous = settings.Copy();
 
         settings.ThemeMode = ReadTag(CmbTheme) ?? ThemeModes.System;
         settings.FontScale = ReadNumber(CmbFontScale, settings.FontScale);
         settings.RequireDeleteNameConfirmation = ChkDeleteConfirm.IsChecked == true;
         settings.AutoSaveSession = ChkAutoSaveSession.IsChecked == true;
         settings.ConfirmDangerousSql = ChkDangerousConfirm.IsChecked == true;
-        settings.QueryResultMaxRows = (int)ParseNumber(TxtMaxRows.Text, settings.QueryResultMaxRows, 1000, 1_000_000);
-        settings.QueryCommandTimeoutSeconds = (int)ParseNumber(TxtCommandTimeout.Text, settings.QueryCommandTimeoutSeconds, 0, 3600);
+        settings.SqlCompletionMode = ReadTag(CmbSqlCompletion) ?? SqlCompletionModes.Automatic;
+        settings.SqlCompletionReadMetadata = ChkSqlCompletionMetadata.IsChecked == true;
+        settings.QueryResultMaxRows = maxRows;
+        settings.QueryCommandTimeoutSeconds = timeout;
         settings.Normalize();
 
-        _settingsService.Save();
+        try { _settingsService.SaveExplicit(); }
+        catch (Exception ex)
+        {
+            settings.CopyPreferencesFrom(previous);
+            SaveError.Text = $"保存失败，原设置未更改：{ex.Message}";
+            return;
+        }
         Saved = true;
+        foreach(var editor in global::DatabaseManager.Avalonia.Controls.SqlEditor.LiveInstances)
+            editor.NotifyCompletionSettingsChanged();
         Close();
     }
 
@@ -120,8 +139,4 @@ public partial class SettingsWindow : Window
             ? value
             : fallback;
 
-    private static double ParseNumber(string? text, double fallback, double min, double max)
-        => double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out double value)
-            ? Math.Clamp(value, min, max)
-            : fallback;
 }

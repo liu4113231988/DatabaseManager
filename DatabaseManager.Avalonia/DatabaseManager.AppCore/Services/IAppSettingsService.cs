@@ -48,6 +48,14 @@ public class WorkspaceState
     public List<QueryTabState> Tabs { get; set; } = new();
 }
 
+public static class SqlCompletionModes
+{
+    public const string Disabled = "Disabled";
+    public const string Manual = "Manual";
+    public const string Automatic = "Automatic";
+    public static readonly string[] All = [Disabled, Manual, Automatic];
+}
+
 /// <summary>应用设置。</summary>
 public class AppSettings
 {
@@ -75,11 +83,27 @@ public class AppSettings
     /// <summary>新建查询标签时默认启用危险 SQL 执行确认。</summary>
     public bool ConfirmDangerousSql { get; set; } = true;
 
+    public string SqlCompletionMode { get; set; } = SqlCompletionModes.Automatic;
+    public bool SqlCompletionReadMetadata { get; set; } = true;
+
     public WorkspaceState Workspace { get; set; } = new();
+
+    public AppSettings Copy() => (AppSettings)MemberwiseClone();
+
+    public void CopyPreferencesFrom(AppSettings source)
+    {
+        ThemeMode = source.ThemeMode; FontScale = source.FontScale;
+        RequireDeleteNameConfirmation = source.RequireDeleteNameConfirmation;
+        AutoSaveSession = source.AutoSaveSession; ConfirmDangerousSql = source.ConfirmDangerousSql;
+        SqlCompletionMode = source.SqlCompletionMode; SqlCompletionReadMetadata = source.SqlCompletionReadMetadata;
+        QueryResultMaxRows = source.QueryResultMaxRows; QueryCommandTimeoutSeconds = source.QueryCommandTimeoutSeconds;
+    }
 
     /// <summary>把数值/枚举设置夹取到合法范围，避免手工编辑配置文件导致异常。</summary>
     public void Normalize()
     {
+        if (!SqlCompletionModes.All.Contains(SqlCompletionMode))
+            SqlCompletionMode = SqlCompletionModes.Automatic;
         if (!ThemeModes.All.Contains(ThemeMode))
             ThemeMode = ThemeModes.System;
         if (!double.IsFinite(FontScale) || FontScale <= 0)
@@ -100,4 +124,7 @@ public interface IAppSettingsService
 
     /// <summary>持久化当前设置。</summary>
     void Save();
+
+    /// <summary>Explicit user saves must report persistence errors.</summary>
+    void SaveExplicit() => Save();
 }

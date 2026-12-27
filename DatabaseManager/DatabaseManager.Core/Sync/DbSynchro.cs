@@ -20,6 +20,8 @@ namespace DatabaseManager.Core
         private DbScriptGenerator targetScriptGenerator;
         private TableManager tableManager;
         private bool ignoreForeignKeyConstraint;
+        // Interactive sync must not use a positional SELECT * copy to rebuild an existing SQLite table.
+        public bool AllowSqliteTableRebuild { get; set; } = true;
 
         public DbSynchro(DbInterpreter sourceInterpreter, DbInterpreter targetInterpreter)
         {
@@ -119,7 +121,7 @@ namespace DatabaseManager.Core
 
             if (databaseType is DatabaseType.SqlServer or DatabaseType.Postgres or DatabaseType.KingbaseES)
             {
-                targetDbSchema = sourceScriptDbObject.Schema ?? targetScriptDbObject.Schema;
+                targetDbSchema = sourceScriptDbObject?.Schema ?? targetScriptDbObject?.Schema ?? targetDbSchema;
             }
 
             if (diffType == SchemaCompareDifferenceType.Added)
@@ -129,7 +131,7 @@ namespace DatabaseManager.Core
             }
             else if (diffType == SchemaCompareDifferenceType.Deleted)
             {
-                scripts.Add(this.targetScriptGenerator.Drop(sourceScriptDbObject));
+                scripts.Add(this.targetScriptGenerator.Drop(targetScriptDbObject));
             }
             else if (diffType == SchemaCompareDifferenceType.Modified)
             {
@@ -154,7 +156,7 @@ namespace DatabaseManager.Core
 
             if (databaseType is DatabaseType.SqlServer or DatabaseType.Postgres or DatabaseType.KingbaseES)
             {
-                targetDbSchema = source.Schema ?? target.Schema;
+                targetDbSchema = source?.Schema ?? target?.Schema ?? targetDbSchema;
             }
 
             if (diffType == SchemaCompareDifferenceType.Added)
@@ -164,7 +166,7 @@ namespace DatabaseManager.Core
             }
             else if (diffType == SchemaCompareDifferenceType.Deleted)
             {
-                scripts.Add(this.targetScriptGenerator.DropUserDefinedType(source));
+                scripts.Add(this.targetScriptGenerator.DropUserDefinedType(target));
             }
             else if (diffType == SchemaCompareDifferenceType.Modified)
             {
@@ -189,7 +191,7 @@ namespace DatabaseManager.Core
 
             if (databaseType is DatabaseType.SqlServer or DatabaseType.Postgres or DatabaseType.KingbaseES)
             {
-                targetDbSchema = sourceTable.Schema ?? targetTable.Schema;
+                targetDbSchema = sourceTable?.Schema ?? targetTable?.Schema ?? targetDbSchema;
             }
 
             Func<List<Script>> getCreateTableScripts = () =>
@@ -273,6 +275,9 @@ namespace DatabaseManager.Core
 
                     if (needCreateNew)
                     {
+                        if (!AllowSqliteTableRebuild)
+                            throw new NotSupportedException("该 SQLite 差异需要重建整表；不能保证原有列数据、索引和触发器安全保留，请手工审阅迁移。");
+
                         scripts.Clear();
 
                         this.ignoreForeignKeyConstraint = true;

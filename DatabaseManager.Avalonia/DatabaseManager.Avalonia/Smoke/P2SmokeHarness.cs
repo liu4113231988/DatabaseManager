@@ -21,7 +21,7 @@ public static class P2SmokeHarness
     {
         var output = Path.GetFullPath("artifacts/p2-ui"); Directory.CreateDirectory(output); File.Delete(Path.Combine(output, "passed.txt"));
         var folder = Path.Combine(Path.GetTempPath(), "dbm-p2-ui-" + Guid.NewGuid().ToString("N")); Directory.CreateDirectory(folder);
-        var item = new ConnectionItem { Name = "P2 UI 测试", DatabaseType = "Sqlite", Database = Path.Combine(folder, "fixture.db") };
+        var item = new ConnectionItem { Id = "p2-fixture", Name = "P2 UI 测试", DatabaseType = "Sqlite", Database = Path.Combine(folder, "fixture.db") };
         var connections = new FixtureConnections(item); var query = new DefaultQueryService(connections);
         try
         {
@@ -51,16 +51,65 @@ public static class P2SmokeHarness
             if (queryWindow.FindControl<ComboBox>("FieldBox")?.ItemCount != 3)
                 throw new InvalidOperationException("Builder did not load the fixture columns: " + Status(queryWindow));
             await Click(queryWindow, "添加输出"); await Click(queryWindow, "预览 SQL"); await Click(queryWindow, "送入新查询标签");
-            if (!sent.StartsWith("SELECT")) throw new Exception("Builder UI did not produce SQL."); await Capture(queryWindow, "query"); queryWindow.Close();
+            if (!sent.StartsWith("SELECT")) throw new Exception("Builder UI did not produce SQL."); await Capture(queryWindow, "query");
+            var field = queryWindow.FindControl<ComboBox>("FieldBox")!;
+            field.SelectedItem = "t1.id"; await Click(queryWindow,"添加排序");
+            field.SelectedItem = "t1.amount"; await Click(queryWindow,"添加排序");
+            queryWindow.FindControl<CheckBox>("DescendingBox")!.IsChecked = true;
+            await Click(queryWindow,"送入新查询标签");
+            var ordered = await query.ExecuteStandaloneAsync(item,sent);
+            if (!ordered.IsSuccess || ordered.Rows[0][0] != "2" || !sent.Contains(".\"amount\" DESC")) throw new Exception("Multi-key descending query returned the wrong order: " + sent);
+            queryWindow.FindControl<TextBox>("ViewNameBox")!.Text = "fixture_view";
+            field.SelectedItem = "t1.id";
+            queryWindow.FindControl<TextBox>("ValueBox")!.Text = "2"; await Click(queryWindow, "添加条件");
+            var file = Path.Combine(folder,"query-design.json"); await queryWindow.SaveDesignAsync(file, default);
+            var initialDesign = await File.ReadAllTextAsync(file);
+            queryWindow.FindControl<TextBox>("ViewNameBox")!.Text = "unrelated";
+            for (int n=0;n<15;n++) { await queryWindow.LoadDesignAsync(file, default); await queryWindow.SaveDesignAsync(file, default); }
+            if (await File.ReadAllTextAsync(file) != initialDesign) throw new Exception("Repeated design load/save was not stable.");
+            await Click(queryWindow,"送入新查询标签");
+            if (queryWindow.FindControl<TextBox>("ViewNameBox")!.Text != "fixture_view" || !sent.StartsWith("CREATE VIEW")) throw new Exception("Saved view destination not restored.");
+            var stale = initialDesign.Replace("\"amount\"", "\"no_longer_here\"");
+            if(stale == initialDesign) throw new Exception("Missing design fixture field.");
+            await File.WriteAllTextAsync(file,stale);
+            try { await queryWindow.LoadDesignAsync(file, default); throw new Exception("Accepted nonexistent order column."); }
+            catch (InvalidOperationException e) when(e.Message.Contains("no_longer_here")) { }
+            await queryWindow.SaveDesignAsync(file,default);
+            if(await File.ReadAllTextAsync(file)!=initialDesign) throw new Exception("Failed load discarded prior design.");
+            var oldDesign = System.Text.Json.Nodes.JsonNode.Parse(initialDesign)!.AsObject();
+            oldDesign.Remove("ViewName"); oldDesign.Remove("ViewSchema");
+            await File.WriteAllTextAsync(file, oldDesign.ToJsonString());
+            await queryWindow.LoadDesignAsync(file,default); await Click(queryWindow,"送入新查询标签");
+            if (!sent.StartsWith("SELECT") || !string.IsNullOrEmpty(queryWindow.FindControl<TextBox>("ViewNameBox")!.Text))
+                throw new Exception("Legacy design retained an unrelated view destination.");
+            queryWindow.FindControl<TextBox>("DatabaseBox")!.Text += ".changed";
+            await Click(queryWindow, "添加输出");
+            if (queryWindow.FindControl<ComboBox>("FieldBox")!.ItemCount != 0 || !Status(queryWindow).Contains("请选择"))
+                throw new Exception("Builder must clear old targets and handle missing fields inside its window: " + Status(queryWindow));
+            queryWindow.Close();
             var generator = new TestDataWindow(services, item.Name, item.Database); generator.Show(); await Task.Delay(150);
             await Click(generator, "加载对象"); await Click(generator, "读取字段规则"); await Click(generator, "生成并预览");
-            if (!Output(generator).Contains("已生成")) throw new Exception("Generator UI: " + Status(generator)); await Capture(generator, "generator"); generator.Close();
+            if (!Output(generator).Contains("已生成")) throw new Exception("Generator UI: " + Status(generator)); await Capture(generator, "generator");
+            generator.FindControl<TextBox>("DatabaseBox")!.Text += ".changed";
+            await Click(generator, "确认写入预览批次");
+            if (generator.OwnedWindows.Any() || !Status(generator).Contains("重新生成") || Output(generator).Length != 0)
+                throw new Exception("Changed target must discard the generated batch before confirmation.");
+            generator.Close();
             var quality = new QualityWindow(services, item.Name, item.Database); quality.Show(); await Task.Delay(150);
             await Click(quality, "加载对象"); await Click(quality, "剖析选中表");
-            if (!Output(quality).Contains("已读取全表")) throw new Exception("Quality UI: " + Status(quality)); await Capture(quality, "quality"); quality.Close();
+            if (!Output(quality).Contains("已读取全表")) throw new Exception("Quality UI: " + Status(quality)); await Capture(quality, "quality");
+            quality.FindControl<TextBox>("LimitBox")!.Text = "2"; await Click(quality, "筛选明细");
+            if (!Status(quality).Contains("先剖析")) throw new Exception("Stale quality report remained active.");
+            quality.Close();
             var dictionary = new DictionaryWindow(services, item.Name, item.Database); dictionary.Show(); await Task.Delay(150);
             await Click(dictionary, "加载对象"); await Click(dictionary, "生成预览");
-            if (!Output(dictionary).Contains("sample")) throw new Exception("Dictionary UI: " + Status(dictionary)); await Capture(dictionary, "dictionary"); dictionary.Close();
+            if (!Output(dictionary).Contains("sample")) throw new Exception("Dictionary UI: " + Status(dictionary)); await Capture(dictionary, "dictionary");
+            await dictionary.SaveDocumentAsync(Path.Combine(output, "dictionary-window.pdf"), default);
+            if (!File.ReadAllText(Path.Combine(output, "dictionary-window.pdf")).StartsWith("%PDF-1.4"))
+                throw new Exception("Dictionary window did not export its current document.");
+            dictionary.FindControl<TextBox>("TitleBox")!.Text = "不同字典"; await Click(dictionary, "导出文档");
+            if (!Status(dictionary).Contains("先生成预览")) throw new Exception("Stale dictionary remained exportable.");
+            dictionary.Close();
             var informative = new Window[] { new AiSqlWindow(services, item.Name, item.Database), new ConnectionTransferWindow(services, item.Name, item.Database), new ExternalImportWindow(services, item.Name, item.Database) };
             var informativeNames = new[] { "ai", "transfer", "external" };
             for (int i = 0; i < informative.Length; i++) { informative[i].Show(); await Task.Delay(150); await Capture(informative[i], informativeNames[i]); informative[i].Close(); }
@@ -73,7 +122,13 @@ public static class P2SmokeHarness
             // The result grid may not be realized until its tab is selected.
             var resultTabs = mask.GetVisualDescendants().OfType<TabControl>().Single(); resultTabs.SelectedIndex = 1; await Task.Delay(100);
             grid = mask.GetVisualDescendants().OfType<DataGrid>().Single(g => g.Name == "PreviewGrid");
-            if (grid.ItemsSource.Cast<PreviewRow>().First().Values[1] != "138****5678") throw new Exception("Mask UI values not masked."); await Capture(mask, "mask"); mask.Close();
+            if (grid.ItemsSource.Cast<PreviewRow>().First().Values[1] != "138****5678") throw new Exception("Mask UI values not masked."); await Capture(mask, "mask");
+            mask.FindControl<TextBox>("DatabaseBox")!.Text += ".changed";
+            await Click(mask, "导出脱敏 CSV");
+            if (!Status(mask).Contains("先重新生成") || grid.ItemsSource != null) throw new Exception("Stale masked data remained exportable.");
+            mask.Close();
+            await ToolScopeSmokeChecks.RunAsync(item, connections, query, folder, services);
+            await ToolImportRouteChecks.RunAsync(item, folder);
             var dashboards = new FixtureDashboard(); dashboards.Save(new DashboardChart { Name = "金额分析", ConnectionName = item.Name, Database = item.Database, Sql = "SELECT phone, amount FROM sample", XColumn = "phone", YColumns = new() { "gross" }, CalculatedFields = new() { new() { Name = "gross", Expression = "[amount]*1.2" } } });
             dashboards.Save(new DashboardChart { Name = "联动分析", ConnectionName = item.Name, Sql = "SELECT phone, amount FROM sample", XColumn = "phone", YColumns = new() { "amount" } });
             dashboards.Save(new DashboardChart { Name = "第二页图表", Page = "第二页", ConnectionName = item.Name, Sql = "SELECT phone, amount FROM sample", XColumn = "phone", YColumns = new() { "amount" } });
@@ -81,8 +136,15 @@ public static class P2SmokeHarness
             var link = dashboard.GetVisualDescendants().OfType<ComboBox>().First(c => c.Tag is DashboardCard); link.SelectedIndex = 0; await Task.Delay(100);
             var charts = dashboard.GetVisualDescendants().OfType<Controls.ChartRenderControl>().ToArray();
             if (charts.Length != 2 || charts.Any(c => c.Chart?.Labels.Count != 1)) throw new Exception("Dashboard linked filtering failed.");
-            await dashboard.ExportPageAsync(Path.Combine(output, "dashboard.html"));
-            if (!File.ReadAllText(Path.Combine(output, "dashboard.html")).Contains("data:image/png;base64,")) throw new Exception("Dashboard HTML did not embed charts.");
+            await ToolExportSmokeChecks.RunAsync(dashboard, Path.Combine(output, "dashboard.html"));
+            var refresh = dashboard.GetVisualDescendants().OfType<Button>().First(b => Equals(b.Content,"刷新") && b.Tag is DashboardCard);
+            var card = (DashboardCard)refresh.Tag!; var originalSql = card.Chart.Sql;
+            card.Chart.Sql = "SELECT value FROM missing_fixture_table";
+            refresh.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            for (int n=0;n<100 && card.Refreshing;n++) await Task.Delay(20);
+            dashboard.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content,"应用到同名列图表")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            if (card.RawResult != null || card.Model != null || string.IsNullOrEmpty(card.ErrorText)) throw new Exception("Failed refresh resurrected a stale dashboard chart.");
+            card.Chart.Sql = originalSql;
             var pages = dashboard.GetVisualDescendants().OfType<ComboBox>().Single(c => c.Name == "PageSelector"); pages.SelectedItem = "第二页"; await Task.Delay(400);
             if (dashboard.GetVisualDescendants().OfType<Controls.ChartRenderControl>().Single().Chart?.Title != "第二页图表") throw new Exception("Dashboard page selection failed.");
             await Capture(dashboard, "dashboard-page2"); dashboard.Close();
@@ -100,7 +162,7 @@ public static class P2SmokeHarness
             var encryptedQuery = new DefaultQueryService(encryptedConnections);
             await VerifySqliteDesignerAndFilesAsync(encrypted, encryptedConnections, encryptedQuery, folder, Capture);
             File.WriteAllText(Path.Combine(output, "passed.txt"), "P2 UI flows passed, including SQLite and SQLCipher table design and file round trips.");
-            string Output(Window window) => window.GetVisualDescendants().OfType<TextBox>().Single(t => t.Name == "OperationOutput").Text ?? "";
+            string Output(Window window) => window.GetVisualDescendants().OfType<Controls.ReadOnlyTextView>().Single(t => t.Name == "OperationOutput").Text ?? "";
             string Status(Window window) => window.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Name == "OperationStatus").Text ?? "";
             async Task Click(Window window, string name)
             {

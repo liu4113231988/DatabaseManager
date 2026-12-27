@@ -490,13 +490,7 @@ public partial class MainWindow : Window
         searchVm.SearchCommand.Execute(null); // 打开即搜索
         await window.ShowDialog<object?>(this);
 
-        var result = window.SelectedItemResult;
-        if (result is null)
-        {
-            return;
-        }
-
-        await LocateNodeInTreeAsync(result);
+        await HandleSearchResultAsync(window, vm);
     }
 
     private void RunningTasks_Click(object? sender, RoutedEventArgs e)
@@ -648,19 +642,23 @@ public partial class MainWindow : Window
             return;
         }
         if (taskCenter?.HasRunning != true && !vm.QueryTabs.Any(t => t.HasPendingChanges || t.IsModified || t.IsSavingChanges || t.IsExecuting))
+        {
+            foreach (var tab in vm.QueryTabs) tab.MarkClosed();
             return;
+        }
 
         e.Cancel = true;
         _closingCheckInProgress = true;
         _scheduleTimer?.Stop();
-        // 进入退出确认流程前先取消所有执行中的查询。
-        foreach (var tab in vm.QueryTabs.Where(t => t.IsExecuting).ToArray()) tab.CancelExecutionForClose();
         try
         {
             if (taskCenter is { HasRunning: true } && !await ConfirmTasksStoppedAsync(taskCenter)) return;
             if (!await ConfirmPendingEditsAsync(vm)) return;
             if (taskCenter is { HasRunning: true } && !await ConfirmTasksStoppedAsync(taskCenter)) return;
 
+            if (vm.QueryTabs.Any(t => t.IsExecuting) && !await ConfirmDialog.ShowAsync(this,
+                "仍有查询正在运行", "退出会请求取消运行中的查询。已经提交的数据库修改不会撤销。是否退出？")) return;
+            foreach (var tab in vm.QueryTabs) tab.MarkClosed();
             _closingConfirmed = true;
             Close();
         }
@@ -1046,7 +1044,7 @@ public partial class MainWindow : Window
         var tab = _currentQueryTab;
         if (tab is not null)
         {
-            window.SetContext(tab.ConnectionName, tab.SqlText);
+            window.SetContext(tab.ConnectionName, tab.SqlText, tab.DatabaseName);
         }
 
         window.Show(this);
@@ -1150,55 +1148,38 @@ public partial class MainWindow : Window
                 ? activeConnectionName
                 : searchableNames[0];
 
-            searchVm.SetConnections(
-                searchableNames,
-                defaultName,
-                string.Equals(defaultName, activeConnectionName, StringComparison.Ordinal) ? vm.CurrentDatabase : null,
-                string.Equals(defaultName, activeConnectionName, StringComparison.Ordinal) ? vm.CurrentSchema : null);
-
-            // 限定为当前选中的数据库 / Schema，避免界面范围提示与实际查询不一致。
-            searchVm.StatusMessage = string.IsNullOrEmpty(vm.CurrentDatabase) || defaultName != activeConnectionName
+            // CurrentDatabase/Schema belong to the browser's selected connection. A tab on
+            // another connection must only contribute its own database, never that schema.
+            var browserScope = string.Equals(defaultName, vm.SelectedConnection?.Name, StringComparison.Ordinal);
+            var database = browserScope ? vm.CurrentDatabase :
+                defaultName == vm.SelectedQueryTab?.ConnectionName ? vm.SelectedQueryTab.DatabaseName : null;
+            var schema = browserScope ? vm.CurrentSchema : null;
+            searchVm.SetConnections(searchableNames, defaultName, database, schema);
+            searchVm.StatusMessage = string.IsNullOrEmpty(database)
                 ? $"将在连接「{defaultName}」下搜索..."
-                : string.IsNullOrEmpty(vm.CurrentSchema)
-                    ? $"将在连接「{defaultName}」的数据库「{vm.CurrentDatabase}」下搜索..."
-                    : $"将在连接「{defaultName}」的数据库「{vm.CurrentDatabase}」和 Schema「{vm.CurrentSchema}」下搜索...";
+                : string.IsNullOrEmpty(schema)
+                    ? $"将在连接「{defaultName}」的数据库「{database}」下搜索..."
+                    : $"将在连接「{defaultName}」的数据库「{database}」和 Schema「{schema}」下搜索...";
         }
 
         var window = new SearchWindow(searchVm);
         await window.ShowDialog<object?>(this);
 
-        var result = window.SelectedItemResult;
-        if (result is null)
-            return;
+        await HandleSearchResultAsync(window, vm);
+    }
 
-        var locatedNode = await LocateNodeInTreeAsync(result);
-
+    private async Task HandleSearchResultAsync(SearchWindow window, MainWindowViewModel vm)
+    {
+        if (window.SelectedItemResult is not { } result) return;
         if (window.GenerateSelectRequested)
+            vm.OpenSearchSelectDraft(result);
+        else
         {
-            if (locatedNode?.DbObject is Table or View)
-            {
-                vm.GenerateSelectScript(locatedNode);
-                return;
-            }
-
-            // 树中未找到对应节点（尚未加载等）时，按搜索结果直接构造对象生成 SELECT。
-            DatabaseObject obj = result.Kind == SearchObjectKind.View
-                ? new View { Name = result.Name, Schema = result.Schema }
-                : new Table { Name = result.Name, Schema = result.Schema };
-
-            vm.GenerateSelectScript(new DbObjectTreeNode
-            {
-                Name = result.Name,
-                Text = result.FullName,
-                NodeType = DbObjectTreeNodeType.DbObject,
-                DbObject = obj,
-                DatabaseName = result.DatabaseName,
-                Schema = result.Schema,
-            });
-        }
-        else if (locatedNode is null)
-        {
-            SetQueryStatus($"未能在对象树中定位「{result.DisplayText}」，请确认该连接已展开加载。");
+            // The inline filter hides unloaded branches, including the requested destination.
+            if (!string.IsNullOrWhiteSpace(TreeFilterBox.Text)) TreeFilterBox.Text = string.Empty;
+            StopTreeFilterDebounce();
+            vm.ObjectsExplorer.ClearTreeFilter();
+            await LocateNodeInTreeAsync(result);
         }
     }
 
@@ -1266,12 +1247,17 @@ public partial class MainWindow : Window
             return null;
         }
 
+        if (!item.MatchesProfile(connectionNode.Connection))
+        {
+            SetQueryStatus("搜索结果的连接配置已更改，请重新搜索。");
+            return null;
+        }
         await ExpandContainerAsync(connectionNode);
 
         // 数据库节点
         var dbNode = connectionNode.Children.FirstOrDefault(c =>
             c.NodeType == DbObjectTreeNodeType.Database &&
-            string.Equals(c.Name, item.DatabaseName, StringComparison.OrdinalIgnoreCase));
+            string.Equals(c.Name, item.DatabaseName, StringComparison.Ordinal));
 
         if (dbNode is null)
         {
@@ -1279,6 +1265,15 @@ public partial class MainWindow : Window
             return null;
         }
 
+        try
+        {
+            await vm.ObjectsExplorer.LoadDatabaseChildrenAsync(dbNode, connectionNode.Name);
+        }
+        catch (Exception ex)
+        {
+            SetQueryStatus($"无法加载数据库「{item.DatabaseName}」：{ex.Message}");
+            return null;
+        }
         await ExpandContainerAsync(dbNode);
 
         // 多 Schema 数据库（Postgres/Kingbase 等）存在 Schema 层；单层结构直接是类型文件夹。
@@ -1287,12 +1282,17 @@ public partial class MainWindow : Window
         {
             var schemaNode = dbNode.Children.FirstOrDefault(c =>
                 c.NodeType == DbObjectTreeNodeType.Schema &&
-                string.Equals(c.Name, item.Schema, StringComparison.OrdinalIgnoreCase));
+                string.Equals(c.Name, item.Schema, StringComparison.Ordinal));
 
             if (schemaNode is not null)
             {
                 await ExpandContainerAsync(schemaNode);
                 schemaParent = schemaNode;
+            }
+            else if (dbNode.Children.Any(n => n.NodeType == DbObjectTreeNodeType.Schema))
+            {
+                SetQueryStatus($"未在数据库「{item.DatabaseName}」中找到 Schema「{item.Schema}」。");
+                return null;
             }
         }
 
@@ -1329,15 +1329,7 @@ public partial class MainWindow : Window
 
         await ExpandContainerAsync(folderNode);
 
-        // 对象节点（优先 名称+Schema 匹配，退化为仅名称匹配）。
-        var objectNode = folderNode.Children.FirstOrDefault(c =>
-            c.NodeType == DbObjectTreeNodeType.DbObject &&
-            string.Equals(c.Name, item.Name, StringComparison.OrdinalIgnoreCase) &&
-            (string.IsNullOrEmpty(item.Schema) ||
-             string.Equals(c.Schema, item.Schema, StringComparison.OrdinalIgnoreCase)))
-            ?? folderNode.Children.FirstOrDefault(c =>
-                c.NodeType == DbObjectTreeNodeType.DbObject &&
-                string.Equals(c.Name, item.Name, StringComparison.OrdinalIgnoreCase));
+        var objectNode = item.FindRelationOrObject(folderNode.Children);
 
         if (objectNode is null)
         {
@@ -1346,15 +1338,16 @@ public partial class MainWindow : Window
         }
 
         var target = objectNode;
-        await ExpandContainerAsync(objectNode);
 
         // 列结果：继续深入 Columns 子文件夹定位列子节点。
         if (item.Kind == SearchObjectKind.Column)
         {
+            await ExpandContainerAsync(objectNode);
             var columnsFolder = objectNode.Children.FirstOrDefault(c =>
                 c.NodeType == DbObjectTreeNodeType.ChildFolder &&
                 string.Equals(c.Name, "Columns", StringComparison.OrdinalIgnoreCase));
 
+            target = null;
             if (columnsFolder is not null)
             {
                 try
@@ -1370,8 +1363,16 @@ public partial class MainWindow : Window
 
                 target = columnsFolder.Children.FirstOrDefault(c =>
                     c.NodeType == DbObjectTreeNodeType.ChildObject &&
-                    string.Equals(c.Name, item.Name, StringComparison.OrdinalIgnoreCase)) ?? objectNode;
+                    string.Equals(c.Name, item.Name, StringComparison.Ordinal));
             }
+        }
+
+        if (target is null || !connectionNode.IsConnectionActive || !item.MatchesProfile(connectionNode.Connection) ||
+            !ReferenceEquals(vm.ObjectsExplorer.FindConnectionNode(item.ConnectionName), connectionNode) ||
+            !IsCurrentTreePath(target, connectionNode))
+        {
+            SetQueryStatus($"「{item.DisplayText}」已不存在或对象树已刷新，未定位。");
+            return null;
         }
 
         ObjectsTree.SelectedItem = target;
@@ -1389,6 +1390,13 @@ public partial class MainWindow : Window
         });
 
         return target;
+    }
+
+    private static bool IsCurrentTreePath(DbObjectTreeNode target, DbObjectTreeNode root)
+    {
+        for (var node = target; !ReferenceEquals(node, root); node = node.Parent)
+            if (node.Parent is null || !node.Parent.Children.Contains(node)) return false;
+        return true;
     }
 
     /// <summary>等待 TreeViewItem 容器生成并展开（容器可能因虚拟化延迟出现，轮询等待）。</summary>
@@ -1598,30 +1606,7 @@ public partial class MainWindow : Window
     /// <summary>显示「关于」对话框。</summary>
     private async void MenuAbout_Click(object? sender, RoutedEventArgs e)
     {
-        var title = "关于 DatabaseManager";
-        var version = typeof(Program).Assembly.GetName().Version is { } v
-            ? $"{v.Major}.{v.Minor}.{v.Build}"
-            : "1.3.0";
-        var msg =
-@"DatabaseManager
-跨平台数据库管理与迁移工具
-================================
-版本: " + version + @"
-技术栈: .NET 10 + Avalonia
-        主题 Semi.Avalonia / 控件与对话框 Ursa
-许可证: MIT License
-================================
-开源仓库:
-https://github.com/liu4113231988/DatabaseManager
-
-主要功能:
-- 支持 SQL Server / MySQL / Oracle / PostgreSQL / SQLite / KingbaseES / DuckDB / 达梦(DM8)
-- 连接管理 / 对象浏览 / SQL 编辑与执行 / 数据编辑
-- 表设计 / 结构对比 / 数据对比 / 数据库转换
-- 导入导出 / 备份恢复 / 诊断优化 / 统计
-
-感谢使用！";
-        await MessageBox.ShowAsync(this, msg, title, MessageBoxIcon.Information, MessageBoxButton.OK);
+        await new AboutWindow().ShowDialog<object?>(this);
     }
 
     /// <summary>打开脚本文件对话框并加载到查询编辑器。</summary>
@@ -2604,25 +2589,11 @@ https://github.com/liu4113231988/DatabaseManager
     /// <summary>打开导入窗口并预填表信息（P1：表节点右键导入数据）。</summary>
     private async Task OpenImportWindowForTableAsync(DbObjectTreeNode node)
     {
-        if (_services is null || node.DbObject is not Table)
+        if (_services is null || node.DbObject is not Table table || FindConnectionNode(node)?.Connection is not { } profile)
             return;
 
         var importVm = _services.GetRequiredService<ImportViewModel>();
-        
-        // 预填充连接和表信息
-        var connectionNode = FindConnectionNode(node);
-        if (connectionNode?.Connection is not null)
-        {
-            await importVm.RefreshConnectionsAsync(_connectionLoading.Token);
-            // 选中对应连接
-            var conn = importVm.Connections.FirstOrDefault(c => 
-                string.Equals(c.Id, connectionNode.Connection.Id, StringComparison.OrdinalIgnoreCase));
-            if (conn is not null)
-            {
-                importVm.SelectedConnection = conn;
-            }
-        }
-
+        importVm.SetTarget(profile, node.DatabaseName ?? profile.Database, table.Schema, table.Name);
         var window = new ImportWindow(importVm);
         await window.ShowDialog<object?>(this);
     }
@@ -2719,10 +2690,7 @@ https://github.com/liu4113231988/DatabaseManager
         // 若仅赋值 grid.ContextMenu 依赖框架自动打开，首次右键可能不弹出。
         var menu = new ContextMenu();
 
-        var cellItem = new MenuItem { Header = "复制单元格" };
-        cellItem.Click += async (_, _) => await CopyResultCellAsync(grid, tab);
-        menu.Items.Add(cellItem);
-
+        Controls.ResultGridHelper.AddCellActions(menu, grid, tab, e);
         menu.Items.Add(new Separator());
 
         var rowsMenu = new MenuItem { Header = "复制选中行为" };
@@ -2760,20 +2728,6 @@ https://github.com/liu4113231988/DatabaseManager
 
         menu.Open(grid);
         e.Handled = true;
-    }
-
-    /// <summary>复制当前单元格的值（当前行 × 当前列）。</summary>
-    private async Task CopyResultCellAsync(DataGrid grid, QueryTabViewModel tab)
-    {
-        int columnIndex = grid.CurrentColumn is { } column ? grid.Columns.IndexOf(column) : -1;
-        if (grid.SelectedItem is not QueryResultRow row || columnIndex < 0 || columnIndex >= tab.Columns.Count)
-        {
-            tab.StatusMessage = "请先选中一个单元格再复制。";
-            return;
-        }
-
-        await CopyToClipboardAsync(row[columnIndex] ?? string.Empty);
-        tab.StatusMessage = $"已复制单元格 [{tab.Columns[columnIndex]}] 的值。";
     }
 
     /// <summary>把选中的行复制为指定格式。</summary>
@@ -3048,8 +3002,9 @@ https://github.com/liu4113231988/DatabaseManager
             return false;
         }
 
-        if (tab.IsExecuting)
-            tab.CancelExecutionForClose();
+        if (tab.IsExecuting && !await ConfirmDialog.ShowAsync(this, "查询正在运行",
+            "关闭此页会请求取消当前查询。已经提交的数据库修改不会撤销。是否继续关闭？"))
+            return false;
 
         if (tab.HasPendingChanges)
         {

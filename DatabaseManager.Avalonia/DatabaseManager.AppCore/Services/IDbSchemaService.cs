@@ -45,6 +45,20 @@ public interface IDbSchemaService
         string? schema = null,
         CancellationToken cancellationToken = default);
 
+    /// <summary>补全按指定连接、库和可选的精确 Schema/对象名称读取表及视图，不展开对象树。</summary>
+    async Task<IReadOnlyList<DbObjectTreeNode>> GetCompletionObjectsAsync(ConnectionItem expected, string database,
+        string? schema, string? name, CancellationToken cancellationToken = default)
+    {
+        var tables = await GetDbObjectNodesAsync(expected.Name,database,DatabaseObjectType.Table,schema,cancellationToken);
+        var views = await GetDbObjectNodesAsync(expected.Name,database,DatabaseObjectType.View,schema,cancellationToken);
+        return tables.Concat(views).Where(n=>name is null || string.Equals(n.Name,name,StringComparison.Ordinal)).ToArray();
+    }
+
+    /// <summary>指定补全连接的表/视图字段；生产实现校验保存的连接身份与目标。</summary>
+    Task<IReadOnlyList<DbObjectTreeNode>> GetCompletionColumnsAsync(ConnectionItem expected,string database,
+        DatabaseObject tableOrView,bool isView,CancellationToken cancellationToken=default)
+        => GetTableChildNodesAsync(expected.Name,database,DbObjectChildType.Column,tableOrView,isView,cancellationToken);
+
     /// <summary>按连接级或数据库级目录读取当前账号可见的安全主体。</summary>
     Task<IReadOnlyList<DbObjectTreeNode>> GetPrincipalNodesAsync(
         string connectionName, DbPrincipalKind kind, string? databaseName, CancellationToken cancellationToken = default);

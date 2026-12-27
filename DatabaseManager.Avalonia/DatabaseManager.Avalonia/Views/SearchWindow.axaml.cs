@@ -32,6 +32,7 @@ public partial class SearchWindow : Window
         DataContext = _vm;
 
         // 打开时聚焦关键字输入框，便于直接输入搜索
+        Closed += (_, _) => vm.CancelSearch();
         Opened += (_, _) => TxtKeyword.Focus();
     }
 
@@ -41,7 +42,7 @@ public partial class SearchWindow : Window
         if (e.Key == Key.Enter)
         {
             e.Handled = true;
-            _ = _vm?.SearchAsync();
+            if (_vm?.SearchCommand.CanExecute(null) == true) _vm.SearchCommand.Execute(null);
         }
     }
 
@@ -64,7 +65,7 @@ public partial class SearchWindow : Window
     /// <summary>记录结果并关闭对话框（定位/查询由主窗口继续处理）。</summary>
     private void CloseWithResult(bool generateSelect)
     {
-        if (_vm is null || _vm.SelectedResult is null)
+        if (_vm is null || !_vm.HasSelected || _vm.SelectedResult is null)
             return;
 
         SelectedItemResult = _vm.SelectedResult;

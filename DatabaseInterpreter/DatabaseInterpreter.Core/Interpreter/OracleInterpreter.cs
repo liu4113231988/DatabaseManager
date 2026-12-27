@@ -84,6 +84,12 @@ namespace DatabaseInterpreter.Core
 
             return this.GetDbSchema();
         }
+        private string GetOwnerCondition(SchemaInfoFilter filter, string column)
+        {
+            string literal = this.QuoteMetadataLiteral(this.GetSchemaBySchemaFilter(filter));
+            return filter?.Strict == true
+                ? $"{column}={literal}" : $"UPPER({column})=UPPER({literal})";
+        }
         #endregion
 
         #region Schema Information
@@ -91,12 +97,14 @@ namespace DatabaseInterpreter.Core
 
         public string GetCurrentUserName()
         {
-            return (this.GetScalar(this.CreateConnection(), this.GetSqlForCurrentUserName()))?.ToString();
+            using var connection = this.CreateConnection();
+            return (this.GetScalar(connection, this.GetSqlForCurrentUserName()))?.ToString();
         }
 
         public async Task<string> GetCurrentUserNameAsync()
         {
-            return (await this.GetScalarAsync(this.CreateConnection(), this.GetSqlForCurrentUserName()))?.ToString();
+            using var connection = this.CreateConnection();
+            return (await this.GetScalarAsync(connection, this.GetSqlForCurrentUserName()))?.ToString();
         }
 
         private string GetSqlForCurrentUserName()
@@ -124,10 +132,6 @@ namespace DatabaseInterpreter.Core
                 {
                     this.dbSchema = this.GetCurrentUserName();
                 }
-            }
-            else if (this.ConnectionInfo != null && !string.IsNullOrEmpty(this.ConnectionInfo.UserId) && !string.IsNullOrEmpty(this.ConnectionInfo.Password))
-            {
-                this.dbSchema = this.ConnectionInfo.UserId;
             }
 
             return this.dbSchema;
@@ -247,7 +251,7 @@ namespace DatabaseInterpreter.Core
                         JOIN ALL_TYPE_ATTRS TA ON T.OWNER = TA.OWNER AND T.TYPE_NAME = TA.TYPE_NAME");
             }
 
-            sb.Append($"WHERE UPPER(T.OWNER)=UPPER('{this.GetSchemaBySchemaFilter(filter)}')");
+            sb.Append($"WHERE {this.GetOwnerCondition(filter, "T.OWNER")}");
 
             sb.Append(this.GetFilterNamesCondition(filter, filter?.UserDefinedTypeNames, "T.TYPE_NAME"));
 
@@ -276,7 +280,7 @@ namespace DatabaseInterpreter.Core
                             CASE CYCLE_FLAG WHEN 'Y' THEN 1 ELSE 0 END AS ""Cycled"",CASE order_flag WHEN 'Y' THEN 1 ELSE 0 END AS ""Ordered"",
                             1 AS ""UseCache"",CACHE_SIZE AS ""CacheSize""
                             FROM all_sequences s
-                            WHERE SEQUENCE_NAME NOT LIKE 'ISEQ$$_%' AND UPPER(SEQUENCE_OWNER)=UPPER('{this.ConnectionInfo.Database}')");
+                            WHERE SEQUENCE_NAME NOT LIKE 'ISEQ$$_%' AND UPPER(SEQUENCE_OWNER)=UPPER({this.QuoteMetadataLiteral(this.ConnectionInfo.Database)})");
 
             sb.Append(this.GetFilterNamesCondition(filter, filter?.SequenceNames, "s.SEQUENCE_NAME"));
 
@@ -303,7 +307,7 @@ namespace DatabaseInterpreter.Core
             bool isFunction = databaseObjectType == DatabaseObjectType.Function;
             string type = isFunction ? "FUNCTION" : "PROCEDURE";
 
-            string ownerCondition = $" AND UPPER(P.OWNER) = UPPER('{this.GetSchemaBySchemaFilter(filter)}')";
+            string ownerCondition = $" AND {this.GetOwnerCondition(filter, "P.OWNER")}";
             string[] objectNames = isFunction ? filter?.FunctionNames : filter?.ProcedureNames;
 
             var sb = this.CreateSqlBuilder();
@@ -380,7 +384,7 @@ namespace DatabaseInterpreter.Core
                           LEFT JOIN USER_TAB_COMMENTS C ON T.TABLE_NAME= C.TABLE_NAME");
             }
 
-            sb.Append($" WHERE UPPER(OWNER)=UPPER('{this.GetSchemaBySchemaFilter(filter)}')");
+            sb.Append($" WHERE {this.GetOwnerCondition(filter, "OWNER")}");
 
             sb.Append(this.GetFilterNamesCondition(filter, filter?.TableNames, "T.TABLE_NAME"));
 
@@ -436,7 +440,7 @@ namespace DatabaseInterpreter.Core
                  {identityJoin}
                  LEFT JOIN ALL_TYPES TP ON C.DATA_TYPE_OWNER=TP.OWNER AND C.DATA_TYPE=TP.TYPE_NAME
                  {commentClause}
-                 WHERE UPPER(C.OWNER)=UPPER('{this.GetSchemaBySchemaFilter(filter)}') AND C.HIDDEN_COLUMN='NO'{userGeneratedCondition}");
+                 WHERE {this.GetOwnerCondition(filter, "C.OWNER")} AND C.HIDDEN_COLUMN='NO'{userGeneratedCondition}");
 
             if (this.IsBuiltinDatabase())
             {
@@ -472,7 +476,7 @@ namespace DatabaseInterpreter.Core
             sb.Append($@"SELECT UC.OWNER AS ""Schema"", UC.TABLE_NAME AS ""TableName"",UC.CONSTRAINT_NAME AS ""Name"",UCC.COLUMN_NAME AS ""ColumnName"", UCC.POSITION AS ""Order"", 0 AS ""IsDesc""
                         FROM USER_CONSTRAINTS UC
                         JOIN USER_CONS_COLUMNS UCC ON UC.OWNER=UCC.OWNER AND UC.TABLE_NAME=UCC.TABLE_NAME AND UC.CONSTRAINT_NAME=UCC.CONSTRAINT_NAME  
-                        WHERE UC.CONSTRAINT_TYPE='P' AND UPPER(UC.OWNER)=UPPER('{this.GetSchemaBySchemaFilter(filter)}')");
+                        WHERE UC.CONSTRAINT_TYPE='P' AND {this.GetOwnerCondition(filter, "UC.OWNER")}");
 
             sb.Append(this.GetFilterNamesCondition(filter, filter?.TableNames, "UC.TABLE_NAME"));
 
@@ -503,7 +507,7 @@ namespace DatabaseInterpreter.Core
                         FROM USER_CONSTRAINTS UC                       
                         JOIN USER_CONS_COLUMNS UCC ON UC.OWNER=UCC.OWNER AND UC.TABLE_NAME=UCC.TABLE_NAME AND UC.CONSTRAINT_NAME=UCC.CONSTRAINT_NAME                       
                         JOIN USER_CONS_COLUMNS RUCC ON UC.OWNER=RUCC.OWNER AND UC.R_CONSTRAINT_NAME=RUCC.CONSTRAINT_NAME AND UCC.POSITION=RUCC.POSITION
-                        WHERE UC.CONSTRAINT_TYPE='R' AND UPPER(UC.OWNER)=UPPER('{this.GetSchemaBySchemaFilter(filter)}')");
+                        WHERE UC.CONSTRAINT_TYPE='R' AND {this.GetOwnerCondition(filter, "UC.OWNER")}");
 
             sb.Append(this.GetFilterNamesCondition(filter, filter?.TableNames, $"{tableAlias}.TABLE_NAME"));
 
@@ -532,7 +536,7 @@ namespace DatabaseInterpreter.Core
                 FROM USER_INDEXES UI
                 JOIN USER_IND_COLUMNS UIC ON UI.INDEX_NAME = UIC.INDEX_NAME AND UI.TABLE_NAME = UIC.TABLE_NAME
                 LEFT JOIN USER_CONSTRAINTS UC ON UI.TABLE_NAME = UC.TABLE_NAME AND UI.TABLE_OWNER = UC.OWNER AND UI.INDEX_NAME = UC.CONSTRAINT_NAME AND UC.CONSTRAINT_TYPE = 'P'
-                WHERE UPPER(UI.TABLE_OWNER)=UPPER('{this.GetSchemaBySchemaFilter(filter)}'){(includePrimaryKey ? "" : " AND UC.CONSTRAINT_NAME IS NULL")}");
+                WHERE {this.GetOwnerCondition(filter, "UI.TABLE_OWNER")}{(includePrimaryKey ? "" : " AND UC.CONSTRAINT_NAME IS NULL")}");
 
             sb.Append(this.GetFilterNamesCondition(filter, filter?.TableNames, "UI.TABLE_NAME"));
 
@@ -585,7 +589,7 @@ namespace DatabaseInterpreter.Core
                          {(isSimpleMode ? "''" : "('CREATE OR REPLACE TRIGGER ' || DESCRIPTION)")} AS ""CreateClause"",
                          {(isSimpleMode ? "''" : "TRIGGER_BODY")} AS ""Definition""
                         FROM USER_TRIGGERS
-                        WHERE UPPER(TABLE_OWNER) = UPPER('{this.GetSchemaBySchemaFilter(filter)}')");
+                        WHERE {this.GetOwnerCondition(filter, "TABLE_OWNER")}");
 
             if (filter != null)
             {
@@ -628,7 +632,7 @@ namespace DatabaseInterpreter.Core
 
             sb.Append($@"SELECT OWNER AS ""Schema"", CONSTRAINT_NAME AS ""Name"", TABLE_NAME AS ""TableName"", {definitionField} AS ""Definition""
                          FROM ALL_CONSTRAINTS C
-                         WHERE UPPER(OWNER) = UPPER('{this.GetSchemaBySchemaFilter(filter)}') 
+                         WHERE {this.GetOwnerCondition(filter, "OWNER")}
                          AND CONSTRAINT_TYPE = 'C' AND GENERATED = 'USER NAME'");
 
             sb.Append(this.GetFilterNamesCondition(filter, filter?.TableNames, "TABLE_NAME"));
@@ -664,7 +668,7 @@ namespace DatabaseInterpreter.Core
 
             sb.Append($@"SELECT V.OWNER AS ""Schema"", V.VIEW_NAME AS ""Name"", {(isSimpleMode ? "''" : definitionField)} AS ""Definition"" 
                         FROM ALL_VIEWS V
-                        WHERE UPPER(OWNER) = UPPER('{this.GetSchemaBySchemaFilter(filter)}')");
+                        WHERE {this.GetOwnerCondition(filter, "OWNER")}");
 
             sb.Append(this.GetFilterNamesCondition(filter, filter?.ViewNames, "V.VIEW_NAME"));
 
@@ -721,7 +725,7 @@ namespace DatabaseInterpreter.Core
                          CASE WHEN a.IN_OUT='IN' THEN 0 ELSE 1 END AS ""IsOutput""
                          FROM ALL_PROCEDURES p
                          JOIN SYS.ALL_ARGUMENTS a ON p.OBJECT_ID = a.OBJECT_ID AND p.OBJECT_TYPE='{objectType}'
-                         WHERE a.ARGUMENT_NAME IS NOT NULL AND UPPER(a.OWNER) = UPPER('{this.GetSchemaBySchemaFilter(filter)}') ");
+                         WHERE a.ARGUMENT_NAME IS NOT NULL AND {this.GetOwnerCondition(filter, "a.OWNER")} ");
 
             sb.Append(this.GetFilterNamesCondition(filter, routineNames, "a.OBJECT_NAME"));
 
@@ -947,7 +951,7 @@ FROM USER_IND_PARTITIONS WHERE INDEX_NAME IN({indexNames})";
             sb.Append($@"SELECT d.OWNER AS ""ObjectSchema"",d.NAME AS ""ObjectName"",d.REFERENCED_OWNER AS ""RefObjectSchema"", d.REFERENCED_NAME AS ""RefObjectName""
                          FROM sys.all_dependencies d
                          WHERE d.TYPE = 'VIEW' and d.REFERENCED_TYPE='TABLE' AND d.REFERENCED_OWNER NOT IN('SYS','PUBLIC')
-                         AND UPPER({owner})=UPPER('{this.GetSchemaBySchemaFilter(filter)}')");
+                         AND {this.GetOwnerCondition(filter, owner)}");
 
             sb.Append(this.GetFilterNamesCondition(filter, !isFilterForReferenced ? filter?.ViewNames : filter?.TableNames, !isFilterForReferenced ? "d.NAME" : "d.REFERENCED_NAME"));
 
@@ -988,7 +992,7 @@ FROM USER_IND_PARTITIONS WHERE INDEX_NAME IN({indexNames})";
                         d.OWNER AS ""ObjectSchema"",d.NAME AS ""ObjectName"",d.REFERENCED_OWNER AS ""RefObjectSchema"", d.REFERENCED_NAME AS ""RefObjectName""
                         FROM sys.all_dependencies d
                         WHERE d.REFERENCED_OWNER NOT IN('SYS','PUBLIC')
-                        AND UPPER({owner})=UPPER('{this.GetSchemaBySchemaFilter(filter)}')");
+                        AND {this.GetOwnerCondition(filter, owner)}");
 
             if (!includeViewTableUsages)
             {

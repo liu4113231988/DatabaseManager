@@ -15,6 +15,7 @@ public class RangeObservableCollection<T> : ObservableCollection<T>
     /// <summary>批量追加：一次修改只发出一次 Reset 通知。</summary>
     public void AddRange(IEnumerable<T> items)
     {
+        CheckReentrancy();
         // 始终复制快照，避免传入自身集合时迭代被修改。
         var snapshot = items.ToList();
         if (snapshot.Count == 0) return;
@@ -32,9 +33,9 @@ public class RangeObservableCollection<T> : ObservableCollection<T>
 
     public void ReplaceRange(IEnumerable<T> items)
     {
-        var snapshot = items as IList<T> ?? items.ToList();
-        if (ReferenceEquals(snapshot, Items))
-            snapshot = new List<T>(Items);
+        CheckReentrancy();
+        // Read before clearing: items can be this collection or a read-only wrapper over it.
+        var snapshot = items.ToList();
 
         using (BlockReentrancy())
         {

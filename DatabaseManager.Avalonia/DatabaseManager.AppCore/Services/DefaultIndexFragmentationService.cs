@@ -25,13 +25,14 @@ public class DefaultIndexFragmentationService : IIndexFragmentationService
             }
 
             var dbInterpreter = DbInterpreterHelper.GetDbInterpreter(
-                dbType, ConnectionHelper.ToConnectionInfo(connection));
+                dbType, ConnectionHelper.ToConnectionInfo(connection), new DbInterpreterOption { ThrowExceptionWhenErrorOccurs = true, AllowSqlServerDefaultDatabaseFallback = false, QuoteAndQualifyExportIdentifiers = true });
 
             var analysiser = new Analysiser(dbInterpreter);
 
             onFeedback?.Report("正在获取索引碎片信息...");
 
-            var results = await analysiser.GetIndexFragmentations();
+            var results = await analysiser.GetIndexFragmentations(cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
 
             var items = (results ?? Enumerable.Empty<DatabaseManager.Core.Model.IndexFragmentation>())
                 .Select(f => new IndexFragmentationItem(f, connection.Database))
@@ -60,13 +61,20 @@ public class DefaultIndexFragmentationService : IIndexFragmentationService
                 return results;
 
             var dbInterpreter = DbInterpreterHelper.GetDbInterpreter(
-                dbType, ConnectionHelper.ToConnectionInfo(connection));
+                dbType, ConnectionHelper.ToConnectionInfo(connection), new DbInterpreterOption { ThrowExceptionWhenErrorOccurs = true, AllowSqlServerDefaultDatabaseFallback = false, QuoteAndQualifyExportIdentifiers = true });
 
             var analysiser = new Analysiser(dbInterpreter);
 
-            foreach (var item in items)
+            if (items.Any(item => !string.Equals(item.DatabaseName, connection.Database, StringComparison.Ordinal)))
+                throw new InvalidOperationException("索引分析结果不属于当前数据库，请重新分析。");
+            var distinct = dbType == DatabaseType.Sqlite ? items.Take(1) :
+                dbType == DatabaseType.MySql ? items.DistinctBy(i => (i.Schema, i.TableName)) :
+                items.DistinctBy(i => (i.Schema, i.TableName, i.IndexName));
+
+            foreach (var item in distinct)
             {
-                cancellationToken.ThrowIfCancellationRequested();
+                if (cancellationToken.IsCancellationRequested)
+                    throw new OperationCanceledException($"已完成 {results.Count(r => r.IsOK)} 项。", cancellationToken);
 
                 try
                 {
@@ -78,7 +86,7 @@ public class DefaultIndexFragmentationService : IIndexFragmentationService
                         FragmentationPercent = item.FragmentationPercent,
                     };
 
-                    var result = await analysiser.RebuildIndex(frag);
+                    var result = await analysiser.RebuildIndex(frag, cancellationToken);
                     results.Add(new IndexRebuildResult(
                         item.Schema,
                         item.TableName,
@@ -86,6 +94,7 @@ public class DefaultIndexFragmentationService : IIndexFragmentationService
                         result.IsOK,
                         result.Message ?? string.Empty));
                 }
+                catch (OperationCanceledException) { throw new OperationCanceledException($"此前已完成 {results.Count(r => r.IsOK)} 项。", cancellationToken); }
                 catch (Exception ex)
                 {
                     results.Add(new IndexRebuildResult(

@@ -31,6 +31,7 @@ public partial class ExportWindow : Window
     {
         base.OnOpened(e);
         if (_vm is null) return;
+        _vm.ConfirmOverwrite = message => ConfirmDialog.ShowAsync(this, "确认覆盖导出文件", message);
 
         ComboConnection.SelectionChanged += ComboConnection_SelectionChanged;
         ComboTable.SelectionChanged += ComboTable_SelectionChanged;
@@ -41,7 +42,7 @@ public partial class ExportWindow : Window
 
     protected override void OnClosed(EventArgs e)
     {
-        _vm?.CancelConnectionRefresh();
+        _vm?.Close();
         base.OnClosed(e);
         if (_vm is null) return;
 

@@ -63,15 +63,20 @@ public partial class DiagnoseViewModel : ToolViewModelBase
         }, cancellationToken);
     }
 
+    private bool _closed;
+    private int _generation;
+    public void Close() { _closed = true; CancelConnectionRefresh(); CancelBusy(); }
+    partial void OnSelectedConnectionChanged(ConnectionItem? value) { _generation++; ClearResults(); CancelBusy(); }
+
     partial void OnSelectedDiagnoseTypeChanged(DiagnoseTypeOption? value)
     {
-        ClearResults();
+        _generation++; ClearResults(); CancelBusy();
     }
 
     [RelayCommand]
     private async Task ExecuteAsync()
     {
-        if (SelectedConnection is null)
+        if (IsBusy || _closed || SelectedConnection is null)
         {
             StatusMessage = "请选择连接。";
             return;
@@ -84,15 +89,16 @@ public partial class DiagnoseViewModel : ToolViewModelBase
             return;
         }
 
-        BeginBusy();
+        var connection = SelectedConnection.Clone(); var generation = _generation;
+        var token = BeginBusy();
         StatusMessage = string.Empty;
-        ClearResults();
+        ClearResults(); Logs.Clear();
 
         try
         {
-            var progress = new Progress<string>(AppendLog);
+            var progress = new Progress<string>(m => { if (!_closed && BusyToken == token && generation == _generation && !token.IsCancellationRequested) AppendLog(m); });
 
-            AppendLog($"连接：{SelectedConnection.Description}");
+            AppendLog($"连接：{connection.Description}");
             AppendLog($"诊断类型：{diagnoseType.DisplayName}");
             AppendLog("开始诊断...");
 
@@ -102,8 +108,9 @@ public partial class DiagnoseViewModel : ToolViewModelBase
             {
                 var tableType = ParseTableDiagnoseType(diagnoseType.Value);
                 var results = await _diagnoseService.DiagnoseTableAsync(
-                    SelectedConnection, tableType, null, progress, BusyToken);
+                    connection, tableType, null, progress, token);
 
+                token.ThrowIfCancellationRequested(); if (_closed || generation != _generation) return;
                 TableResults.ReplaceRange(results);
 
                 StatusMessage = $"表诊断完成，共检出 {results.Count} 处问题。";
@@ -112,8 +119,9 @@ public partial class DiagnoseViewModel : ToolViewModelBase
             {
                 var scriptType = ParseScriptDiagnoseType(diagnoseType.Value);
                 var results = await _diagnoseService.DiagnoseScriptAsync(
-                    SelectedConnection, scriptType, null, progress, BusyToken);
+                    connection, scriptType, null, progress, token);
 
+                token.ThrowIfCancellationRequested(); if (_closed || generation != _generation) return;
                 ScriptResults.ReplaceRange(results);
 
                 StatusMessage = $"脚本诊断完成，共检出 {results.Count} 处对象异常。";

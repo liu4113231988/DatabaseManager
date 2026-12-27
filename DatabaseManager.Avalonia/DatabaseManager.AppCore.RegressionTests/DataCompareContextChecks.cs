@@ -129,6 +129,55 @@ internal static class DataCompareContextChecks
         Check(schemaCompare.DifferenceRoots.Count == 0 && schemaCompare.StatusMessage.Contains("对比失败", StringComparison.Ordinal),
             "A schema comparison error must clear old differences instead of reporting no differences.");
 
+        compare.SchemaCompletion = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        var staleSchema = schemaCompare.ExecuteCommand.ExecuteAsync(null);
+        schemaCompare.SelectedObjectType = schemaCompare.ObjectTypes[0];
+        compare.SchemaCompletion.SetResult(new SchemaCompareContext { Source = source, Target = targetB,
+            Roots = new[] { new SchemaCompareItem(new SchemaCompareDifference { Type = "table" }) } });
+        await staleSchema.WaitAsync(TimeSpan.FromSeconds(5));
+        Check(schemaCompare.DifferenceRoots.Count == 0 && !schemaCompare.GenerateRollbackCommand.CanExecute(null),
+            "Late provider results cannot re-enable generation after scope changes.");
+        compare.SchemaCompletion = null;
+        compare.SchemaResultFactory = () => new SchemaCompareContext { Source = source.Clone(), Target = targetB.Clone(),
+            Roots = new[] { new SchemaCompareItem(new SchemaCompareDifference { Type = "table" }) } };
+        await schemaCompare.ExecuteCommand.ExecuteAsync(null);
+        schemaCompare.RequestScriptPreview = _ => throw new InvalidOperationException("Unexpected stale preview");
+        sync.GenerateEntered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        sync.GenerateCompletion = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        var lateGeneration = schemaCompare.GenerateRollbackCommand.ExecuteAsync(null);
+        await sync.GenerateEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        schemaCompare.Close();
+        sync.GenerateCompletion.SetResult(new[] { new ScriptItem("stale", "DROP TABLE orders", ScriptKind.Structural) });
+        await lateGeneration.WaitAsync(TimeSpan.FromSeconds(5));
+        Check(!schemaCompare.StatusMessage.Contains("Unexpected") && schemaCompare.DifferenceRoots.Count == 0
+            && !schemaCompare.ExecuteCommand.CanExecute(null), "Closing invalidates queued rollback and later previews.");
+
+        var sourceCatalog = new SchemaInfo();
+        var targetCatalog = new SchemaInfo();
+        sourceCatalog.Tables.AddRange([new Table { Schema = "sales", Name = "orders" }, new Table { Schema = "audit", Name = "orders" }]);
+        targetCatalog.Tables.Add(new Table { Schema = "audit", Name = "orders" });
+        targetCatalog.Views.Add(new View { Schema = "archive", Name = "report", Definition = "SELECT 1" });
+        sourceCatalog.Views.Add(new View { Schema = "sales", Name = "report", Definition = "SELECT 1" });
+        var catalog = new DatabaseManager.Core.SchemaCompare(DatabaseType.SqlServer, null, null, sourceCatalog, targetCatalog);
+        var diffs = await catalog.Compare();
+        Check(diffs.Single(d => d.DatabaseObjectType == DatabaseObjectType.Table && d.DifferenceType == SchemaCompareDifferenceType.Added).Source.Schema == "sales"
+            && diffs.Count(d => d.DatabaseObjectType == DatabaseObjectType.View && d.DifferenceType != SchemaCompareDifferenceType.None) == 2,
+            "A same-named object in a different SQL Server schema must not be compared to the first match.");
+        var routine = new Function { Schema = "sales", Name = "report", IdentitySignature = "integer" };
+        var emptyCatalog = new SchemaInfo();
+        var overloads = new SchemaInfo();
+        emptyCatalog.Functions.Add(new Function { Schema = "sales", Name = "report", IdentitySignature = "text" });
+        overloads.Functions.Add(routine);
+        var pgDiffs = await new DatabaseManager.Core.SchemaCompare(DatabaseType.Postgres, null, null, emptyCatalog, overloads).Compare();
+        var deletion = pgDiffs.Single(d => d.DifferenceType == SchemaCompareDifferenceType.Deleted);
+        Check(deletion.Target == routine && pgDiffs.Count(d => d.DifferenceType == SchemaCompareDifferenceType.Added) == 1,
+            "PostgreSQL overloaded functions must match by schema, name and argument types.");
+        var pg = new ConnectionItem { Name = "generation-only", DatabaseType = "Postgres", Database = "db" };
+        var ddl = new DefaultSyncScriptService();
+        var plan = new SchemaCompareContext { Source = pg, Target = pg.Clone(), Roots = [new SchemaCompareItem(deletion)] };
+        var drop = (await ddl.GenerateStructuralScriptsAsync(plan, plan.Roots)).Single().SqlText;
+        Check(drop.Contains("\"sales\".\"report\"(integer) RESTRICT;") && !drop.Contains("CASCADE"),
+            "Selected overload must not cascade to unselected dependents: " + drop);
         Console.WriteLine("Data compare context checks passed: snapshots, invalidation, stale responses and explicit comparison failures.");
     }
 
@@ -156,12 +205,13 @@ internal static class DataCompareContextChecks
         public TaskCompletionSource<IReadOnlyList<DataCompareResultItem>>? CompareCompletion { get; set; }
         public Func<IReadOnlyList<DataCompareResultItem>>? CompareResultFactory { get; set; }
         public Exception? CompareException { get; set; }
+        public TaskCompletionSource<SchemaCompareContext>? SchemaCompletion { get; set; }
         public Func<SchemaCompareContext>? SchemaResultFactory { get; set; }
 
         public Task<SchemaCompareContext> CompareSchemaAsync(ConnectionItem source, ConnectionItem target,
             DatabaseObjectType databaseObjectType, IProgress<string>? onFeedback = null,
             CancellationToken cancellationToken = default)
-            => Task.FromResult(SchemaResultFactory?.Invoke()
+            => SchemaCompletion?.Task ?? Task.FromResult(SchemaResultFactory?.Invoke()
                 ?? new SchemaCompareContext { Source = source, Target = target });
 
         public Task<IReadOnlyList<TableItem>> GetTablesAsync(ConnectionItem connection,
@@ -217,7 +267,7 @@ internal static class DataCompareContextChecks
 
         public Task<IReadOnlyList<ScriptItem>> GenerateStructuralRollbackScriptsAsync(SchemaCompareContext context,
             IReadOnlyList<SchemaCompareItem> roots, IProgress<string>? onFeedback = null,
-            CancellationToken cancellationToken = default) => throw new NotSupportedException();
+            CancellationToken cancellationToken = default) => GenerateAsync(RollbackCalls, context.Source, context.Target);
 
         public Task<IReadOnlyList<ScriptItem>> GenerateDataSyncScriptsAsync(ConnectionItem source, ConnectionItem target,
             IReadOnlyList<DataCompareResultItem> results, IProgress<string>? onFeedback = null,

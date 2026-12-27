@@ -225,7 +225,7 @@ namespace DatabaseInterpreter.Core
                     await this.OpenConnectionAsync(dbConnection);
 
                     objects = map is null
-                        ? await DbRowMapper.ReadObjectsAsync<T>(dbConnection, sql)
+                        ? await DbRowMapper.ReadObjectsAsync<T>(dbConnection, sql, cancellationToken: this.Option.MetadataCancellationToken, commandTimeoutSeconds: this.Option.MetadataCommandTimeoutSeconds)
                         : await ReadMappedObjectsAsync(dbConnection, sql, map);
 
                     bool isAllOrdersIsZero = !objects.Any(item => item.Order != 0);
@@ -256,13 +256,14 @@ namespace DatabaseInterpreter.Core
             return objects;
         }
 
-        private static async Task<List<T>> ReadMappedObjectsAsync<T>(DbConnection connection, string sql, Func<DbDataReader, T> map)
+        private async Task<List<T>> ReadMappedObjectsAsync<T>(DbConnection connection, string sql, Func<DbDataReader, T> map)
         {
             using var command = connection.CreateCommand();
             command.CommandText = sql;
-            using var reader = await command.ExecuteReaderAsync();
+            if (this.Option.MetadataCommandTimeoutSeconds.HasValue) command.CommandTimeout = this.Option.MetadataCommandTimeoutSeconds.Value;
+            using var reader = await command.ExecuteReaderAsync(this.Option.MetadataCancellationToken);
             var objects = new List<T>();
-            while (await reader.ReadAsync())
+            while (await reader.ReadAsync(this.Option.MetadataCancellationToken))
             {
                 objects.Add(map(reader));
             }
@@ -499,7 +500,7 @@ namespace DatabaseInterpreter.Core
             {
                 try
                 {
-                    await connection.OpenAsync();
+                    await connection.OpenAsync(this.Option.MetadataCancellationToken);
                 }
                 catch (SqlException ex) when (this.Option.AllowSqlServerDefaultDatabaseFallback && ex.Number == 4060 && connection is SqlConnection)
                 {
@@ -509,7 +510,7 @@ namespace DatabaseInterpreter.Core
                         InitialCatalog = string.Empty
                     };
                     sqlConnection.ConnectionString = builder.ConnectionString;
-                    await sqlConnection.OpenAsync();
+                    await sqlConnection.OpenAsync(this.Option.MetadataCancellationToken);
                 }
             }
         }
@@ -711,8 +712,10 @@ namespace DatabaseInterpreter.Core
         {
             using (DbCommand command = DbRowMapper.CreateCommand(dbConnection, sql, null))
             {
+                this.Option.MetadataCancellationToken.ThrowIfCancellationRequested();
+                if(this.Option.MetadataCommandTimeoutSeconds.HasValue)command.CommandTimeout=this.Option.MetadataCommandTimeoutSeconds.Value;
                 this.OpenConnection(dbConnection);
-
+                this.Option.MetadataCancellationToken.ThrowIfCancellationRequested();
                 return ReadScalarValue(command.ExecuteReader());
             }
         }
@@ -1265,7 +1268,8 @@ namespace DatabaseInterpreter.Core
 
             // 缓存到 ConnectionInfo.ServerVersion：同一解释器实例内的后续版本判断
             // （如 PG 序列 SQL、MySQL 计算列兼容判断）不再重复开连接取版本。
-            string version = this.GetDbVersion(this.CreateConnection());
+            using var connection = this.CreateConnection();
+            string version = this.GetDbVersion(connection);
 
             if (this.ConnectionInfo != null && !string.IsNullOrEmpty(version))
             {
@@ -1385,7 +1389,7 @@ namespace DatabaseInterpreter.Core
         {
             if (filter != null && !string.IsNullOrEmpty(filter.Schema))
             {
-                return $"AND {columnName}='{filter.Schema}'";
+                return $"AND {columnName}={QuoteMetadataLiteral(filter.Schema)}";
             }
 
             return string.Empty;
@@ -1395,12 +1399,24 @@ namespace DatabaseInterpreter.Core
         {
             if (filter != null && names != null && names.Any())
             {
-                string strNames = StringHelper.GetSingleQuotedString(names);
+                string strNames = string.Join(",", names.Select(QuoteMetadataLiteral));
 
                 return $"AND {columnName} IN ({strNames})";
             }
 
             return string.Empty;
+        }
+
+        protected string QuoteMetadataLiteral(string value)
+        {
+            value ??= "";
+            var escaped = value.Replace("'", "''");
+            // MySQL SQL modes disagree on backslash escapes; a UTF-8 hex literal has no such ambiguity.
+            if (DatabaseType == DatabaseType.MySql)
+                return $"CONVERT(X'{Convert.ToHexString(System.Text.Encoding.UTF8.GetBytes(value))}' USING utf8mb4)";
+            if (DatabaseType is DatabaseType.Postgres or DatabaseType.KingbaseES)
+                return "E'" + escaped.Replace("\\", "\\\\") + "'";
+            return (DatabaseType == DatabaseType.SqlServer ? "N'" : "'") + escaped + "'";
         }
 
         protected string GetExcludeBuiltinDbNamesCondition(string columnName, bool isFirstCondition = true)

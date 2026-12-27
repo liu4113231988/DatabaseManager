@@ -6,7 +6,7 @@ internal static class QueryExecutionChecks
     public static async Task RunAsync()
     {
         var path = Path.Combine(Path.GetTempPath(), $"database-manager-query-{Guid.NewGuid():N}.db");
-        var connection = new ConnectionItem { Name = "Regression", DatabaseType = "Sqlite", Database = path };
+        var connection = new ConnectionItem { Id=Guid.NewGuid().ToString(), Name = "Regression", DatabaseType = "Sqlite", Database = path };
         var service = new DefaultQueryService(new Connections(connection));
         try
         {
@@ -14,8 +14,73 @@ internal static class QueryExecutionChecks
             Check(!await service.BeginTransactionAsync(connection.Name), "Disconnected connections cannot begin transactions.");
             service.NotifyConnected(connection.Name);
             await Execute("CREATE TABLE items (id INTEGER PRIMARY KEY, value INTEGER)");
+            await Execute("CREATE TABLE \"orders.with.dot\" (\"where value\" INTEGER); CREATE VIEW named_view AS SELECT id,value FROM items");
+            var schemaService=new DefaultDbSchemaService(new Connections(connection));
+            var expected=connection.Clone();
+            var discovered=await schemaService.GetCompletionObjectsAsync(expected,path,null,"orders.with.dot");
+            Check(discovered.Count==1 && discovered[0].Name=="orders.with.dot","SQLite exact completion object with dot in identifier.");
+            var fields=await schemaService.GetCompletionColumnsAsync(expected,path,discovered[0].DbObject!,false);
+            Check(fields.Select(c=>c.Name).SequenceEqual(new[]{"where value"}),"SQLite exact completion fields.");
+            var views=await schemaService.GetCompletionObjectsAsync(expected,path,null,"named_view");
+            Check(views.Count==1 && views[0].DatabaseObjectType==DatabaseInterpreter.Model.DatabaseObjectType.View,"SQLite exact completion view.");
+            Check((await schemaService.GetCompletionColumnsAsync(expected,path,views[0].DbObject!,true)).Select(c=>c.Name).Order().SequenceEqual(new[]{"id","value"}),"SQLite completion view fields.");
+            connection.Database=path+".other";
+            try
+            {
+                bool rejected=false;
+                try { await schemaService.GetCompletionObjectsAsync(expected,path,null,null); } catch(InvalidOperationException){rejected=true;}
+                Check(rejected && !File.Exists(connection.Database),"Changed file profile must fail closed before metadata access.");
+            }
+            finally { connection.Database=path; }
             var inserted = await Execute("INSERT INTO items VALUES (1, 10), (2, 20)");
             Check(inserted.IsNonQuery && inserted.RowCount == 2, "INSERT must report two affected rows.");
+            string correlatedSql="SELECT o.id FROM items o WHERE EXISTS(SELECT 1 FROM named_view i WHERE o.id=i.id) ORDER BY o.id";
+            var context=DatabaseManager.AppCore.Common.SqlCompletion.Analyze(correlatedSql,correlatedSql.IndexOf("o.id=i",StringComparison.Ordinal)+2,DatabaseInterpreter.Model.DatabaseType.Sqlite)!;
+            var source=DatabaseManager.AppCore.Common.SqlCompletion.ReferencesForQualifier(context,"o",DatabaseInterpreter.Model.DatabaseType.Sqlite).Single();
+            var itemNodes=await schemaService.GetCompletionObjectsAsync(expected,path,source.Schema,source.Name);
+            var itemFields=await schemaService.GetCompletionColumnsAsync(expected,path,itemNodes.Single().DbObject!,false);
+            Check(itemFields.Select(c=>c.Name).SequenceEqual(new[]{"id","value"})&&(await Execute(correlatedSql)).Rows.Count==2,"SQLite correlated alias metadata and real query agree.");
+            string wildcardSql="WITH a AS (SELECT v.* FROM named_view v), b AS (SELECT * FROM a) SELECT b.* FROM b ORDER BY id";
+            var wildcard=DatabaseManager.AppCore.Common.SqlCompletion.Analyze(wildcardSql,wildcardSql.IndexOf("b.*",StringComparison.Ordinal)+2,DatabaseInterpreter.Model.DatabaseType.Sqlite)!.Tables.Single();
+            Check(wildcard.WildcardSource?.WildcardSource?.Name=="named_view"&&(await Execute(wildcardSql)).Columns.SequenceEqual(new[]{"id","value"}),"SQLite wildcard CTE lineage matches real projected columns.");
+            await Execute("CREATE TABLE completion_l(left_label text,id int,k int); CREATE TABLE completion_r(right_label text,id int,k int)");
+            var projectionCatalog=new Dictionary<string,IReadOnlyList<string>>();
+            foreach(var name in new[]{"completion_l","completion_r"})
+            {
+                var found=(await schemaService.GetCompletionObjectsAsync(expected,path,null,name)).Single();
+                projectionCatalog[name]=(await schemaService.GetCompletionColumnsAsync(expected,path,found.DbObject!,false)).Select(c=>c.Name).ToArray();
+            }
+            foreach(string sql in new[]{
+                "SELECT d.* FROM (SELECT * FROM completion_l l JOIN completion_r r USING(k,id)) d",
+                "SELECT d.* FROM (SELECT l.*,r.right_label AS rhs FROM completion_l l JOIN completion_r r ON true) d",
+                "SELECT d.* FROM (SELECT id AS first_id FROM completion_l INTERSECT SELECT id AS second_id FROM completion_r) d",
+                "WITH RECURSIVE d AS (SELECT 1 AS n UNION ALL SELECT n+1 FROM d WHERE n<3) SELECT d.* FROM d"})
+            {
+                var shape=DatabaseManager.AppCore.Common.SqlCompletion.Analyze(sql,sql.IndexOf("d.*",StringComparison.Ordinal)+2,DatabaseInterpreter.Model.DatabaseType.Sqlite)!.Tables.Single();
+                var projected=DatabaseManager.AppCore.Common.SqlCompletionProjection.ResolveColumns(shape,t=>projectionCatalog.GetValueOrDefault(t.Name),DatabaseInterpreter.Model.DatabaseType.Sqlite,true);
+                var actual=await Execute(sql);
+                Check(projected is not null&&projected.SequenceEqual(actual.Columns),"SQLite projected metadata agrees with actual SQL output: "+sql);
+            }
+
+
+            await Execute("CREATE UNIQUE INDEX completion_l_id_unique ON completion_l(id); INSERT INTO completion_r VALUES('source',1,3)");
+            const string insertDml="INSERT INTO completion_l(left_label,id,k) VALUES('initial',1,2) RETURNING id";
+            var targetList=DatabaseManager.AppCore.Common.SqlCompletion.Analyze(insertDml,insertDml.IndexOf("left_label",StringComparison.Ordinal)+2,DatabaseInterpreter.Model.DatabaseType.Sqlite)!;
+            Check(targetList.TargetColumnsOnly&&targetList.Tables.Single().Name=="completion_l"&&(await Execute(insertDml)).Rows[0][0]=="1","SQLite INSERT target list and actual RETURNING.");
+            const string upsert="INSERT INTO completion_l(left_label,id,k) VALUES('changed',1,2) ON CONFLICT(id) DO UPDATE SET left_label=excluded.left_label RETURNING left_label";
+            var upsertContext=DatabaseManager.AppCore.Common.SqlCompletion.Analyze(upsert,upsert.IndexOf("excluded.left_label",StringComparison.Ordinal)+9,DatabaseInterpreter.Model.DatabaseType.Sqlite)!;
+            var excluded=DatabaseManager.AppCore.Common.SqlCompletion.ReferencesForQualifier(upsertContext,"excluded",DatabaseInterpreter.Model.DatabaseType.Sqlite).Single();
+            Check(DatabaseManager.AppCore.Common.SqlCompletionProjection.ResolveColumns(excluded,t=>projectionCatalog.GetValueOrDefault(t.Name),DatabaseInterpreter.Model.DatabaseType.Sqlite)!.Contains("left_label")&&(await Execute(upsert)).Rows[0][0]=="changed","SQLite excluded pseudorelation and actual ON CONFLICT update.");
+            const string updateDml="UPDATE completion_l AS l SET left_label=r.right_label FROM completion_r AS r WHERE l.id=r.id RETURNING left_label";
+            var updateContext=DatabaseManager.AppCore.Common.SqlCompletion.Analyze(updateDml,updateDml.IndexOf("left_label=",StringComparison.Ordinal)+3,DatabaseInterpreter.Model.DatabaseType.Sqlite)!;
+            Check(updateContext.TargetColumnsOnly&&updateContext.Tables.Single().Name=="completion_l"&&(await Execute(updateDml)).Rows[0][0]=="source","SQLite UPDATE FROM uses unqualified assignment target.");
+            const string deleteDml="DELETE FROM completion_l AS l WHERE l.id=1 RETURNING left_label";
+            var deleteContext=DatabaseManager.AppCore.Common.SqlCompletion.Analyze(deleteDml,deleteDml.LastIndexOf("left_label",StringComparison.Ordinal)+3,DatabaseInterpreter.Model.DatabaseType.Sqlite)!;
+            Check(deleteContext.TargetColumnsOnly&&deleteContext.Tables.Single().Name=="completion_l"&&(await Execute(deleteDml)).Rows[0][0]=="source","SQLite DELETE RETURNING exposes only target columns.");
+
+            var builtinResult=await Execute("SELECT LOWER('Ab'), ROUND(1.25,1), COALESCE(NULL,'ok'), STRFTIME('%Y','2020-01-02')");
+            Check(builtinResult.Rows[0][0]=="ab"&&builtinResult.Rows[0][2]=="ok"&&builtinResult.Rows[0][3]=="2020","SQLite curated built-in signatures.");
+            Check((await Execute("SELECT 1 WHERE NULL IS NULL AND 'Alpha' LIKE 'A%' AND 2 BETWEEN 1 AND 3")).Rows.Count==1,"SQLite illustrated predicate syntax.");
             Check(await service.BeginTransactionAsync(connection.Name), "Transaction should begin.");
             Check(service.IsTransactionActive("REGRESSION"), "Transaction names must be case insensitive.");
             await Execute("UPDATE items SET value = value + 1 WHERE id = 1");

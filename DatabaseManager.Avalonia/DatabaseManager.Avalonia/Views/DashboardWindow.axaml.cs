@@ -9,6 +9,7 @@ namespace DatabaseManager.Avalonia.Views;
 public class DashboardCard : System.ComponentModel.INotifyPropertyChanged
 {
     public QueryResult? RawResult { get; set; }
+    internal bool Refreshing { get; set; }
     public IReadOnlyList<string> FilterValues { get; private set; } = Array.Empty<string>();
     public void SetFilterValues(IReadOnlyList<string> values) { FilterValues = values; OnPropertyChanged(nameof(FilterValues)); }
     public DashboardChart Chart { get; }
@@ -114,9 +115,15 @@ public partial class DashboardWindow : Window
 
     private async Task RenderCardAsync(DashboardCard card, IReadOnlyList<ConnectionItem>? profiles = null)
     {
+        if (card.Refreshing || _lifetime.IsCancellationRequested) return;
+        card.Refreshing = true;
+        card.RawResult = null;
+        card.SetFilterValues([]);
+        card.Update(null, "正在刷新…");
         try
         {
             var result = await ReadChartAsync(card.Chart, profiles);
+            if (_lifetime.IsCancellationRequested || !_cards.Contains(card)) return;
 
             if (!result.IsSuccess)
             {
@@ -130,16 +137,17 @@ public partial class DashboardWindow : Window
                 return;
             }
 
-            card.RawResult = result;
             var calculated = DashboardTransform.Apply(result, card.Chart.CalculatedFields);
+            card.RawResult = result;
             int x = calculated.Columns.ToList().IndexOf(card.Chart.XColumn);
             card.SetFilterValues(x < 0 ? Array.Empty<string>() : calculated.Rows.Select(r => r[x]).Distinct().Take(200).ToArray());
             ApplyCardFilter(card);
         }
         catch (Exception ex)
         {
-            card.Update(null, ex.Message);
+            card.RawResult = null; card.Update(null, ex.Message);
         }
+        finally { card.Refreshing = false; }
     }
 
     private async void CardRefresh_Click(object? sender, RoutedEventArgs e)
@@ -158,7 +166,8 @@ public partial class DashboardWindow : Window
         var chart = card.Chart;
         QueryResult result;
         try { result = await ReadChartAsync(chart); }
-        catch (Exception ex) { card.Update(null, ex.Message); return; }
+        catch (Exception ex) { if (IsVisible && _cards.Contains(card)) card.Update(null, ex.Message); return; }
+        if (_lifetime.IsCancellationRequested || !IsVisible || !_cards.Contains(card)) return;
 
         if (!result.IsSuccess)
         {

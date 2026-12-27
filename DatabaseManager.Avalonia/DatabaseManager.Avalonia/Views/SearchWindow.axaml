@@ -27,6 +27,7 @@
                              Text="{Binding Keyword}" PlaceholderText="输入表 / 视图 / 列 / 过程 / 函数名称关键字..."
                              KeyDown="TxtKeyword_KeyDown" />
 
+                    <Button Grid.Column="3" Content="取消搜索" Margin="6,0,0,0" IsVisible="{Binding IsSearching}" Command="{Binding CancelSearchCommand}" />
                     <Button Grid.Column="2" Content="搜索" Classes="Primary" Margin="6,0,0,0"
                                  Command="{Binding SearchCommand}" IsEnabled="{Binding CanSearch}" />
                 </Grid>

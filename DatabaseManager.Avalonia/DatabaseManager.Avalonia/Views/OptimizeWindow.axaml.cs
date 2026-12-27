@@ -29,13 +29,14 @@ public partial class OptimizeWindow : Window
     {
         base.OnOpened(e);
         if (_vm is null) return;
+        _vm.ConfirmOptimize = message => ConfirmDialog.ShowAsync(this, "确认数据库优化", message);
         ComboConnection.SelectionChanged += ComboConnection_SelectionChanged;
         await RefreshAsync();
     }
 
     protected override void OnClosed(EventArgs e)
     {
-        _vm?.CancelConnectionRefresh();
+        _vm?.Close();
         base.OnClosed(e);
         if (_vm is null) return;
         ComboConnection.SelectionChanged -= ComboConnection_SelectionChanged;

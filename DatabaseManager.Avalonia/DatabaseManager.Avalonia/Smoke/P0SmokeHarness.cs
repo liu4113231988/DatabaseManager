@@ -1,6 +1,7 @@
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Interactivity;
+using Avalonia.Input.Platform;
 using Avalonia.Media.Imaging;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
@@ -30,7 +31,8 @@ public static class P0SmokeHarness
             var loginConnection = new ConnectionItem { Id = "reports-profile", Name = "权限测试", DatabaseType = "SqlServer", Database = "master" };
             var otherLogin = loginConnection.Clone();
             otherLogin.Id = "other-profile";
-            var security = new UserManagementWindow(new FixtureUsers(), new FixtureConnections(loginConnection, otherLogin));
+            var usersFixture = new FixtureUsers();
+            var security = new UserManagementWindow(usersFixture, new FixtureConnections(loginConnection, otherLogin));
             await Capture(security, "user-management", verify: async () =>
             {
                 var node = new DbObjectTreeNode
@@ -43,10 +45,37 @@ public static class P0SmokeHarness
                 };
                 await security.OpenPrincipalAsync(loginConnection, node, PrincipalManagementAction.ShowGrants, node.DatabaseName);
                 var grid = security.FindControl<DataGrid>("UsersGrid")!;
-                var grants = security.GetVisualDescendants().OfType<TextBox>().Single(t => t.Name == "TxtGrants");
+                var grants = security.GetVisualDescendants().OfType<Controls.ReadOnlyTextView>().Single(t => t.Name == "TxtGrants");
                 if (grid.SelectedItem is not DbUserInfo { Name: "report_reader" } || grants.Text?.Contains("GRANT SELECT") != true
                     || security.FindControl<TextBlock>("TxtScope")?.Text != "权限测试 / reports")
-                    throw new InvalidOperationException("Opening permissions from the tree must preserve the database, select the principal and show its grants.");
+                    throw new InvalidOperationException($"Opening permissions from tree failed: selected={(grid.SelectedItem as DbUserInfo)?.Name}, grants={grants.Text}, scope={security.FindControl<TextBlock>("TxtScope")?.Text}");
+                var principal = security.FindControl<SelectableTextBlock>("TxtPrincipal")!;
+                var details = grants.FindControl<SelectableTextBlock>("TextDisplay")!;
+                if (!principal.Text!.Contains("report_reader") || !principal.Text.Contains("role") || grants.Bounds.Height < 180
+                    || !details.IsVisible || grants.GetVisualDescendants().OfType<TextBox>().Any())
+                    throw new InvalidOperationException("Principal display must name the selected role and fill its output area.");
+                var reader = grid.SelectedItem;
+                var writer = grid.ItemsSource!.OfType<DbUserInfo>().Single(u=>u.Name=="report_writer");
+                grid.SelectedItem = writer;
+                await Task.Delay(80);
+                if (!principal.Text!.Contains("report_writer") || !string.IsNullOrEmpty(grants.Text) || details.IsVisible
+                    || !grants.FindControl<TextBlock>("EmptyText")!.IsVisible || grants.Bounds.Height < 180)
+                    throw new InvalidOperationException("Selecting another role must immediately clear old grants, keep its identity and show the empty state.");
+                var button = security.GetVisualDescendants().OfType<Button>().Single(b=>Equals(b.Content,"查看权限"));
+                usersFixture.Gate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                await Task.Delay(80);
+                grid.SelectedItem = reader;
+                grid.SelectedItem = writer; // A→B→A must also invalidate an older query of the same row.
+                usersFixture.Gate.SetResult(("stale grants", null));
+                await Task.Delay(100);
+                if (!string.IsNullOrEmpty(grants.Text)) throw new InvalidOperationException("A stale grants query must not resurrect results after switching away and back.");
+                usersFixture.Gate = null;
+                grid.SelectedItem = reader;
+                button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                await Task.Delay(100);
+                if (grants.Text != "GRANT SELECT") throw new InvalidOperationException("Explicit fresh query must still show grants.");
+
             });
             File.WriteAllBytes(item.Database, []);
             await VerifySqlServerLoginMetadataAsync();
@@ -54,14 +83,130 @@ public static class P0SmokeHarness
             var diagnoseWindow = new DiagnoseWindow(diagnose);
             await Capture(diagnoseWindow, "diagnose-table",
                 () => diagnose.TableResults.Add(new TableDiagnoseResultItem("列", "main", "sample", "title", 7, "SELECT title FROM sample")),
-                () =>
+                async () =>
                 {
                     var grid = diagnoseWindow.GetVisualDescendants().OfType<DataGrid>().Single();
                     var cells = grid.GetVisualDescendants().OfType<TextBlock>().Select(text => text.Text).ToArray();
                     if (grid.Columns.Count != 7 || !cells.Contains("main.sample.title") || !cells.Contains("7"))
                         throw new InvalidOperationException("Diagnosis result columns did not render their bound values.");
-                    return Task.CompletedTask;
+                    diagnoseWindow.FindControl<TabControl>("MainTabs")!.SelectedIndex = 2;
+                    diagnose.Logs.Add("日志第一行");
+                    diagnose.Logs.Add("完整  日志\t第二行");
+                    await Task.Delay(100);
+                    var logs = diagnoseWindow.GetVisualDescendants().OfType<Controls.ReadOnlyLogList>().Single();
+                    if (!logs.IsHitTestVisible || logs.Bounds.Height < 100 || logs.ItemCount != 2)
+                        throw new InvalidOperationException("Operation logs must be a usable, full-height list.");
+                    logs.Selection.Select(1);
+                    await logs.CopyAsync(false);
+                    if (await diagnoseWindow.Clipboard!.TryGetTextAsync() != diagnose.Logs[1])
+                        throw new InvalidOperationException("Selected operation log must retain the exact text.");
+                    await logs.CopyAsync(true);
+                    if (await diagnoseWindow.Clipboard!.TryGetTextAsync() != string.Join(Environment.NewLine, diagnose.Logs))
+                        throw new InvalidOperationException("Copy all must preserve the exact log order and text.");
+                    diagnoseWindow.FindControl<TabControl>("MainTabs")!.SelectedIndex = 0;
+                    await Task.Delay(80);
                 });
+            // Open every database-menu child using the actual MainWindow click handler.
+            var menuSchema = new DefaultDbSchemaService(connections);
+            var menuVm = new MainWindowViewModel(menuSchema, connections, query, new DefaultDataEditService(connections),
+                new ObjectsExplorerViewModel(menuSchema), new QueryEditorViewModel(query));
+            var menuShell = new MainWindow { DataContext = menuVm };
+            menuShell.Show();
+            try
+            {
+                await Task.Delay(300);
+                var menu = menuShell.GetVisualDescendants().OfType<Menu>()
+                    .SelectMany(m => m.Items.OfType<MenuItem>()).Single(m => Equals(m.Header, "数据库"));
+                var expected = new[] { typeof(ConvertWindow), typeof(SchemaCompareWindow), typeof(DataCompareWindow), typeof(DiagnoseWindow),
+                    typeof(OptimizeWindow), typeof(DependencyWindow), typeof(StatisticWindow), typeof(IndexFragmentationWindow),
+                    typeof(BackupWindow), typeof(ExportWindow), typeof(ImportWindow) };
+                var children = menu.Items.OfType<MenuItem>().ToArray();
+                if (children.Length != expected.Length) throw new InvalidOperationException("Database menu coverage matrix is out of date.");
+                var desktop = (Application.Current?.ApplicationLifetime as global::Avalonia.Controls.ApplicationLifetimes.IClassicDesktopStyleApplicationLifetime)
+                    ?? throw new InvalidOperationException("Desktop lifetime missing.");
+                for (int i=0;i<children.Length;i++)
+                {
+                    children[i].RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+                    using var wait = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+                    Window? modal = null;
+                    while ((modal = desktop.Windows.FirstOrDefault(w => w.Owner == menuShell && w.IsVisible)) is null)
+                        await Task.Delay(30,wait.Token);
+                    if (modal.GetType() != expected[i]) throw new InvalidOperationException($"Wrong menu child {children[i].Header}: {modal.GetType().Name}.");
+                    Console.WriteLine($"Database menu: {children[i].Header} → {modal.GetType().Name}");
+                    modal.Close(); await Task.Delay(50);
+                }
+                var help = menuShell.GetVisualDescendants().OfType<Menu>()
+                    .SelectMany(m=>m.Items.OfType<MenuItem>()).Single(m=>Equals(m.Header,"帮助"));
+                foreach (var theme in new[] { global::Avalonia.Styling.ThemeVariant.Light, global::Avalonia.Styling.ThemeVariant.Dark })
+                {
+                    help.Items.OfType<MenuItem>().Single(m=>Equals(m.Header,"关于")).RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+                    await Task.Delay(150);
+                    var about = desktop.Windows.OfType<AboutWindow>().Single(w=>w.Owner==menuShell && w.IsVisible);
+                    about.RequestedThemeVariant=theme;
+                    try
+                    {
+                        await Task.Delay(100);
+                        var scroll=about.FindControl<ScrollViewer>("AboutScroll")!;
+                        var version=about.FindControl<SelectableTextBlock>("VersionText")!;
+                        if (version.Text?.StartsWith("v")!=true || scroll.Extent.Height>scroll.Viewport.Height+1)
+                            throw new InvalidOperationException($"About dialog must show actual version without normal-size overflow: extent {scroll.Extent}, viewport {scroll.Viewport}.");
+                        var copy=about.GetVisualDescendants().OfType<Button>().Single(b=>Equals(b.Content,"复制仓库地址"));
+                        copy.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                        await Task.Delay(100);
+                        if (await about.Clipboard!.TryGetTextAsync()!="https://github.com/liu4113231988/DatabaseManager")
+                            throw new InvalidOperationException("About repository URL copy failed.");
+                        using (var bitmap=new RenderTargetBitmap(new PixelSize((int)about.Bounds.Width,(int)about.Bounds.Height),new Vector(96,96)))
+                        {
+                            bitmap.Render(about);
+                            bitmap.Save(Path.Combine(output,$"about-{theme}.png"),new PngBitmapEncoderOptions());
+                        }
+                        about.Width=420; about.Height=320;
+                        await Task.Delay(130);
+                        if (scroll.Extent.Height <= scroll.Viewport.Height) throw new InvalidOperationException("Compact About window must retain scroll access to all content.");
+                        scroll.ScrollToEnd();
+                        await Task.Delay(60);
+                        if (scroll.Offset.Y<=0) throw new InvalidOperationException("Compact About window could not reach its final section.");
+                    }
+                    finally { about.Close(); }
+                }
+            }
+            finally { menuShell.Close(); }
+
+            // Actual selection and confirmation path: row selection must never mean all indexes.
+            var indexTarget = new ConnectionItem { Id="dbmenu-index-a", Name="索引夹具", DatabaseType="Postgres", Server="fixture-only", Database="db_a" };
+            var secondTarget = indexTarget.Clone(); secondTarget.Id="dbmenu-index-b"; secondTarget.Database="db_b";
+            var indexProfiles = new FixtureConnections(indexTarget, secondTarget);
+            var indexFixture = new MenuIndexFixture();
+            var indexVm = new IndexFragmentationViewModel(indexProfiles, indexFixture);
+            var indexWindow = new IndexFragmentationWindow(indexVm);
+            await Capture(indexWindow, "index-selection", verify: async () =>
+            {
+                indexWindow.FindControl<ComboBox>("ComboConnection")!.SelectedItem=indexTarget;
+                await indexVm.AnalyzeCommand.ExecuteAsync(null);
+                await Task.Delay(80);
+                var grid=indexWindow.GetVisualDescendants().OfType<DataGrid>().Single();
+                if (indexVm.Results.Count!=2 || indexVm.Results.Any(x=>x.IsSelected) || grid.GetVisualDescendants().OfType<CheckBox>().Count()<2)
+                    throw new InvalidOperationException("The index grid must expose actual checkboxes and no implicit bulk selection.");
+                grid.SelectedIndex=1; await Task.Delay(80);
+                if (indexVm.SelectedResult?.IndexName!="ix_second") throw new InvalidOperationException($"Grid selection not propagated: {indexVm.SelectedResult?.IndexName ?? "none"}");
+                var button=indexWindow.GetVisualDescendants().OfType<Button>().Single(b=>Equals(b.Content,"重建选中索引"));
+                if (!button.IsEnabled || button.Command is null || !button.Command.CanExecute(button.CommandParameter)) throw new InvalidOperationException("Rebuild button must have an active command.");
+                button.Command.Execute(button.CommandParameter);
+                await Task.Delay(150);
+                var desktop=Application.Current?.ApplicationLifetime as global::Avalonia.Controls.ApplicationLifetimes.IClassicDesktopStyleApplicationLifetime;
+                var confirm=desktop!.Windows.SingleOrDefault(w=>w.Title=="确认索引整理") ?? throw new InvalidOperationException($"Index confirmation not shown: {indexVm.StatusMessage}, busy={indexVm.IsBusy}, selection={indexVm.SelectedResult?.IndexName ?? "none"}");
+                var text=string.Join("\n",confirm.GetVisualDescendants().OfType<TextBlock>().Select(b=>b.Text));
+                if (!text.Contains("ix_second") || text.Contains("ix_first")) throw new InvalidOperationException("Confirmation must name only the selected index.");
+                confirm.GetVisualDescendants().OfType<Button>().Single(b=>Equals(b.Content,"是")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                await Task.Delay(100);
+                if (!indexFixture.Rebuilt.SequenceEqual(new[]{"ix_second"}) || indexVm.Results.Count!=0)
+                    throw new InvalidOperationException("Only the selected row may be rebuilt, followed by invalidation.");
+                await indexVm.AnalyzeCommand.ExecuteAsync(null);
+                indexWindow.FindControl<ComboBox>("ComboConnection")!.SelectedItem=secondTarget;
+                await indexVm.RebuildCommand.ExecuteAsync(null);
+                if (indexVm.Results.Count!=0 || indexFixture.Rebuilt.Count!=1)
+                    throw new InvalidOperationException("Switching databases must invalidate all old index rows.");
+            });
             await SqlCompletionSmokeChecks.RunAsync(output);
             var templateVm = new TemplateManagerViewModel(new DatabaseManager.AppCore.Templating.DefaultTemplateStore(), new DatabaseManager.AppCore.Templating.TemplateEngine());
             await Capture(new TemplateManagerWindow(templateVm), "sql-template-manager", null, async () =>
@@ -83,6 +228,121 @@ public static class P0SmokeHarness
                 await Task.Delay(100);
             });
             await query.ExecuteAsync(item.Name, "CREATE TABLE sample(id INTEGER PRIMARY KEY, title TEXT, payload BLOB); INSERT INTO sample VALUES(1,'测试文本',X'0102');");
+            var metadata = new SearchViewModel(new DefaultDbSchemaService(connections));
+            metadata.SetConnections([item.Name], item.Name, item.Database);
+            var searchWindow = new SearchWindow(metadata);
+            await Capture(searchWindow, "metadata-search", verify: async () =>
+            {
+                var grid = searchWindow.FindControl<DataGrid>("ResultsGrid")!;
+                var box = searchWindow.FindControl<TextBox>("TxtKeyword")!;
+                var generate = searchWindow.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "生成 SELECT"));
+                box.Text = "sample";
+                await metadata.SearchCommand.ExecuteAsync(null);
+                grid.SelectedItem = metadata.Results.Single(h => h.Kind == SearchObjectKind.Table);
+                await Task.Delay(50);
+                if (!generate.IsEffectivelyEnabled) throw new InvalidOperationException("Selected current table must enable SELECT.");
+                box.Text = "different";
+                await Task.Delay(50);
+                if (generate.IsEffectivelyEnabled || grid.SelectedItem != null || metadata.Results.Count != 0)
+                    throw new InvalidOperationException("Editing the actual keyword box must clear the actionable result.");
+            });
+
+            foreach (var theme in new[] { global::Avalonia.Styling.ThemeVariant.Light, global::Avalonia.Styling.ThemeVariant.Dark })
+            {
+                var taskService = new DefaultTaskCenterService();
+                await Capture(new TaskCenterWindow(new TaskCenterViewModel(taskService)) { RequestedThemeVariant = theme }, $"task-center-{theme}-empty");
+                // Each production window receives a new transient view model. Do not
+                // share a two-way selection binding with the previously closed window.
+                var taskView = new TaskCenterViewModel(taskService);
+                var taskWindow = new TaskCenterWindow(taskView) { RequestedThemeVariant = theme };
+                await Capture(taskWindow, $"task-center-{theme}-live", verify: async () =>
+                {
+                    var log = taskWindow.FindControl<Controls.ReadOnlyTextView>("LiveLogPanel")!.FindControl<SelectableTextBlock>("TextDisplay")!;
+                    var empty = taskWindow.FindControl<Controls.ReadOnlyTextView>("LiveLogPanel")!.FindControl<TextBlock>("EmptyText")!;
+                    var panel = taskWindow.FindControl<Controls.ReadOnlyTextView>("LiveLogPanel")!;
+                    var scroll = panel.FindControl<ScrollViewer>("TextScroll")!;
+                    var grid = taskWindow.GetVisualDescendants().OfType<DataGrid>().First(g => ReferenceEquals(g.ItemsSource, taskView.Runs));
+                    if (panel.Bounds.Height < 120 || scroll.Bounds.Height < 100 || !empty.IsVisible || log.IsVisible
+                        || panel.GetVisualDescendants().OfType<TextBox>().Any())
+                        throw new InvalidOperationException("Empty log must fill the panel, without a focused input control.");
+                    var run = taskService.Register("UI monitor", "smoke");
+                    var other = taskService.Register("Second monitor", "smoke");
+                    try
+                    {
+                        await Task.Delay(100); // Wait for the actual registered rows to materialize before selecting.
+                        grid.SelectedItem = run;
+                        await Task.Delay(100);
+                        if (!ReferenceEquals(taskView.SelectedRun, run))
+                            throw new InvalidOperationException($"Actual task row selection did not bind: grid={(grid.SelectedItem as TaskRun)?.Title}, rows={taskView.Runs.Count}, source count={taskService.Runs.Count}.");
+                        run.Report("UI progress sentinel\r\n缩进  保真\t完成");
+                        await Task.Run(() =>
+                        {
+                            for (int i = 0; i < 1000; i++) run.Report($"burst-{i:D4}");
+                            run.Report(new string('x', 220));
+                            run.Report("中文  \t保真\r\n下一行");
+                        });
+                        await Task.Delay(150);
+                        if (!log.IsVisible || empty.IsVisible || log.Text != run.DisplayLogText
+                            || log.Text.Contains("burst-0000") || !log.Text.Contains("burst-0999")
+                            || scroll.Extent.Width <= scroll.Viewport.Width || scroll.Extent.Height <= scroll.Viewport.Height)
+                            throw new InvalidOperationException($"Live log viewport: shown={log.IsVisible}, empty={empty.IsVisible}, selection={taskView.SelectedRun?.Title}, length={log.Text?.Length}/{run.DisplayLogText.Length}, equals={log.Text==run.DisplayLogText}, old={log.Text?.Contains("burst-0000")}, newest={log.Text?.Contains("burst-0999")}, extent={scroll.Extent}, viewport={scroll.Viewport}, wrap={log.TextWrapping}, horizontal={scroll.HorizontalScrollBarVisibility}");
+                        // Select and copy through the real selectable control; input cannot mutate its source.
+                        log.Focus();
+                        log.SelectAll();
+                        if (log.SelectedText != run.DisplayLogText) throw new InvalidOperationException("Selectable log must retain the exact text.");
+                        log.Copy();
+                        await Task.Delay(100);
+                        if (await taskWindow.Clipboard!.TryGetTextAsync() != run.DisplayLogText)
+                            throw new InvalidOperationException("Copied task log must preserve original text.");
+                        log.RaiseEvent(new global::Avalonia.Input.TextInputEventArgs
+                        {
+                            RoutedEvent = global::Avalonia.Input.InputElement.TextInputEvent,
+                            Text = "not editable",
+                        });
+                        if (log.Text != run.DisplayLogText) throw new InvalidOperationException("Log content must not accept typed input.");
+                        grid.SelectedItem = other;
+                        await Task.Delay(100);
+                        run.Report("unselected update");
+                        other.Report("current log sentinel");
+                        await Task.Delay(100);
+                        if (log.Text != other.DisplayLogText || log.Text.Contains("unselected update"))
+                            throw new InvalidOperationException("Task switches must show only the new selection.");
+                        grid.SelectedItem = null;
+                        await Task.Delay(100);
+                        if (log.IsVisible || !empty.IsVisible || !string.IsNullOrEmpty(log.Text))
+                            throw new InvalidOperationException("Clearing selection must not retain the previous task log.");
+                        grid.SelectedItem = other;
+                        await Task.Delay(100);
+
+                        // The historical tab uses the identical presentation and also keeps empty logs distinguishable.
+                        var history = new TaskHistoryEntry { Title = "History fixture", Logs = ["历史日志", "  line\t2"] };
+                        var noLog = new TaskHistoryEntry { Title = "Empty history fixture" };
+                        taskView.History.Add(history);
+                        taskView.History.Add(noLog);
+                        taskView.HasHistory = true;
+                        taskWindow.FindControl<TabControl>("TaskTabs")!.SelectedIndex = 1;
+                        await Task.Delay(120);
+                        var historical = taskWindow.FindControl<Controls.ReadOnlyTextView>("HistoryLogPanel")!.FindControl<SelectableTextBlock>("TextDisplay")!;
+                        var historyEmpty = taskWindow.FindControl<Controls.ReadOnlyTextView>("HistoryLogPanel")!.FindControl<TextBlock>("EmptyText")!;
+                        var historyGrid = taskWindow.GetVisualDescendants().OfType<DataGrid>().Single(g => ReferenceEquals(g.ItemsSource, taskView.History));
+                        historyGrid.SelectedItem = history;
+                        await Task.Delay(100);
+                        if (!historical.IsVisible || historyEmpty.IsVisible || historical.Text != history.LogText)
+                            throw new InvalidOperationException("History log must display the exact selected entry.");
+                        historical.Focus(); historical.SelectAll(); historical.Copy();
+                        await Task.Delay(100);
+                        if (await taskWindow.Clipboard!.TryGetTextAsync() != history.LogText)
+                            throw new InvalidOperationException("History log must remain copyable.");
+                        historyGrid.SelectedItem = noLog;
+                        await Task.Delay(100);
+                        if (historical.IsVisible || !historyEmpty.IsVisible || !string.IsNullOrEmpty(historical.Text))
+                            throw new InvalidOperationException("History without logs must show its empty state.");
+                        taskWindow.FindControl<TabControl>("TaskTabs")!.SelectedIndex = 0;
+                        await Task.Delay(100);
+                    }
+                    finally { run.Cts.Dispose(); other.Cts.Dispose(); }
+                });
+            }
             var documentConnections = new FixtureConnections(item) { ReadGate = new() };
             var documentVm = new ColumnDocumentationViewModel(documentConnections, new DefaultColumnDocumentationService());
             var documentWindow = new ColumnDocumentationWindow(documentVm);
@@ -120,7 +380,19 @@ public static class P0SmokeHarness
                 || gridProbe.Columns.Any(c => c is not DataGridTemplateColumn))
                 throw new InvalidOperationException("Result grid must use reflection-free template columns.");
             await Capture(new RecordEditorWindow(tab, tab.Rows[0], item), "record");
-            await Capture(new ResultCompareWindow(tab.ResultSnapshots.ToArray()), "compare");
+            var compare = new ResultCompareWindow(tab.ResultSnapshots.ToArray());
+            await Capture(compare, "compare", verify: () =>
+            {
+                foreach (var grid in compare.GetVisualDescendants().OfType<DataGrid>())
+                {
+                    var source = (System.Collections.IList)grid.ItemsSource!;
+                    var first = source[0];
+                    grid.SelectedItem = first;
+                    if (source.IndexOf(first) != 0 || !ReferenceEquals(grid.SelectedItem, first))
+                        throw new InvalidOperationException("Snapshot comparison must support stable row selection.");
+                }
+                return Task.CompletedTask;
+            });
             var conflictFixture = await query.ExecuteStandaloneAsync(item,
                 "CREATE TABLE conflict_smoke(id INTEGER PRIMARY KEY, note TEXT, nullable_text TEXT);"
                 + " INSERT INTO conflict_smoke VALUES (1,'original',NULL),(2,'delete-only','');");
@@ -147,6 +419,7 @@ public static class P0SmokeHarness
             if (conflictTab.HasPendingChanges || savedRows.Rows.Count != 1 || savedRows.Rows[0][0] != "original")
                 throw new InvalidOperationException("A delete-only save must remove its row without committing the earlier stale edit.");
             await CaptureResultAreaAsync();
+            await ResultReadabilityChecks.RunAsync(item, connections, query, output);
             var server = new ConnectionItem { Id = "postgres-profile", Name = "数据库切换测试", DatabaseType = "Postgres", Database = "app_db", Group = "生产环境" };
             var serverConnections = new FixtureConnections(server, item) { ReadGate = new() };
             var serverQuery = new DefaultQueryService(serverConnections);
@@ -310,13 +583,76 @@ public static class P0SmokeHarness
             {
                 JsonText = "{\"name\":\"orders\",\"columns\":[{\"id\":1,\"nullable\":false}]}",
             };
-            jsonVm.FormatCommand.Execute(null);
-            jsonVm.BuildTreeCommand.Execute(null);
+            await jsonVm.FormatCommand.ExecuteAsync(null);
+            await jsonVm.BuildTreeCommand.ExecuteAsync(null);
             if (jsonVm.TreeNodes.Count != 1 || jsonVm.TreeNodes[0].Children.Count != 2
                 || jsonVm.TreeNodes[0].Children[1].Children.Count != 1
                 || jsonVm.TreeNodes[0].Children[1].Children[0].Children.Count != 2
                 || jsonVm.StatusMessage != "已加载 JSON 树。")
                 throw new InvalidOperationException("JSON viewer must build the tree with source-generated JSON APIs.");
+            foreach (var theme in new[] {global::Avalonia.Styling.ThemeVariant.Light,global::Avalonia.Styling.ThemeVariant.Dark})
+            {
+                var sampleJson = "{\"value\":\"line\\nnext\\t" + new string('x', 400) + "\"}";
+                var viewerVm = new JsonViewerViewModel { JsonText=sampleJson };
+                var viewer = new JsonViewerWindow(viewerVm) { Width=640, Height=460, RequestedThemeVariant=theme };
+                await Capture(viewer,$"json-detail-{theme}",verify:async()=>
+                {
+                    var input=viewer.FindControl<TextBox>("JsonInput")!;
+                    var tree=viewer.FindControl<TreeView>("JsonTree")!;
+                    var detail=viewer.FindControl<Controls.ReadOnlyTextView>("JsonDetail")!;
+                    if (input.IsReadOnly || input.Bounds.Height>400 || input.Bounds.Height<120 ||
+                        input.GetVisualAncestors().OfType<ScrollViewer>().Any())
+                        throw new InvalidOperationException("JSON editor must fill the available space, remain editable, and have only its own scroll surface.");
+                    await viewerVm.BuildTreeCommand.ExecuteAsync(null);
+                    await Task.Delay(100);
+                    var leaf=viewerVm.TreeNodes.Single().Children.Single();
+                    tree.GetVisualDescendants().OfType<TreeViewItem>().First().IsExpanded=true;
+                    await Task.Delay(80);
+                    tree.SelectedItem=leaf;
+                    await Task.Delay(100);
+                    if (leaf.DisplayText.Length>130 || !leaf.ValueText.Contains("\\n") || detail.Text?.Contains(leaf.ValueText)!=true)
+                        throw new InvalidOperationException($"Long JSON detail failed: preview={leaf.DisplayText.Length}, rawLength={leaf.ValueText.Length}, selected={viewerVm.SelectedNode?.Name}, detailLength={detail.Text?.Length}");
+                    input.Text="{\"new\":true}";
+                    await Task.Delay(100);
+                    if (viewerVm.JsonText!=input.Text || viewerVm.TreeNodes.Count!=0 || !string.IsNullOrEmpty(detail.Text))
+                        throw new InvalidOperationException("Changing editable source must clear the old tree and detail.");
+                    input.Text=sampleJson; await viewerVm.BuildTreeCommand.ExecuteAsync(null);
+                    await Task.Delay(100); tree.GetVisualDescendants().OfType<TreeViewItem>().First().IsExpanded=true;
+                    await Task.Delay(80); tree.SelectedItem=viewerVm.TreeNodes.Single().Children.Single();
+                    await Task.Delay(80);
+                });
+            }
+            using (var raster=new SkiaSharp.SKBitmap(8,6))
+            {
+                raster.Erase(SkiaSharp.SKColors.CornflowerBlue);
+                using var skImage=SkiaSharp.SKImage.FromBitmap(raster);
+                using var png=skImage.Encode(SkiaSharp.SKEncodedImageFormat.Png,100);
+                string hex=Convert.ToHexString(png.ToArray());
+                var imageVm=new ImageViewerViewModel {HexText=string.Join(" \r\n",Enumerable.Range(0,hex.Length/2).Select(i=>hex.Substring(i*2,2)))};
+                var imageWindow=new ImageViewerWindow(imageVm) {Width=560,Height=460};
+                await Capture(imageWindow,"blob-image-preview",verify:async()=>
+                {
+                    var input=imageWindow.FindControl<TextBox>("HexInput")!;
+                    var shown=imageWindow.FindControl<Image>("PreviewImage")!;
+                    if (input.IsReadOnly || input.Bounds.Height < 125 || input.GetVisualAncestors().OfType<ScrollViewer>().Any())
+                        throw new InvalidOperationException($"Hex editor must fill its panel, remain editable and have no outer scroller: height={input.Bounds.Height}.");
+                    await imageVm.ViewImageCommand.ExecuteAsync(null);
+                    for(int i=0;i<100 && shown.Source is null;i++) await Task.Delay(20);
+                    if (shown.Source is not Bitmap {PixelSize.Width:8,PixelSize.Height:6} || imageVm.DetectedExtension!="png")
+                        throw new InvalidOperationException($"Hex data with whitespace and no prefix must display an actual image: {imageVm.StatusMessage}");
+                    input.Text="0x89504e470d0a1a0a";
+                    await Task.Delay(60);
+                    if (shown.Source is not null || imageVm.ImageBytes is not null)
+                        throw new InvalidOperationException("Editing hex input must clear the prior image.");
+                    await imageVm.ViewImageCommand.ExecuteAsync(null);
+                    for(int i=0;i<100 && !imageVm.StatusMessage.StartsWith("预览失败");i++) await Task.Delay(20);
+                    if (shown.Source is not null || !imageVm.StatusMessage.StartsWith("预览失败"))
+                        throw new InvalidOperationException("Truncated image cannot report successful preview.");
+                    input.Text="0x"+hex; await imageVm.ViewImageCommand.ExecuteAsync(null);
+                    for(int i=0;i<100 && shown.Source is null;i++) await Task.Delay(20);
+                    if (shown.Source is null) throw new InvalidOperationException("Prefixed hex preview failed.");
+                });
+            }
             var connect = new ConnectWindow(new ConnectionManagerViewModel(connections), new ConnectionItem { DatabaseType = "Postgres", Name = "SSH 测试", Server = "db.internal", Port = "5432", Ssh = new() { Enabled = true, Host = "bastion.example", UserName = "developer" } });
             connect.Height = 980;
             await Capture(connect, "ssh", () => { foreach (var expander in connect.GetVisualDescendants().OfType<Expander>()) expander.IsExpanded = true; });
@@ -379,7 +715,8 @@ public static class P0SmokeHarness
                 await Task.Delay(200);
                 window.FindControl<TextBox>("TxtName")!.Text = "更新计划";
                 ClickSchedule("重新绑定步骤连接");
-                var desktop = (global::Avalonia.Controls.ApplicationLifetimes.IClassicDesktopStyleApplicationLifetime)Application.Current!.ApplicationLifetime!;
+                if (Application.Current?.ApplicationLifetime is not global::Avalonia.Controls.ApplicationLifetimes.IClassicDesktopStyleApplicationLifetime desktop)
+                    throw new InvalidOperationException("UI smoke requires a classic desktop lifetime.");
                 var binding = desktop.Windows.Single(w => w.Title == "重新绑定步骤连接");
                 var bindingSource = binding.GetVisualDescendants().OfType<ComboBox>().Single();
                 if (bindingSource.SelectedItem is not null)
@@ -401,6 +738,13 @@ public static class P0SmokeHarness
                 ClickSchedule("编辑");
                 await Task.Delay(100);
                 window.FindControl<TextBox>("TxtName")!.Text = "未保存的改名";
+                window.FindControl<ComboBox>("ComboScheduleKind")!.SelectedIndex = 1;
+                var interval = window.FindControl<TextBox>("TxtIntervalMinutes")!;
+                interval.Text = "0"; ClickSchedule("保存");
+                if (schedule.GetAll().Single().Name != "更新计划" || interval.Text != "0" ||
+                    !window.FindControl<TextBlock>("TxtSummary")!.Text!.Contains("无有效"))
+                    throw new InvalidOperationException("Invalid interval must keep the form and not replace the schedule.");
+                interval.Text = "10";
                 File.Move(scheduleFile, heldScheduleFile);
                 Directory.CreateDirectory(scheduleFile);
                 try
@@ -710,18 +1054,19 @@ public static class P0SmokeHarness
 
     private sealed class FixtureUsers : DefaultDbUserService, IDbUserService
     {
+        internal TaskCompletionSource<(string, string?)>? Gate;
         Task<(List<DbUserInfo>, string?)> IDbUserService.GetUsersAsync(ConnectionItem connection, CancellationToken cancellationToken, string? databaseName, DbPrincipalKind principalKind)
         {
             if (Dispatcher.UIThread.CheckAccess() || connection.Id != "reports-profile" || databaseName != "reports" || principalKind != DbPrincipalKind.Role)
                 throw new InvalidOperationException("Principal queries must use the tree scope and run off the UI thread.");
-            return Task.FromResult<(List<DbUserInfo>, string?)>(([new() { Name = "report_reader", Kind = "role" }], null));
+            return Task.FromResult<(List<DbUserInfo>, string?)>(([new() { Name = "report_reader", Kind = "role" }, new() { Name = "report_writer", Kind = "role" }], null));
         }
 
         Task<(string, string?)> IDbUserService.GetGrantsAsync(ConnectionItem connection, string userName, string? host, CancellationToken cancellationToken, string? databaseName)
         {
-            if (Dispatcher.UIThread.CheckAccess() || databaseName != "reports" || userName != "report_reader")
+            if (Dispatcher.UIThread.CheckAccess() || databaseName != "reports" || userName is not ("report_reader" or "report_writer"))
                 throw new InvalidOperationException("Grant queries must use the selected principal and run off the UI thread.");
-            return Task.FromResult<(string, string?)>(("GRANT SELECT", null));
+            return Gate?.Task ?? Task.FromResult<(string, string?)>(("GRANT SELECT", null));
         }
     }
 
@@ -731,6 +1076,17 @@ public static class P0SmokeHarness
         {
             Columns = new[] { "QUERY PLAN" }, Rows = new[] { new[] { "[{\"Plan\":{\"Node Type\":\"Index Scan\",\"Relation Name\":\"sample\",\"Total Cost\":8.2,\"Actual Total Time\":0.03}}]" } },
         });
+    }
+    private sealed class MenuIndexFixture : IIndexFragmentationService
+    {
+        public List<string> Rebuilt { get; } = [];
+        public Task<IReadOnlyList<IndexFragmentationItem>> GetIndexFragmentationsAsync(ConnectionItem c, IProgress<string>? p=null,CancellationToken ct=default)
+            => Task.FromResult<IReadOnlyList<IndexFragmentationItem>>([new(new DatabaseManager.Core.Model.IndexFragmentation{Schema="main",TableName="sample",IndexName="ix_first"},c.Database),new(new DatabaseManager.Core.Model.IndexFragmentation{Schema="main",TableName="sample",IndexName="ix_second"},c.Database)]);
+        public Task<IReadOnlyList<IndexRebuildResult>> RebuildIndexesAsync(ConnectionItem c,IReadOnlyList<IndexFragmentationItem> rows,CancellationToken ct=default)
+        {
+            Rebuilt.AddRange(rows.Select(r=>r.IndexName));
+            return Task.FromResult<IReadOnlyList<IndexRebuildResult>>(rows.Select(r=>new IndexRebuildResult(r.Schema,r.TableName,r.IndexName,true,"fixture")).ToArray());
+        }
     }
     private sealed class FixtureConnections(ConnectionItem item, params ConnectionItem[] otherItems) : IDbConnectionService
     {
@@ -742,7 +1098,7 @@ public static class P0SmokeHarness
             return [.. otherItems, item];
         }
         public IReadOnlyList<ConnectionItem> GetConnections(string type) => GetConnections();
-        public ConnectionItem? GetConnectionById(string id) => item;
+        public ConnectionItem? GetConnectionById(string id) => new[]{item}.Concat(otherItems).FirstOrDefault(c=>c.Id==id);
         public async Task<IReadOnlyList<ConnectionItem>> GetConnectionsAsync(CancellationToken cancellationToken = default)
         {
             if (ReadGate is not null)

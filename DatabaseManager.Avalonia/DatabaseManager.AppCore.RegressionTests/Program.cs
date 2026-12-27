@@ -162,6 +162,7 @@ static class Program
 
     private static int Main()
     {
+        if (Environment.GetEnvironmentVariable("DBM_TEST_DATABASE_MENU_ONLY") == "1") { DatabaseMenuChecks.RunAsync().GetAwaiter().GetResult(); return 0; }
         if (Environment.GetEnvironmentVariable("DBM_TEST_TRANSLATION_ONLY") == "1")
         {
             TranslationChecks.Run();
@@ -177,7 +178,9 @@ static class Program
             && File.Exists(Path.Combine(PathHelper.GetAssemblyFolder(), "Config", "FunctionMapping.xml")),
             "Shared configuration must resolve from an absolute assembly path on every platform.");
         SqlCompletionChecks.Run();
+        SqlCompletionHardeningChecks.RunAsync().GetAwaiter().GetResult();
         TemplateManagerChecks.Run();
+        QueryHistoryChecks.RunAsync().GetAwaiter().GetResult();
         TemplateExternalizationChecks.Run();
         KingbaseStageEFChecks.RunAsync().GetAwaiter().GetResult();
         DbPrincipalChecks.Run();
@@ -230,9 +233,11 @@ static class Program
         ObjectTreeFilterPerformanceChecks.Run();
         SecondaryPerformanceChecks.RunAsync().GetAwaiter().GetResult();
         P0FeatureChecks.RunAsync().GetAwaiter().GetResult();
+        DatabaseMenuChecks.RunAsync().GetAwaiter().GetResult();
         TransferOutcomeChecks.RunAsync().GetAwaiter().GetResult();
         ImportMappingChecks.RunAsync().GetAwaiter().GetResult();
         RowEditConcurrencyChecks.RunAsync().GetAwaiter().GetResult();
+        WriteSafetyChecks.RunStructuralPreviewAsync().GetAwaiter().GetResult();
         DataCompareContextChecks.RunAsync().GetAwaiter().GetResult();
         DataCompareSqlChecks.RunAsync().GetAwaiter().GetResult();
         TaskOutcomeChecks.RunAsync().GetAwaiter().GetResult();

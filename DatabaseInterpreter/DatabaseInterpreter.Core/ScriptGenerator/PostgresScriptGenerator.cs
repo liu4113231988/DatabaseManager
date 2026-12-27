@@ -584,6 +584,22 @@ CREATE TABLE {this.NotCreateIfExistsClause} {quotedTableName}(
 
         private string GetDropSql(string typeName, DatabaseObject dbObject)
         {
+            if (this.dbInterpreter.Option.RestrictSchemaSyncDrops)
+            {
+                string name = this.GetQuotedDbObjectNameWithSchema(dbObject);
+                if (dbObject is TableTrigger trigger)
+                {
+                    if (string.IsNullOrEmpty(trigger.TableName)) throw new NotSupportedException("缺少触发器所属表。");
+                    name = this.GetQuotedString(trigger.Name) + " ON " + this.GetQuotedDbObjectNameWithSchema(trigger.Schema, trigger.TableName);
+                }
+                if (dbObject is Function or Procedure)
+                {
+                    var signature = ((ScriptDbObject)dbObject).IdentitySignature;
+                    if (signature == null) throw new NotSupportedException("缺少例程签名，无法安全定位要删除的重载。");
+                    name += "(" + signature + ")";
+                }
+                return $"DROP {typeName.ToUpperInvariant()} IF EXISTS {name} RESTRICT;";
+            }
             string cascadeOption = (typeName == nameof(Table) || typeName == nameof(View) || typeName == nameof(Function)
                 || typeName == nameof(Procedure)) ? " CASCADE" : "";
 
