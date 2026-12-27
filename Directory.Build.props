@@ -12,6 +12,16 @@
     <DefineConstants>$(DefineConstants);DATABASE_MANAGER_AOT</DefineConstants>
   </PropertyGroup>
 
+  <!--
+    共享核心库（DatabaseInterpreter / DatabaseConverter / DatabaseManager）未列入
+    DatabaseManager.Avalonia.sln 的项目配置映射。解决方案构建时 MSBuild 默认会清除
+    父配置，并对这些传递项目引用回退到 Debug，导致 Release 输出目录携带 Debug 版
+    核心程序集。保留父配置传递，使传递依赖与顶层构建配置保持一致。
+  -->
+  <PropertyGroup>
+    <ShouldUnsetParentConfigurationAndPlatform>false</ShouldUnsetParentConfigurationAndPlatform>
+  </PropertyGroup>
+
   <PropertyGroup>
     <!-- 关闭 build 阶段 PDB 生成：避免 bin/Output 下出现 .pdb -->
     <DebugType Condition="'$(Configuration)' == 'Release'">none</DebugType>
