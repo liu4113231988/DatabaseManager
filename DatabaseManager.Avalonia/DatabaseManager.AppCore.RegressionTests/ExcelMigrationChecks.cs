@@ -25,16 +25,16 @@ internal static class ExcelMigrationChecks
             writer.Write(table);
             var data = Read(path);
             Check(data.HeaderColumns.SequenceEqual(new[] { " id ", "text" }), "Excel headers must retain surrounding spaces.");
-            Check((string)data.Data[1][0] == "9007199254740993" && (string)data.Data[1][1] == "=1+2",
+            Check(Convert.ToString(data.Data[1][0]) == "9007199254740993" && Convert.ToString(data.Data[1][1]) == "=1+2",
                 "Long identifiers and formula-looking text must not lose precision or become formulas.");
-            Check((string)data.Data[2][1] == (string)table.Rows[1][1], "Unicode, quotes, XML characters and newlines must survive export.");
+            Check(Convert.ToString(data.Data[2][1]) == Convert.ToString(table.Rows[1][1]), "Unicode, quotes, XML characters and newlines must survive export.");
             var preview = new DatabaseManager.AppCore.Services.DefaultExportImportService(null!).PreviewFileAsync(path).GetAwaiter().GetResult();
             Check(preview.IsSuccess && preview.TotalRows == 2 && preview.SampleRows[0][0] == "9007199254740993",
                 "The application's import preview must use the new XLSX reader without changing long identifiers.");
             using (var book = SpreadsheetDocument.Open(path, false))
             {
-                var cell = book.WorkbookPart!.WorksheetParts.First().Worksheet.Descendants<S.Cell>().Single(c => c.CellReference == "B2");
-                Check(cell.DataType == S.CellValues.String || cell.DataType == S.CellValues.InlineString,
+                var cell = book.WorkbookPart!.WorksheetParts.First().Worksheet!.Descendants<S.Cell>().Single(c => c.CellReference == "B2");
+                Check(cell.DataType?.Value == S.CellValues.String || cell.DataType?.Value == S.CellValues.InlineString,
                     "Text beginning with '=' must be stored as text.");
             }
 
@@ -70,11 +70,11 @@ internal static class ExcelMigrationChecks
             using (var book = SpreadsheetDocument.Open(path, false))
             {
                 var part = book.WorkbookPart!.WorksheetParts.First();
-                var notes = part.WorksheetCommentsPart!.Comments.CommentList!.Elements<S.Comment>().ToDictionary(c => c.Reference!.Value!);
+                var notes = part.WorksheetCommentsPart!.Comments!.CommentList!.Elements<S.Comment>().ToDictionary(c => c.Reference!.Value!);
                 Check(notes["A2"].InnerText == "cell note" && notes["B2"].InnerText == "row note" && notes["C2"].InnerText == "row note",
                     "Cell and row notes must remain available, including on null cells.");
-                var row = part.Worksheet.Descendants<S.Row>().Single(r => r.RowIndex == 2U);
-                var styles = book.WorkbookPart.WorkbookStylesPart!.Stylesheet;
+                var row = part.Worksheet!.Descendants<S.Row>().Single(r => r.RowIndex?.Value == 2U);
+                var styles = book.WorkbookPart.WorkbookStylesPart!.Stylesheet!;
                 var red = styles.CellFormats!.Elements<S.CellFormat>().ElementAt((int)row.Elements<S.Cell>().First().StyleIndex!.Value);
                 var bold = styles.CellFormats.Elements<S.CellFormat>().ElementAt((int)row.Elements<S.Cell>().ElementAt(1).StyleIndex!.Value);
                 Check(styles.Fills!.Elements<S.Fill>().ElementAt((int)red.FillId!.Value).PatternFill!.ForegroundColor!.Rgb == "FFFF0000"
@@ -103,7 +103,7 @@ internal static class ExcelMigrationChecks
             using (var book = SpreadsheetDocument.Open(path, false))
             {
                 var part = book.WorkbookPart!.WorksheetParts.First();
-                Check(part.WorksheetCommentsPart!.Comments.CommentList!.Elements<S.Comment>().Single().Reference == "XFD2",
+                Check(part.WorksheetCommentsPart!.Comments!.CommentList!.Elements<S.Comment>().Single().Reference == "XFD2",
                     "Annotation column references must handle the final Excel column.");
                 using var drawing = part.VmlDrawingParts.Single().GetStream();
                 var xml = System.Xml.Linq.XDocument.Load(drawing);
@@ -132,9 +132,9 @@ internal static class ExcelMigrationChecks
             }
             data = Read(path);
             var nonempty = data.Data.Values.Where(row => row[0] is not null).ToArray();
-            Check(data.Data.Count == 4 && nonempty.Select(row => (string)row[2]).SequenceEqual(new[] { "sheet 0", "sheet 1" })
-                && data.HeaderColumns.Length == 27 && data.HeaderColumns[1] == "" && data.HeaderColumns[2] == "name"
-                && data.HeaderColumns[26] == "wide" && nonempty.All(row => (string)row[26] == "column AA"),
+            Check(data.Data.Count == 4 && nonempty.Select(row => Convert.ToString(row[2]) ?? string.Empty).SequenceEqual(new[] { "sheet 0", "sheet 1" })
+                && data.HeaderColumns!.Length == 27 && data.HeaderColumns[1] == "" && data.HeaderColumns[2] == "name"
+                && data.HeaderColumns[26] == "wide" && nonempty.All(row => Convert.ToString(row[26]) == "column AA"),
                 "Sheets must merge without row-key collisions and preserve sparse columns and null records.");
             Check(Read(path, true).Data.Count == 0, "Header preview must not load data rows.");
             string mismatch = Path.Combine(folder, "mismatched.xlsx");
@@ -142,7 +142,7 @@ internal static class ExcelMigrationChecks
             using (var book = SpreadsheetDocument.Open(mismatch, true))
             {
                 var page = book.WorkbookPart!.WorksheetParts.Last();
-                page.Worksheet.Descendants<S.Cell>().First().InlineString = new S.InlineString(new S.Text("other_schema"));
+                page.Worksheet!.Descendants<S.Cell>().First().InlineString = new S.InlineString(new S.Text("other_schema"));
                 page.Worksheet.Save();
             }
             rejected = false;

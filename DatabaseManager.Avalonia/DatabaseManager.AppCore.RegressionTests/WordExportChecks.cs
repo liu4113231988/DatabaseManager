@@ -37,7 +37,7 @@ internal static class WordExportChecks
             {
                 var errors = new OpenXmlValidator().Validate(document).ToArray();
                 Check(errors.Length == 0, "Word output must pass schema validation: " + string.Join("; ", errors.Select(e => e.Description)));
-                var content = document.MainDocumentPart!.Document.Body!;
+                var content = document.MainDocumentPart!.Document!.Body!;
                 Check(content.InnerText.Contains("表一<&>(备注 & <tag>)") && content.InnerText.Contains(" <&> 中文 "),
                     "Titles, comments, XML characters, Unicode and significant spaces must retain their text.");
                 Check(content.Elements<W.Paragraph>().First().Elements<W.Run>().First().RunProperties!.Bold is not null,
@@ -47,10 +47,10 @@ internal static class WordExportChecks
                     "Word export must preserve multiple sections and empty tables with headers.");
                 var header = tables[0].Elements<W.TableRow>().First().Elements<W.TableCell>().First();
                 Check(header.TableCellProperties!.Shading!.Fill == "336699"
-                    && header.TableCellProperties.TableCellVerticalAlignment!.Val == W.TableVerticalAlignmentValues.Center,
+                    && header.TableCellProperties.TableCellVerticalAlignment!.Val?.Value == W.TableVerticalAlignmentValues.Center,
                     "Header background and vertical alignment must survive migration.");
                 var paragraph = header.GetFirstChild<W.Paragraph>()!;
-                Check(paragraph.ParagraphProperties!.Justification!.Val == W.JustificationValues.Center
+                Check(paragraph.ParagraphProperties!.Justification!.Val?.Value == W.JustificationValues.Center
                     && paragraph.GetFirstChild<W.Run>()!.RunProperties!.Bold is not null
                     && paragraph.GetFirstChild<W.Run>()!.RunProperties!.Color!.Val == "FFFFFF",
                     "Header centering, bold and foreground colors must survive migration.");

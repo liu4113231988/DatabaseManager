@@ -29,7 +29,7 @@ internal static class TaskOutcomeChecks
 
         Check(finished?.State == TaskRunState.Failed,
             $"A failed backup result must mark the task Failed, actual {finished?.State}, summary={finished?.ResultSummary}.");
-        Check(finished.ResultSummary.Contains("disk full", StringComparison.Ordinal),
+        Check(finished!.ResultSummary.Contains("disk full", StringComparison.Ordinal),
             "The failure reason must remain visible in the task summary.");
 
         var success = await RunTaskAsync(tasks, (_, _) => Task.CompletedTask);
