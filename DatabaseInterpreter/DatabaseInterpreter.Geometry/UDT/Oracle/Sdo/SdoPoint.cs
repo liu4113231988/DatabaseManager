@@ -7,7 +7,7 @@ namespace DatabaseInterpreter.Geometry
     [OracleCustomTypeMappingAttribute("MDSYS.SDO_POINT_TYPE")]
     public class SdoPoint : OracleCustomTypeBase<SdoPoint>
     {
-        private string wkt;
+        private string wkt = null!;
 
         [OracleObjectMappingAttribute("X")]
         public decimal? X { get; set; }

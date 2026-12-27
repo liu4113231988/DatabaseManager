@@ -8,8 +8,8 @@ namespace DatabaseInterpreter.Geometry
     where T : OracleCustomTypeBase<T>, new()
     {
         private static string errorMessageHead = "Error converting Oracle User Defined Type to .Net Type " + typeof(T).ToString() + ", oracle column is null, failed to map to . NET valuetype, column ";
-        private OracleConnection connection;
-        private object udt;
+        private OracleConnection connection = null!;
+        private object udt = null!;
         private bool isNull;
 
         public virtual bool IsNull

@@ -8,7 +8,7 @@ namespace DatabaseInterpreter.Geometry
     public class StGeometry : OracleCustomTypeBase<StGeometry>
     {        
         [OracleObjectMappingAttribute("GEOM")]
-        public SdoGeometry Geom { get; set; }
+        public SdoGeometry Geom { get; set; } = null!;
 
         public override void MapFromCustomObject()
         {

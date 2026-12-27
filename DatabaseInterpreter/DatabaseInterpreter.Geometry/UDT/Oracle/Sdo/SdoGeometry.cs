@@ -10,8 +10,8 @@ namespace DatabaseInterpreter.Geometry
     [OracleCustomTypeMappingAttribute("MDSYS.SDO_GEOMETRY")]
     public class SdoGeometry : OracleCustomTypeBase<SdoGeometry>
     {
-        private string text;
-        private List<SdoElemInfoItem> elemInfoItems;
+        private string text = null!;
+        private List<SdoElemInfoItem> elemInfoItems = null!;
 
         [OracleObjectMappingAttribute(0)]
         public int Type { get; set; }
@@ -20,13 +20,13 @@ namespace DatabaseInterpreter.Geometry
         public int Srid { get; set; }
 
         [OracleObjectMappingAttribute(2)]
-        public SdoPoint Point { get; set; }
+        public SdoPoint Point { get; set; } = null!;
 
         [OracleObjectMappingAttribute(3)]
-        public decimal[] ElemInfo { get; set; }
+        public decimal[] ElemInfo { get; set; } = null!;
 
         [OracleObjectMappingAttribute(4)]
-        public decimal[] Ordinates { get; set; }
+        public decimal[] Ordinates { get; set; } = null!;
 
         public override void MapFromCustomObject()
         {
@@ -348,7 +348,7 @@ namespace DatabaseInterpreter.Geometry
 
     public class SdoGeomCollectionItem
     {
-        public string TypeName { get; set; }
+        public string TypeName { get; set; } = null!;
         public List<string> Contents { get; set; } = new List<string>();
     }
 
