@@ -198,6 +198,30 @@ internal static class DataCompareSqlChecks
             Check(ambiguous.Count == 1 && !ambiguous[0].IsComparable,
                 "An explicitly selected missing schema must not fall back to a same-name table or look like a zero-difference result.");
 
+            var rollbackTable = new DataTable();
+            rollbackTable.Columns.Add("id", typeof(string));
+            rollbackTable.Columns.Add("note", typeof(string));
+            rollbackTable.Columns.Add("payload", typeof(byte[]));
+            var rollbackRow = rollbackTable.NewRow();
+            rollbackRow["id"] = "actual-key";
+            rollbackRow["note"] = DBNull.Value;
+            rollbackRow["payload"] = new byte[] { 0x01, 0x02 };
+            rollbackTable.Rows.Add(rollbackRow);
+            var rollbackColumns = new List<TableColumn>
+            {
+                new() { Name = "id", DataType = "TEXT" },
+                new() { Name = "note", DataType = "TEXT" },
+                new() { Name = "payload", DataType = "BLOB" },
+            };
+            var rollbackStatement = DefaultSyncScriptService.BuildUpdateRestoreStatement(
+                interpreter, DbScriptGeneratorHelper.GetDbScriptGenerator(interpreter),
+                new Table { Name = "rollback_target" }, rollbackColumns, rollbackColumns,
+                new List<TableColumn> { rollbackColumns[0] }, rollbackRow);
+            Check(rollbackStatement.Contains("\"note\"=NULL", StringComparison.Ordinal)
+                && rollbackStatement.Contains("\"payload\"=X'0102'", StringComparison.Ordinal)
+                && rollbackStatement.Contains("\"id\" = 'actual-key'", StringComparison.Ordinal),
+                $"Rollback UPDATE must render NULL, binary literals and the row's own key: {rollbackStatement}");
+
             Console.WriteLine("Data compare SQL checks passed: quoted keys, sync/rollback, incomplete comparisons and explicit failures.");
         }
         finally

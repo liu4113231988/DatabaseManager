@@ -479,38 +479,60 @@ public class DefaultSyncScriptService : ISyncScriptService
             var targetDataTable = await interpreter.GetPagedDataTableAsync(
                 connection, table, sameColumns, orderColumns, DataPageSize, 1, cancellationToken, whereCondition);
 
-            for (int i = 0; i < targetDataTable.Rows.Count; i++)
+            foreach (DataRow row in targetDataTable.Rows)
             {
-                var row = targetDataTable.Rows[i];
-                var updateItems = new List<string>();
-
-                foreach (var column in sameColumns.Where(c => !keyColumns.Any(k => k.Name == c.Name)))
-                {
-                    var value = row[column.Name];
-                    string strValue;
-
-                    if (value == null || value == DBNull.Value)
-                    {
-                        strValue = "null";
-                    }
-                    else
-                    {
-                        var tableColumn = tableColumns.FirstOrDefault(item => item.Name == column.Name);
-                        strValue = scriptGenerator.ParseValue(tableColumn, value, true)?.ToString() ?? string.Empty;
-                    }
-
-                    updateItems.Add($"{interpreter.GetQuotedString(column.Name)}={strValue}");
-                }
-
-                if (updateItems.Count > 0)
-                {
-                    var keyCondition = DataCompare.GetKeyColumnWhereCondition(
-                        interpreter, new List<DataRow> { pagedKeyRows[i] }, keyColumns, valueColumns);
-
-                    sb.AppendLine($"UPDATE {interpreter.GetQuotedDbObjectNameWithSchema(table)} SET {string.Join(",", updateItems)} {keyCondition};");
-                }
+                var statement = BuildUpdateRestoreStatement(
+                    interpreter, scriptGenerator, table, tableColumns, sameColumns, keyColumns, row);
+                if (!string.IsNullOrEmpty(statement))
+                    sb.AppendLine(statement);
             }
         }
+    }
+
+    internal static string BuildUpdateRestoreStatement(
+        DbInterpreter interpreter,
+        DbScriptGenerator scriptGenerator,
+        Table table,
+        List<TableColumn> tableColumns,
+        List<TableColumn> sameColumns,
+        List<TableColumn> keyColumns,
+        DataRow row)
+    {
+        var updateItems = new List<string>();
+
+        foreach (var column in sameColumns.Where(c => !keyColumns.Any(k => string.Equals(k.Name, c.Name, StringComparison.OrdinalIgnoreCase))))
+        {
+            if (!row.Table.Columns.Contains(column.Name))
+                continue;
+
+            var value = row[column.Name];
+            string strValue;
+            if (value == null || value == DBNull.Value)
+            {
+                strValue = "NULL";
+            }
+            else
+            {
+                var tableColumn = tableColumns.FirstOrDefault(item => string.Equals(item.Name, column.Name, StringComparison.OrdinalIgnoreCase)) ?? column;
+                object parsed = scriptGenerator.ParseValue(tableColumn, value, true);
+                strValue = parsed is null || parsed == DBNull.Value || (parsed is string text && text == "NULL")
+                    ? "NULL"
+                    : parsed is byte[] bytes
+                        ? FormatBinaryLiteral(interpreter, bytes)
+                        : Convert.ToString(parsed, System.Globalization.CultureInfo.InvariantCulture) ?? "NULL";
+            }
+
+            updateItems.Add($"{interpreter.GetQuotedString(column.Name)}={strValue}");
+        }
+
+        if (updateItems.Count == 0)
+            return string.Empty;
+
+        // 以目标查询返回的行自身构造主键条件，避免并发删除/新增导致行数与 keyRows 不一致时错配或越界。
+        var keyCondition = DataCompare.GetKeyColumnWhereCondition(
+            interpreter, new List<DataRow> { row }, keyColumns, tableColumns);
+
+        return $"UPDATE {interpreter.GetQuotedDbObjectNameWithSchema(table)} SET {string.Join(",", updateItems)} {keyCondition};";
     }
 
     private static void AppendDeleteScripts(
