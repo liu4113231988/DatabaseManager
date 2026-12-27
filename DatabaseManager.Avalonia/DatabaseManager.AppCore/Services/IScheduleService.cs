@@ -338,6 +338,11 @@ public class DefaultScheduleService : IScheduleService
                 if (!definition.Enabled || !definition.HasConnectionBindings || _runningIds.Contains(definition.Id))
                     continue;
 
+                // 手工编辑计划文件造成的无效 Cron 不能退化成「每天一次」静默执行。
+                if (definition.ScheduleKind == "Cron"
+                    && !CronSchedule.TryGetNextOccurrence(definition.CronExpression, now, out _, out _))
+                    continue;
+
                 // 固定频率按计划到期时间推进，而非实际完成时间，避免执行耗时造成累积漂移。
                 var anchor = definition.LastScheduledAt ?? definition.LastRunAt
                     ?? (definition.CreatedAt == default ? now : definition.CreatedAt);
@@ -627,6 +632,15 @@ public class DefaultScheduleService : IScheduleService
             try { _ = new System.Net.Mail.MailAddress(definition.SmtpFrom); _ = new System.Net.Mail.MailAddress(definition.NotificationRecipient); }
             catch (FormatException) { throw new InvalidOperationException("发件或收件邮箱格式无效。"); }
         }
+        if (definition.ScheduleKind is not ("EveryDay" or "EveryNMinutes" or "Cron"))
+            throw new InvalidOperationException("未知的计划类型。");
+        if (definition.ScheduleKind == "Cron"
+            && !CronSchedule.TryGetNextOccurrence(definition.CronExpression, DateTime.Now, out _, out var cronError))
+            throw new InvalidOperationException($"Cron 表达式无效：{cronError}");
+        if (definition.ScheduleKind == "EveryDay"
+            && (!TimeSpan.TryParse(definition.DailyTime, out var dailyTime)
+                || dailyTime < TimeSpan.Zero || dailyTime >= TimeSpan.FromDays(1)))
+            throw new InvalidOperationException("每天定时需要 HH:mm 格式的时间。");
         if (definition.Steps.Count > 50) throw new InvalidOperationException("每个计划最多 50 个步骤。");
         foreach (var step in definition.Steps.Count > 0 ? definition.Steps : new List<ScheduleDefinition> { definition })
         {

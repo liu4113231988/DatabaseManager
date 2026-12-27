@@ -65,7 +65,34 @@ internal static class ScheduleReliabilityChecks
             Check(schedules.RunNow(failing.Id),
                 "A failed submit must release its running guard so the plan can still be triggered.");
 
-            Console.WriteLine("Schedule reliability checks passed: drift-free cadence and running-guard cleanup.");
+            // 计划校验：无效 Cron / 未知计划类型 / 非法每日时间必须在保存时就拒绝，不能等到运行时退化成每天执行。
+            ScheduleDefinition MakePlan(string kind, string? cron = null, string dailyTime = "02:00")
+            {
+                var plan = new ScheduleDefinition
+                {
+                    Name = "validate-" + kind,
+                    TaskType = ScheduleTaskTypes.SqlScript,
+                    SqlText = "SELECT 1;",
+                    ScheduleKind = kind,
+                    DailyTime = dailyTime,
+                    CronExpression = cron ?? "0 2 * * *",
+                };
+                plan.BindSource(connection);
+                return plan;
+            }
+
+            CheckRejects(() => schedules.Save(MakePlan("Cron", "61 * * * *")), "Cron 表达式无效");
+            CheckRejects(() => schedules.Save(MakePlan("Cron", "0 2 * *")), "Cron 表达式无效");
+            CheckRejects(() => schedules.Save(MakePlan("EveryWeek")), "未知的计划类型");
+            CheckRejects(() => schedules.Save(MakePlan("EveryDay", dailyTime: "25:00")), "HH:mm");
+            CheckRejects(() => schedules.Save(MakePlan("EveryDay", dailyTime: "abc")), "HH:mm");
+
+            var cronAnchor = new DateTime(2026, 12, 27, 10, 0, 0);
+            Check(schedules.ComputeNextRun(MakePlan("Cron", "30 9 * * 1"), cronAnchor)
+                    == new DateTime(2026, 12, 28, 9, 30, 0),
+                "Cron 每周一 09:30 的下一次应落在下一个周一。");
+
+            Console.WriteLine("Schedule reliability checks passed: drift-free cadence, cron/weekly plans and validation.");
         }
         finally
         {
@@ -76,6 +103,20 @@ internal static class ScheduleReliabilityChecks
     private static void Check(bool condition, string message)
     {
         if (!condition) throw new InvalidOperationException(message);
+    }
+
+    private static void CheckRejects(Action action, string expected)
+    {
+        try
+        {
+            action();
+        }
+        catch (InvalidOperationException ex) when (ex.Message.Contains(expected, StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+
+        throw new InvalidOperationException($"Expected rejection containing '{expected}'.");
     }
 
     private sealed class CaptureTasks : ITaskCenterService
