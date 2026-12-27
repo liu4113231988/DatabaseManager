@@ -676,7 +676,7 @@ internal static class PostgresRoutineChecks
             """, "scalar function cannot contain");
     }
 
-    /// <summary>重新生成 SELECT INTO 变量时必须保留首行和无结果的赋值语义。</summary>
+    /// <summary>重新生成 SELECT INTO 变量时必须保留首行和无结果的赋值语义：先置空，再只取一行。</summary>
     private static void CheckSelectIntoIsTargetChecked()
     {
         const string definition = """
@@ -684,16 +684,69 @@ internal static class PostgresRoutineChecks
             DECLARE
               v_name varchar;
             BEGIN
-              SELECT name INTO v_name FROM acc WHERE id = p_id;
+              SELECT name INTO v_name FROM acc WHERE id = p_id ORDER BY id LIMIT 5;
               INSERT INTO log(msg) VALUES (v_name);
             END;
             $$ LANGUAGE plpgsql;
             """;
 
-        foreach (DatabaseType target in new[] { DatabaseType.SqlServer, DatabaseType.MySql, DatabaseType.Oracle })
-        {
-            AssertRejected<Procedure>(DatabaseType.Postgres, target, definition, "SELECT ... INTO");
-        }
+        string oracle = Translate<Procedure>(DatabaseType.Postgres, DatabaseType.Oracle, definition);
+        Assert(oracle.Contains("v_name := NULL;", StringComparison.Ordinal),
+            "Oracle 目标必须先把 INTO 变量置空，避免无数据时抛 NO_DATA_FOUND：" + oracle);
+        Assert(oracle.Contains("INTO", StringComparison.Ordinal)
+               && oracle.Contains("FETCH NEXT 1 ROWS ONLY", StringComparison.Ordinal),
+            "Oracle 目标必须把 SELECT INTO 限制为单行：" + oracle);
+        Assert(!oracle.Contains("FETCH NEXT 5 ROWS ONLY", StringComparison.Ordinal)
+               && oracle.IndexOf("ORDER BY", StringComparison.OrdinalIgnoreCase)
+                  < oracle.IndexOf("FETCH NEXT 1 ROWS ONLY", StringComparison.OrdinalIgnoreCase),
+            "Oracle 目标必须先排序再限制首行：" + oracle);
+
+        string mySql = Translate<Procedure>(DatabaseType.Postgres, DatabaseType.MySql, definition);
+        Assert(mySql.Contains("SET v_name = NULL;", StringComparison.Ordinal),
+            "MySQL 目标必须先把 INTO 变量置空，避免无数据时保留旧值：" + mySql);
+        Assert(mySql.Contains("LIMIT 0,1", StringComparison.Ordinal)
+               && !mySql.Contains("LIMIT 0,5", StringComparison.Ordinal),
+            "MySQL 目标必须把 SELECT INTO 限制为单行：" + mySql);
+
+        string sqlServer = Translate<Procedure>(DatabaseType.Postgres, DatabaseType.SqlServer, definition);
+        Assert(sqlServer.Contains("SET @v_name = NULL;", StringComparison.Ordinal),
+            "SQL Server 目标必须先把 INTO 变量置空，避免无数据时保留旧值：" + sqlServer);
+        Assert(sqlServer.Contains("TOP 1", StringComparison.Ordinal)
+               && sqlServer.Contains("@v_name=", StringComparison.Ordinal),
+            "SQL Server 目标必须用单行赋值查询：" + sqlServer);
+        Assert(sqlServer.IndexOf("SET @v_name = NULL;", StringComparison.Ordinal)
+               < sqlServer.IndexOf("TOP 1", StringComparison.Ordinal),
+            "SQL Server 目标必须先把变量置空再执行赋值查询：" + sqlServer);
+
+        // 多列 INTO 必须各列来自同一行，且目标列与变量一一对应。
+        string multi = Translate<Procedure>(DatabaseType.Postgres, DatabaseType.SqlServer, """
+            CREATE OR REPLACE PROCEDURE p_two(p_id integer) AS $$
+            DECLARE
+              v_name varchar;
+              v_amount integer;
+            BEGIN
+              SELECT name, amount INTO v_name, v_amount FROM acc WHERE id = p_id ORDER BY id;
+              INSERT INTO log(msg) VALUES (v_name);
+            END;
+            $$ LANGUAGE plpgsql;
+            """);
+        Assert(multi.Contains("SET @v_name = NULL;", StringComparison.Ordinal)
+               && multi.Contains("SET @v_amount = NULL;", StringComparison.Ordinal)
+               && multi.Contains("@v_name=", StringComparison.Ordinal)
+               && multi.Contains("@v_amount=", StringComparison.Ordinal),
+            "多列 SELECT INTO 必须逐列先置空再在同一行赋值：" + multi);
+
+        // 偏移会改变取到的是哪一行，且 PG 语法包不保留 OFFSET 值，必须拒绝而不是静默丢行。
+        AssertRejected<Procedure>(DatabaseType.Postgres, DatabaseType.Oracle, """
+            CREATE OR REPLACE PROCEDURE p_off(p_id integer) AS $$
+            DECLARE
+              v_name varchar;
+            BEGIN
+              SELECT name INTO v_name FROM acc WHERE id = p_id LIMIT 1 OFFSET 1;
+              INSERT INTO log(msg) VALUES (v_name);
+            END;
+            $$ LANGUAGE plpgsql;
+            """, "OFFSET");
     }
 
     /// <summary>PostgreSQL 源的类型别名（varchar / int4 / float8）在 CAST 里也要能命中映射。</summary>

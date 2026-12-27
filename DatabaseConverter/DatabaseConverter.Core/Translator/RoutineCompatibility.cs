@@ -173,9 +173,10 @@ namespace DatabaseConverter.Core
             else
                 throw Unsupported($"The body language '{language ?? "unspecified"}' is not converted; only SQL and PL/pgSQL bodies are supported.");
 
-            // PL/pgSQL 的 SELECT INTO 取首行，无结果时把变量置空；当前生成器无法保留该行为。
-            if (routine.Statements.Any(HasSelectInto))
-                throw Unsupported("SELECT ... INTO <variable> needs first-row and no-row assignment semantics that the target generator cannot preserve. Rewrite it as a scalar subquery assignment.");
+            // PL/pgSQL 的 SELECT INTO 取首行，无结果时把变量置空；目标方言的 SELECT INTO 语义不同
+            // （Oracle 无数据抛 NO_DATA_FOUND，T-SQL/MySQL 保留旧值且 T-SQL 多行取最后一行），
+            // 统一改写为：先把目标变量置空，再用单行查询赋值。
+            RewriteSelectIntoStatements(routine.Statements);
 
             // 隐式记录循环（FOR rec IN SELECT ...）只有 PostgreSQL / Oracle 有等价写法：
             // T-SQL 与 MySQL 必须按结果列逐个声明带类型的变量，而列类型不在例程定义里，
@@ -302,17 +303,99 @@ namespace DatabaseConverter.Core
             _ => false
         };
 
-        private static bool HasSelectInto(Statement statement) => statement switch
+        private static readonly Regex VariableNamePattern = new Regex(
+            @"\A[A-Za-z_][A-Za-z0-9_$]*\z", RegexOptions.CultureInvariant);
+
+        /// <summary>
+        /// 把 PL/pgSQL 的 <c>SELECT ... INTO 变量</c> 改写为「变量置空 + 单行查询赋值」：
+        /// 无结果时变量是 NULL（而不是保留旧值或抛 NO_DATA_FOUND），多行时只取第一行
+        /// （而不是抛 TOO_MANY_ROWS 或取最后一行）。目标生成器负责把单行限制翻译成
+        /// TOP 1 / LIMIT 1 / FETCH NEXT 1 ROWS ONLY。
+        /// </summary>
+        private static void RewriteSelectIntoStatements(List<Statement> statements)
         {
-            SelectStatement select => select.Intos?.Count > 0,
-            IfStatement @if => @if.Items.Any(item => item.Statements.Any(HasSelectInto)),
-            CaseStatement @case => @case.Items.Any(item => item.Statements.Any(HasSelectInto)),
-            // LoopStatement 继承自 WhileStatement，一个 arm 就能覆盖两种循环。
-            WhileStatement @while => @while.Statements.Any(HasSelectInto),
-            TryCatchStatement handler => handler.TryStatements.Any(HasSelectInto)
-                                          || handler.CatchStatements.Any(HasSelectInto),
-            _ => false
-        };
+            for (int i = 0; i < statements.Count; i++)
+            {
+                Statement statement = statements[i];
+
+                switch (statement)
+                {
+                    case SelectStatement select when select.Intos?.Count > 0:
+                        RewriteSelectInto(statements, i, select);
+                        // 改写后当前位置是 NULL 初始化，随后才是单行查询；跳过它们，避免重复改写。
+                        i += select.Intos.Count;
+                        break;
+                    case IfStatement @if:
+                        foreach (IfStatementItem item in @if.Items)
+                            RewriteSelectIntoStatements(item.Statements);
+                        break;
+                    case CaseStatement @case:
+                        foreach (IfStatementItem item in @case.Items)
+                            RewriteSelectIntoStatements(item.Statements);
+                        break;
+                    case WhileStatement @while:
+                        RewriteSelectIntoStatements(@while.Statements);
+                        break;
+                    case TryCatchStatement handler:
+                        RewriteSelectIntoStatements(handler.TryStatements);
+                        RewriteSelectIntoStatements(handler.CatchStatements);
+                        break;
+                }
+            }
+        }
+
+        private static void RewriteSelectInto(List<Statement> statements, int index, SelectStatement select)
+        {
+            if (select.UnionStatements?.Count > 0 || select.WithStatements?.Count > 0)
+                throw Unsupported("SELECT ... INTO with a CTE or set operation is not converted; rewrite it as a scalar subquery assignment.");
+
+            if (select.Intos.Count != select.Columns.Count)
+                throw Unsupported("SELECT ... INTO needs one target variable per selected column.");
+
+            if (select.Columns.Any(column => column.Symbol?.Trim() == "*"))
+                throw Unsupported("SELECT ... INTO with a wildcard column cannot be converted; list the selected columns explicitly.");
+
+            // PG 语法包不保留 OFFSET 的表达式（StartRowIndex.Symbol 为空），不能确认首行位置，宁可不转。
+            if (select.LimitInfo?.StartRowIndex?.Symbol is { Length: > 0 } start && start != "0")
+                throw Unsupported("SELECT ... INTO with OFFSET changes which row is read; rewrite it as a scalar subquery assignment.");
+
+            string rowCount = select.LimitInfo?.RowCount?.Symbol?.Trim();
+            if (select.LimitInfo != null && rowCount != null && !rowCount.Equals("ALL", StringComparison.OrdinalIgnoreCase))
+            {
+                if (!int.TryParse(rowCount, NumberStyles.None, CultureInfo.InvariantCulture, out int limit) || limit <= 0)
+                    throw Unsupported("SELECT ... INTO needs a positive literal LIMIT to preserve first-row semantics.");
+            }
+
+            var assignments = new List<Statement>();
+
+            foreach (TokenInfo into in select.Intos)
+            {
+                string name = into.Symbol?.Trim();
+
+                if (string.IsNullOrEmpty(name) || !VariableNamePattern.IsMatch(name))
+                    throw Unsupported("SELECT ... INTO target must be a plain PL/pgSQL variable.");
+
+                into.Symbol = name;
+                // 语法包把 INTO 变量标成 TableName；不改回 VariableName 会被当成建临时表。
+                into.Type = TokenType.VariableName;
+
+                assignments.Add(new SetStatement
+                {
+                    Key = new TokenInfo(name) { Type = TokenType.VariableName },
+                    Value = new TokenInfo("NULL") { Type = TokenType.General }
+                });
+            }
+
+            select.LimitInfo = null;
+            select.TopInfo = new SelectTopInfo
+            {
+                TopCount = new TokenInfo("1") { Type = TokenType.General }
+            };
+
+            statements.RemoveAt(index);
+            statements.InsertRange(index, assignments);
+            statements.Insert(index + assignments.Count, select);
+        }
 
         private static bool IsSqlServerFunctionRestricted(Statement statement) => statement switch
         {
@@ -1189,6 +1272,16 @@ namespace DatabaseConverter.Core
                     return;
                 case "SELECT":
                 case "WITH":
+                    List<Statement> queryStatements = ParseSqlStatements(routine, statement, offset);
+
+                    // PostgreSQL 语法包不保留 OFFSET 值（LimitInfo.StartRowIndex.Symbol 为空），
+                    // 带 OFFSET 时静默丢掉会改变读到的是哪一行，因此在原文上单独拦截。
+                    if (queryStatements.Any(item => item is SelectStatement { Intos.Count: > 0 })
+                        && FindKeyword(statement, 0, "OFFSET") >= 0)
+                        throw Unsupported("SELECT ... INTO with OFFSET changes which row is read; rewrite it as a scalar subquery assignment.");
+
+                    target.AddRange(queryStatements);
+                    return;
                 case "INSERT":
                 case "UPDATE":
                 case "DELETE":

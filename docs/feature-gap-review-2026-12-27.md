@@ -74,7 +74,7 @@
 - 不支持：具名异常条件（`WHEN unique_violation` / `SQLSTATE`，需跨方言错误码映射）、嵌套异常块、`RAISE` 格式参数与 `ERRCODE/DETAIL/HINT`、非致命 `RAISE NOTICE/WARNING`、裸 `RAISE`、`RETURN QUERY`、游标变量、动态 SQL。
 - `::` 后置转换显式拒绝（需按目标方言选择 `CAST` 类型写法，无实例验证前不做猜测）。
 - `LANGUAGE sql` 中读取表的正文（需 `RETURN (SELECT ...)` 生成能力）未支持。
-- `SELECT ... INTO <变量>` 暂停转换（需实现首行取值、无结果置空语义）。
+- ~~`SELECT ... INTO <变量>` 暂停转换（需实现首行取值、无结果置空语义）~~ → **2026-12-27 已修复**：PL/pgSQL 源改写成「目标变量先置 NULL + 单行查询赋值」（Oracle `FETCH NEXT 1 ROWS ONLY` / MySQL `LIMIT 0,1` / SQL Server `TOP 1`），支持多列与嵌套分支；带 OFFSET、CTE/集合运算、通配符列或非正整数字面量 LIMIT 的写法仍显式拒绝。
 - PostgreSQL 触发器正文存于独立函数，触发器本身依赖函数转换结果手工改写，当前显式拒绝。
 
 **T-SQL / Oracle 源：**
@@ -191,7 +191,7 @@
 
 1. **P0 · 验收闭环**：执行 AUDIT-23 端到端验收矩阵；优先补齐 SQL Server / MySQL / Oracle 真实实例回归（使用面最广），随后 DuckDB / DM8（解除转换拦截的前置条件）；关闭 AUDIT-03 的非默认 Schema 跨库验证。
 2. **P0 · 外部服务联调**：SSH 真实服务端、SMTP 真实投递、AI 真实模型效果——三者均为已宣传能力但未验证。
-3. **P1 · 转换缺口收敛**：优先处理高频场景——~~MySQL 触发器 `SET NEW.col`（已修复）~~、~~`ORDER BY` 表达式键引用符（已修复）~~、`SELECT ... INTO`、`::` → `CAST` 改写；具名异常映射与动态 SQL 可后置。
+3. **P1 · 转换缺口收敛**：优先处理高频场景——~~MySQL 触发器 `SET NEW.col`（已修复）~~、~~`ORDER BY` 表达式键引用符（已修复）~~、~~`SELECT ... INTO`（已修复）~~、`::` → `CAST` 改写；具名异常映射与动态 SQL 可后置。
 4. **P1 · 表设计器补全**：分区 ALTER 编辑（需先在共享引擎定义统一接口）、SQLite 表重建式约束修改（可选，需明确数据保留策略）。
 5. **P2 · 调度增强**：独立调度服务 / 秒级或 Quartz 扩展表达式按需评估（Cron 五段表达式已支持，计划校验已于 2026-12-27 补齐）。
 6. **P2 · 发布与 AOT**：完成 M7 三平台发布验证；建立其余驱动的 AOT 支持矩阵或明确永久排除清单。
