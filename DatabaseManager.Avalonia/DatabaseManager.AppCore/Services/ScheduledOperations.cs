@@ -67,11 +67,35 @@ public sealed class ScheduledOperations(IDbConnectionService connections, IExpor
             scripts = await sync.GenerateDataSyncScriptsAsync(source, target, results, progress, ct);
         }
         else throw new InvalidOperationException("未知任务类型。");
-        var folder = Path.Combine(AppContext.BaseDirectory, "Profiles", "schedule-scripts");
-        Directory.CreateDirectory(folder);
-        var path = Path.Combine(folder, $"{DateTime.UtcNow:yyyyMMddHHmmss}-{Guid.NewGuid():N}.sql");
-        await File.WriteAllTextAsync(path, string.Join(Environment.NewLine, scripts.Select(s => s.SqlText)), ct);
-        run.Report($"本次同步脚本：{path}");
+        // 数据同步脚本包含行级 INSERT/UPDATE 明文值，禁止落盘；仅结构同步脚本保留用于排查，并设置保留期。
+        if (step.TaskType == ScheduleTaskTypes.SchemaSync)
+        {
+            var folder = Path.Combine(AppContext.BaseDirectory, "Profiles", "schedule-scripts");
+            try
+            {
+                Directory.CreateDirectory(folder);
+                var cutoff = DateTime.UtcNow.AddDays(-7);
+                foreach (var old in Directory.EnumerateFiles(folder, "*.sql"))
+                {
+                    try
+                    {
+                        if (File.GetLastWriteTimeUtc(old) < cutoff) File.Delete(old);
+                    }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+                }
+                var path = Path.Combine(folder, $"{DateTime.UtcNow:yyyyMMddHHmmss}-{Guid.NewGuid():N}.sql");
+                await File.WriteAllTextAsync(path, string.Join(Environment.NewLine, scripts.Select(s => s.SqlText)), ct);
+                run.Report($"本次结构同步脚本：{path}（保留 7 天后自动清理）");
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                run.Report($"结构同步脚本未能保存到本地：{ex.Message}");
+            }
+        }
+        else
+        {
+            run.Report($"数据同步脚本共 {scripts.Count} 条，含行级数据，未写入本地文件。");
+        }
         var executed = await sync.ExecuteScriptsAsync(target, scripts, progress, ct);
         if (!executed.IsSuccess) throw new InvalidOperationException(executed.Message);
         return executed.Message;

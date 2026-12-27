@@ -121,6 +121,9 @@ public class ScheduleDefinition
 
     public DateTime? LastRunAt { get; set; }
 
+    /// <summary>最近一次计划到期时间（区别于实际完成时间 LastRunAt，用于避免固定频率随执行耗时漂移）。</summary>
+    public DateTime? LastScheduledAt { get; set; }
+
     public string? LastResult { get; set; }
 
     public ScheduleDefinition Clone() => JsonSerializer.Deserialize(
@@ -325,21 +328,65 @@ public class DefaultScheduleService : IScheduleService
 
         lock (_stateLock)
         {
-            due = _items
-                .Where(d => d.Enabled && d.HasConnectionBindings
-                            && !_runningIds.Contains(d.Id)
-                            && ComputeNextRun(d, d.LastRunAt ?? (d.CreatedAt == default ? now : d.CreatedAt)) <= now)
-                .ToList();
+            due = new List<ScheduleDefinition>();
+            var updated = new List<ScheduleDefinition>(_items);
+            bool changed = false;
 
-            foreach (var d in due)
+            for (int i = 0; i < updated.Count; i++)
             {
-                _runningIds.Add(d.Id);
+                var definition = updated[i];
+                if (!definition.Enabled || !definition.HasConnectionBindings || _runningIds.Contains(definition.Id))
+                    continue;
+
+                // 固定频率按计划到期时间推进，而非实际完成时间，避免执行耗时造成累积漂移。
+                var anchor = definition.LastScheduledAt ?? definition.LastRunAt
+                    ?? (definition.CreatedAt == default ? now : definition.CreatedAt);
+                var planned = ComputeNextRun(definition, anchor);
+                if (planned > now)
+                    continue;
+
+                // 推进到严格晚于 now 的下一次计划时间，避免长时间停机后连续补跑。
+                var next = planned;
+                for (int guard = 0; guard < 1000; guard++)
+                {
+                    var candidate = ComputeNextRun(definition, next);
+                    if (candidate <= next || candidate > now)
+                    {
+                        next = candidate;
+                        break;
+                    }
+                    next = candidate;
+                }
+
+                var scheduled = definition.Clone();
+                scheduled.LastScheduledAt = next;
+                updated[i] = scheduled;
+                changed = true;
+                due.Add(definition);
             }
+
+            if (changed)
+            {
+                try { Persist(updated); _items = updated; }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    // 与 RecordRunResult 一致：磁盘写入失败时仍在本进程内按计划节奏推进。
+                    _items = updated;
+                }
+            }
+
+            foreach (var definition in due)
+                _runningIds.Add(definition.Id);
         }
 
         foreach (var definition in due)
         {
-            SubmitScheduled(definition);
+            try { SubmitScheduled(definition); }
+            catch
+            {
+                // 任务中心提交失败时释放运行标记，否则该计划在本进程内会永久停摆。
+                lock (_stateLock) _runningIds.Remove(definition.Id);
+            }
         }
     }
 

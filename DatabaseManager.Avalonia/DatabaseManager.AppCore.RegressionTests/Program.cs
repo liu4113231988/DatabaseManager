@@ -220,6 +220,7 @@ static class Program
         DdlScriptGenerationChecks.RunAsync().GetAwaiter().GetResult();
         P2NullSemanticsChecks.Run();
         MetadataSearchErrorChecks.RunAsync().GetAwaiter().GetResult();
+        ScheduleReliabilityChecks.Run();
         P2FeatureChecks.RunAsync().GetAwaiter().GetResult();
         PostgresP2Checks.RunAsync().GetAwaiter().GetResult();
         QueryExecutionChecks.RunAsync().GetAwaiter().GetResult();
