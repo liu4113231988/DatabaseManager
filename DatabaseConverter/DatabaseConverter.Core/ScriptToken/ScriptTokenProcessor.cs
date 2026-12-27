@@ -1075,7 +1075,9 @@ namespace DatabaseConverter.Core
         /// <summary>
         /// Oracle 的 SYSDATE / SYSTIMESTAMP / CURRENT_DATE 是不带括号的函数，解析阶段会被当成标识符，
         /// 生成时又被加上引用符变成列名（如 "SYSDATE"），目标库执行即报错。
-        /// 这里按 FunctionMapping 配置换成目标方言的写法；带参数的函数仍走 FunctionTranslator。
+        /// 这里换成目标方言的等价写法；带括号的函数调用仍走 FunctionTranslator。
+        /// 整个符号是函数名时直接替换；嵌在表达式里（例如 WHERE created &lt; SYSDATE）时按词扫描替换，
+        /// 字符串字面量、注释与无关标识符保持原样。
         /// </summary>
         private string ReplaceBareFunction(string symbol)
         {
@@ -1084,15 +1086,25 @@ namespace DatabaseConverter.Core
                 return symbol;
             }
 
-            string name = symbol.Trim();
+            string mapped = this.MapBareFunction(symbol.Trim());
 
+            if (mapped != null)
+            {
+                return mapped;
+            }
+
+            return this.ReplaceBareFunctionInExpression(symbol);
+        }
+
+        private string MapBareFunction(string name)
+        {
             if (name.Length >= 2 && (name[0] == '"' || name[0] == '`' || name[0] == '['))
             {
                 char rightChar = name[0] == '[' ? ']' : name[0];
 
                 if (name[name.Length - 1] != rightChar)
                 {
-                    return symbol;
+                    return null;
                 }
 
                 name = name.Substring(1, name.Length - 2);
@@ -1100,32 +1112,145 @@ namespace DatabaseConverter.Core
 
             if (!BareFunctionNames.Contains(name, StringComparer.OrdinalIgnoreCase))
             {
-                return symbol;
+                return null;
             }
 
-            string mapped = FunctionMappingManager.FunctionMappings
-                .Select(group => new
+            // 目标写法直接给出，避免只取 FunctionMapping 的函数名而丢掉 SQLite 的参数。
+            return name.ToUpperInvariant() switch
+            {
+                "SYSDATE" => this.targetDbType switch
                 {
-                    Source = group.FirstOrDefault(item => item.DbType == nameof(DatabaseType.Oracle)),
-                    Target = group.FirstOrDefault(item => item.DbType == this.targetDbType.ToString()),
-                })
-                .Where(item => item.Source?.Function != null && item.Target?.Function != null)
-                .Where(item => item.Source.Function.Split(',').Any(f => f.Trim().Equals(name, StringComparison.OrdinalIgnoreCase)))
-                .Select(item => item.Target.Function.Split(',')[0].Trim())
-                .FirstOrDefault(item => !string.IsNullOrEmpty(item));
+                    DatabaseType.SqlServer => "GETDATE()",
+                    DatabaseType.MySql => "CURRENT_TIMESTAMP",
+                    DatabaseType.Postgres => "CURRENT_TIMESTAMP",
+                    DatabaseType.Sqlite => "DATETIME('NOW', 'LOCALTIME')",
+                    _ => null,
+                },
+                "CURRENT_DATE" => this.targetDbType switch
+                {
+                    DatabaseType.SqlServer => "CAST(GETDATE() AS DATE)",
+                    DatabaseType.MySql => "CURRENT_DATE",
+                    DatabaseType.Postgres => "CURRENT_DATE",
+                    DatabaseType.Sqlite => "CURRENT_DATE",
+                    _ => null,
+                },
+                "SYSTIMESTAMP" => this.targetDbType switch
+                {
+                    DatabaseType.SqlServer => "SYSDATETIMEOFFSET()",
+                    DatabaseType.MySql => "CURRENT_TIMESTAMP(6)",
+                    DatabaseType.Postgres => "CURRENT_TIMESTAMP",
+                    DatabaseType.Sqlite => "DATETIME('NOW', 'LOCALTIME')",
+                    _ => null,
+                },
+                _ => null,
+            };
+        }
 
-            if (string.IsNullOrEmpty(mapped))
+        private string ReplaceBareFunctionInExpression(string expression)
+        {
+            if (string.IsNullOrEmpty(expression))
             {
-                return symbol;
+                return expression;
             }
 
-            // SQL Server 的对应写法（GETDATE / SYSDATETIMEOFFSET）必须带括号才是函数调用。
-            if (this.targetDbType == DatabaseType.SqlServer && !mapped.EndsWith(")", StringComparison.Ordinal))
+            var builder = new System.Text.StringBuilder(expression.Length);
+            int index = 0;
+
+            while (index < expression.Length)
             {
-                mapped += "()";
+                char current = expression[index];
+
+                if (current == '\'')
+                {
+                    int end = SkipSqlLiteral(expression, index);
+                    builder.Append(expression, index, end - index);
+                    index = end;
+                    continue;
+                }
+
+                if (current == '-' && index + 1 < expression.Length && expression[index + 1] == '-')
+                {
+                    int end = expression.IndexOf('\n', index);
+                    end = end < 0 ? expression.Length : end + 1;
+                    builder.Append(expression, index, end - index);
+                    index = end;
+                    continue;
+                }
+
+                if (current == '/' && index + 1 < expression.Length && expression[index + 1] == '*')
+                {
+                    int end = expression.IndexOf("*/", index + 2, StringComparison.Ordinal);
+                    end = end < 0 ? expression.Length : end + 2;
+                    builder.Append(expression, index, end - index);
+                    index = end;
+                    continue;
+                }
+
+                if (current == '"' || current == '`' || current == '[')
+                {
+                    char right = current == '[' ? ']' : current;
+                    int end = expression.IndexOf(right, index + 1);
+
+                    if (end > index)
+                    {
+                        string mapped = this.MapBareFunction(expression.Substring(index + 1, end - index - 1));
+
+                        if (mapped != null)
+                        {
+                            builder.Append(mapped);
+                        }
+                        else
+                        {
+                            builder.Append(expression, index, end - index + 1);
+                        }
+
+                        index = end + 1;
+                        continue;
+                    }
+                }
+
+                if (char.IsLetter(current) || current == '_')
+                {
+                    int end = index + 1;
+
+                    while (end < expression.Length
+                        && (char.IsLetterOrDigit(expression[end]) || expression[end] == '_' || expression[end] == '$' || expression[end] == '#'))
+                    {
+                        end++;
+                    }
+
+                    string word = expression.Substring(index, end - index);
+                    builder.Append(this.MapBareFunction(word) ?? word);
+                    index = end;
+                    continue;
+                }
+
+                builder.Append(current);
+                index++;
             }
 
-            return mapped;
+            return builder.ToString();
+        }
+
+        private static int SkipSqlLiteral(string text, int index)
+        {
+            for (int i = index + 1; i < text.Length; i++)
+            {
+                if (text[i] != '\'')
+                {
+                    continue;
+                }
+
+                if (i + 1 < text.Length && text[i + 1] == '\'')
+                {
+                    i++;
+                    continue;
+                }
+
+                return i + 1;
+            }
+
+            return text.Length;
         }
 
         /// <summary>

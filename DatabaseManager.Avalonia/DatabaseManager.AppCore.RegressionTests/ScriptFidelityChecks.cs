@@ -15,8 +15,9 @@ internal static class ScriptFidelityChecks
     {
         CheckMySqlExpressionQuoting();
         CheckPostgresPrecisionTypes();
+        CheckOracleBareFunctionsAndResidualSyntax();
 
-        Console.WriteLine("Script fidelity checks passed: no leaked quotation chars, PostgreSQL precision types resolve.");
+        Console.WriteLine("Script fidelity checks passed: no leaked quotation chars, PostgreSQL precision types resolve, Oracle bare functions map and residual MINUS/(+) are rejected.");
     }
 
     /// <summary>MySQL 源的表达式列必须换成目标方言引用符（或按目标方言去引号），否则目标库直接语法错误。</summary>
@@ -80,6 +81,104 @@ internal static class ScriptFidelityChecks
 
         Assert(toOracle.Contains("timestamp", StringComparison.OrdinalIgnoreCase),
             "PostgreSQL timestamp 应映射为 Oracle timestamp：" + toOracle);
+    }
+
+    /// <summary>Oracle 裸时间函数在列、条件与表达式里都必须换成目标写法；残留的 MINUS / (+) 必须显式拒绝。</summary>
+    private static void CheckOracleBareFunctionsAndResidualSyntax()
+    {
+        const string bareFunctions = """
+            CREATE OR REPLACE VIEW v_time AS
+            SELECT SYSDATE AS ts, SYSTIMESTAMP AS sts, CURRENT_DATE AS d FROM dual
+            """;
+
+        string toPostgres = Translate(DatabaseType.Oracle, DatabaseType.Postgres, bareFunctions);
+
+        Assert(toPostgres.Contains("CURRENT_TIMESTAMP AS \"ts\"", StringComparison.Ordinal)
+            && toPostgres.Contains("CURRENT_TIMESTAMP AS \"sts\"", StringComparison.Ordinal)
+            && toPostgres.Contains("CURRENT_DATE AS \"d\"", StringComparison.Ordinal),
+            "Oracle→Postgres 裸时间函数应映射为目标函数：" + toPostgres);
+        Assert(!toPostgres.Contains("\"SYSDATE\"", StringComparison.OrdinalIgnoreCase)
+            && !toPostgres.Contains("\"SYSTIMESTAMP\"", StringComparison.OrdinalIgnoreCase)
+            && !toPostgres.Contains("\"CURRENT_DATE\"", StringComparison.OrdinalIgnoreCase),
+            "Oracle→Postgres 不应输出带引号的裸函数名：" + toPostgres);
+
+        string toSqlServer = Translate(DatabaseType.Oracle, DatabaseType.SqlServer, bareFunctions);
+
+        Assert(toSqlServer.Contains("GETDATE() AS [ts]", StringComparison.Ordinal)
+            && toSqlServer.Contains("SYSDATETIMEOFFSET() AS [sts]", StringComparison.Ordinal)
+            && toSqlServer.Contains("CAST(GETDATE() AS DATE) AS [d]", StringComparison.Ordinal),
+            "Oracle→SqlServer 裸时间函数应映射为目标函数：" + toSqlServer);
+
+        string toMySql = Translate(DatabaseType.Oracle, DatabaseType.MySql, bareFunctions);
+
+        Assert(toMySql.Contains("CURRENT_TIMESTAMP AS `ts`", StringComparison.Ordinal)
+            && toMySql.Contains("CURRENT_TIMESTAMP(6) AS `sts`", StringComparison.Ordinal)
+            && toMySql.Contains("CURRENT_DATE AS `d`", StringComparison.Ordinal),
+            "Oracle→MySql 裸时间函数应映射为目标函数：" + toMySql);
+
+        string toSqlite = Translate(DatabaseType.Oracle, DatabaseType.Sqlite, bareFunctions);
+
+        Assert(toSqlite.Contains("DATETIME('NOW', 'LOCALTIME') AS ts", StringComparison.Ordinal)
+            && toSqlite.Contains("CURRENT_DATE AS d", StringComparison.Ordinal),
+            "Oracle→Sqlite 裸时间函数应映射为目标函数：" + toSqlite);
+
+        const string embedded = """
+            CREATE OR REPLACE VIEW v_recent AS
+            SELECT id FROM acc WHERE created < SYSDATE AND updated < SYSTIMESTAMP - 1
+            """;
+
+        string embeddedSql = Translate(DatabaseType.Oracle, DatabaseType.Postgres, embedded);
+
+        Assert(embeddedSql.Contains("WHERE \"created\" < CURRENT_TIMESTAMP", StringComparison.Ordinal)
+            && embeddedSql.Contains("\"updated\" < CURRENT_TIMESTAMP - 1", StringComparison.Ordinal),
+            "条件里的裸时间函数应按词替换为目标函数：" + embeddedSql);
+        Assert(!embeddedSql.Contains("\"SYSDATE\"", StringComparison.OrdinalIgnoreCase)
+            && !embeddedSql.Contains("\"SYSTIMESTAMP\"", StringComparison.OrdinalIgnoreCase),
+            "条件里不应残留带引号的裸函数名：" + embeddedSql);
+
+        const string literal = """
+            CREATE OR REPLACE VIEW v_text AS
+            SELECT 'SYSDATE' AS txt FROM acc
+            """;
+
+        string literalSql = Translate(DatabaseType.Oracle, DatabaseType.Postgres, literal);
+
+        Assert(literalSql.Contains("'SYSDATE'", StringComparison.Ordinal)
+            && !literalSql.Contains("CURRENT_TIMESTAMP", StringComparison.Ordinal),
+            "字符串字面量里的 SYSDATE 必须保持原样：" + literalSql);
+
+        const string topLevelMinus = "CREATE OR REPLACE VIEW v_diff AS SELECT id FROM acc MINUS SELECT id FROM log";
+
+        string topLevelSql = Translate(DatabaseType.Oracle, DatabaseType.Postgres, topLevelMinus);
+
+        Assert(topLevelSql.Contains("EXCEPT", StringComparison.Ordinal) && !topLevelSql.Contains("MINUS", StringComparison.Ordinal),
+            "顶层 MINUS 应转成 EXCEPT：" + topLevelSql);
+
+        AssertRejected(DatabaseType.Oracle, DatabaseType.Postgres,
+            "CREATE OR REPLACE VIEW v_diff AS SELECT t.id FROM (SELECT id FROM acc MINUS SELECT id FROM log) t",
+            "MINUS");
+        AssertRejected(DatabaseType.Oracle, DatabaseType.Postgres,
+            "CREATE OR REPLACE VIEW v_diff AS SELECT id FROM acc WHERE id IN (SELECT id FROM log MINUS SELECT id FROM ok)",
+            "MINUS");
+        AssertRejected(DatabaseType.Oracle, DatabaseType.Postgres,
+            "CREATE OR REPLACE VIEW v_outer AS SELECT a.id FROM acc a, log b WHERE a.id = b.id(+)",
+            "outer join");
+    }
+
+    private static void AssertRejected(DatabaseType sourceType, DatabaseType targetType, string definition, string reason)
+    {
+        try
+        {
+            Translate(sourceType, targetType, definition);
+        }
+        catch (Exception ex)
+        {
+            Assert(ex.Message.Contains(reason, StringComparison.OrdinalIgnoreCase),
+                $"拒绝原因应包含 {reason}，实际为：{ex.Message}");
+            return;
+        }
+
+        throw new InvalidOperationException($"应拒绝：{reason}");
     }
 
     private static string Translate(DatabaseType sourceType, DatabaseType targetType, string definition)

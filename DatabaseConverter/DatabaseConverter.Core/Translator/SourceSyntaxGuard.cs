@@ -1,5 +1,6 @@
 using DatabaseInterpreter.Model;
 using System;
+using System.Text;
 using System.Text.RegularExpressions;
 
 namespace DatabaseConverter.Core
@@ -51,7 +52,70 @@ namespace DatabaseConverter.Core
                     throw new NotSupportedException(
                         "Oracle hierarchical queries (CONNECT BY) have no direct equivalent in the target; rewrite them as a recursive CTE.");
                 }
+
+                if (MatchesOutsideLiterals(definition, @"\bMINUS\b"))
+                {
+                    throw new NotSupportedException(
+                        "Oracle MINUS inside a nested subquery was not converted; lift the set operation to the outer query or split the query into separate steps.");
+                }
+
+                if (MatchesOutsideLiterals(definition, @"\(\s*\+\s*\)"))
+                {
+                    throw new NotSupportedException(
+                        "Oracle outer join (+) is not converted; rewrite it as LEFT JOIN / RIGHT JOIN ... ON (...).");
+                }
             }
+        }
+
+        /// <summary>
+        /// 按正则匹配字面量与注释之外的文本：字符串或带引号的标识符里出现关键字不算残留语法。
+        /// 先把跳过区域替换成空格，再整体匹配。
+        /// </summary>
+        private static bool MatchesOutsideLiterals(string text, string pattern)
+        {
+            var masked = new StringBuilder(text.Length);
+            int index = 0;
+
+            while (index < text.Length)
+            {
+                char current = text[index];
+
+                if (current is '\'' or '"' or '`')
+                {
+                    index = SkipQuoted(text, index);
+                    masked.Append(' ');
+                    continue;
+                }
+
+                if (current == '[')
+                {
+                    int end = text.IndexOf(']', index + 1);
+                    index = end < 0 ? text.Length : end + 1;
+                    masked.Append(' ');
+                    continue;
+                }
+
+                if (current == '-' && index + 1 < text.Length && text[index + 1] == '-')
+                {
+                    int end = text.IndexOf('\n', index);
+                    index = end < 0 ? text.Length : end + 1;
+                    masked.Append(' ');
+                    continue;
+                }
+
+                if (current == '/' && index + 1 < text.Length && text[index + 1] == '*')
+                {
+                    int end = text.IndexOf("*/", index + 2, StringComparison.Ordinal);
+                    index = end < 0 ? text.Length : end + 2;
+                    masked.Append(' ');
+                    continue;
+                }
+
+                masked.Append(current);
+                index++;
+            }
+
+            return Regex.IsMatch(masked.ToString(), pattern, RegexOptions.IgnoreCase);
         }
 
         /// <summary>
