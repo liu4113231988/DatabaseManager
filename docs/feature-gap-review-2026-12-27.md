@@ -4,6 +4,7 @@
 > 审查对象：`DatabaseManager.Avalonia` 主线客户端（AppCore + Avalonia UI）及共享引擎（DatabaseInterpreter / DatabaseConverter / DatabaseManager.Core）
 > 依据材料：根目录 `Roadmap.md`、`DatabaseManager.Avalonia/docs/backlog.md`（2026-11-20）、`DatabaseManager/todo.md`（2026-11-17 审计，2026-12-12 回查）、README 已完成能力清单，以及对 AppCore 源码中显式「暂不支持 / NotSupportedException」分支的扫描核对。
 > 状态口径：**已实现 ≠ 已验收**。本文区分「验收缺口」「功能缺口」「待决策」「工程缺口」四类；「明确不做」项单独留档，不计为缺陷。
+> 更新口径：2026-12-27 已修复的缺口从本文清单移除，仅保留仍未闭环项；修复记录见 git 提交历史。
 
 ---
 
@@ -63,34 +64,22 @@
 
 ## 三、功能缺口（代码级明确限制）
 
-### 3.1 跨库转换：例程 / 触发器 / 残留语法（backlog §2.6，2026-12-07 更新）
-
-**MySQL 源：**
-- ~~触发器中 `SET NEW.col = ...` 无法解析（第三方语法包缺陷）~~ → **2026-12-27 已修复**：解析前把 `NEW.col` / `OLD.col` 预处理为带引用符标识符，生成后还原记录名并仅引用列名；触发器行记录变量替换改为只作用于代码标识符（字符串字面量 `'old='`、注释与引用标识符不会被改写）；MySQL→SQL Server（行级记录无法映射到 inserted/deleted 集合）与 MySQL→SQLite（SQLite 触发器不能直接改写 NEW/OLD 行）在准备阶段明确拒绝。
-- ~~例程生成器不输出参数默认值，带默认值的例程转 MySQL 被拒绝。~~ → **2026-12-27 已确认**：MySQL 不支持参数默认值语法，转 MySQL 保留显式拒绝（不静默丢弃）；SQL Server / Oracle / PostgreSQL 目标正常输出默认值；同时修复 Oracle 源参数默认值把 `DEFAULT` 关键字带入输出（原生成 `=DEFAULT100` / `DEFAULT DEFAULT100`）的问题。
-- ~~生成 MySQL 的 `EXCEPTION` 等价块需在块首声明处理器，尚未实现。~~ → **2026-12-27 已修复**：异常处理器条件按方言映射（2026-12-27 统一处理，见下），`WHEN OTHERS` → `SQLEXCEPTION`，空处理器补 `DO 0;`；MySQL 源 `DECLARE ... HANDLER` 因生成器不保留 `EXIT/CONTINUE` 与条件，转非 MySQL 目标改为显式拒绝（不再静默丢弃）。
+### 3.1 跨库转换：例程 / 触发器 / 残留语法（backlog §2.6，2026-12-27 清理）
 
 **PL/pgSQL 源（受限子集之外均拒绝）：**
-- 不支持：具名异常条件（`WHEN unique_violation` / `SQLSTATE`，需跨方言错误码映射）、嵌套异常块、`RAISE` 格式参数与 `ERRCODE/DETAIL/HINT`、非致命 `RAISE NOTICE/WARNING`、裸 `RAISE`、`RETURN QUERY`、游标变量、动态 SQL。
-- ~~`::` 后置转换显式拒绝（需按目标方言选择 `CAST` 类型写法，无实例验证前不做猜测）~~ → **2026-12-27 已修复**：解析前按 PostgreSQL 语法改写为 `CAST(expr AS type)` 并映射目标类型（Oracle `TO_CHAR` / MySQL `CONVERT` / SQL Server `CONVERT`），同步平移 token 坐标；覆盖 `LANGUAGE sql` 正文、嵌套转换与赋值/DML 场景；残留 `::` 仍由 `SourceSyntaxGuard` 兜底。
-- ~~`LANGUAGE sql` 中读取表的正文（需 `RETURN (SELECT ...)` 生成能力）未支持~~ → **2026-12-27 已修复**：末条单列查询读取表时生成 `RETURN (SELECT ...)` 标量子查询（无行 NULL、多行报错，与 PostgreSQL 语义一致），覆盖 SQL Server / Oracle / MySQL 目标；多列、通配符列、CTE / 集合运算与 `SELECT ... INTO` 仍显式拒绝。
-- ~~`SELECT ... INTO <变量>` 暂停转换（需实现首行取值、无结果置空语义）~~ → **2026-12-27 已修复**：PL/pgSQL 源改写成「目标变量先置 NULL + 单行查询赋值」（Oracle `FETCH NEXT 1 ROWS ONLY` / MySQL `LIMIT 0,1` / SQL Server `TOP 1`），支持多列与嵌套分支；带 OFFSET、CTE/集合运算、通配符列或非正整数字面量 LIMIT 的写法仍显式拒绝。
+- 不支持：具名异常条件（`WHEN unique_violation` / `SQLSTATE`）、嵌套异常块、`RAISE` 格式参数与 `ERRCODE/DETAIL/HINT`、非致命 `RAISE NOTICE/WARNING`、裸 `RAISE`、`RETURN QUERY` / `RETURN NEXT`（以及 `SETOF` 返回类型）、游标变量、动态 SQL。
+- 含 `EXCEPTION` 的块仅转 PostgreSQL：Oracle / SQL Server 的处理器不会自动回滚受保护块，MySQL 要求 `DECLARE ... HANDLER` 声明在块首，因此这三个目标显式拒绝。
 - PostgreSQL 触发器正文存于独立函数，触发器本身依赖函数转换结果手工改写，当前显式拒绝。
 
-**T-SQL / Oracle 源：**
+**T-SQL / Oracle / MySQL 源：**
 - `PRINT` 映射为 `DBMS_OUTPUT` / `RAISE INFO` 属非致命输出，与 `RAISERROR` 的语义区分仍需评估。
 - 隐式游标 `FOR r IN SELECT ...` 仅支持 Oracle / PostgreSQL 目标；T-SQL / MySQL 目标需读源库元数据声明带类型变量，当前拒绝。
+- MySQL 源 `DECLARE ... HANDLER` 转非 MySQL 目标显式拒绝（生成器不保留 `EXIT/CONTINUE` 与条件）。
 - Oracle `SYSTIMESTAMP` → MySQL/SQLite 精度细节、`MINUS`、外连接 `(+)` 未纳入残留语法检查，遇到时可能需人工确认。
-- ~~Oracle 具名异常条件（如 `DUP_VAL_ON_INDEX`）原样输出到目标方言，`WHEN OTHERS` 转 SQL Server 生成 `IF OTHERS = ERROR_NUMBER()`，空处理器无占位~~ → **2026-12-27 已修复**：`DUP_VAL_ON_INDEX` / `ZERO_DIVIDE` / `NO_DATA_FOUND` / `TOO_MANY_ROWS` 按 `unique_violation` / `division_by_zero` / `no_data_found` / `too_many_rows` 映射到 PostgreSQL、按 `1062` / `1365` / `1329` / `1172` 映射到 MySQL；`WHEN OTHERS` 映射为 MySQL `SQLEXCEPTION`、SQL Server `TRY/CATCH` 全部捕获；空处理器按目标补 `NULL;` / `DO 0;` / `DECLARE @__dbm_noop bit;`。无对应关系的条件与 SQL Server 目标的具名条件显式拒绝。
-- 生成 Oracle / SQL Server / MySQL 的 `EXCEPTION` 等价块仍需实现整块自动回滚。
-
-**通用（2026-12-27 更新）：**
-- ~~`ORDER BY` 表达式型排序键（`LOWER(a.name) DESC`、`a.x + 1`）按源码原样输出，内部标识符未走逐段引用符处理~~ → **已修复**：表达式型排序键现逐词扫描，函数名/关键字/字面量保持原样，列引用逐段加引用符（限定符保持裸名）；含 `::` 的排序键仍交由 `SourceSyntaxGuard` 拒绝。
 
 ### 3.2 表设计器限制（源码 `DefaultTableDesignService` 显式拒绝项）
 
-- **分区脚本需手工编辑**：分区 Tab 已支持编辑可回放 DDL 并通过 `ExecuteScriptAsync` 在事务内显式执行（SQLite / Unknown 除外），但仍不自动生成新增 / 合并 / 拆分分区的 ALTER 语句，真实实例回放待验收（backlog §2.3）。
-- **SQLite 已支持重建表式修改**：主键、外键、CHECK 约束及列类型 / 可空性 / 默认值修改通过单事务重建表实现（保留未命名 UNIQUE、列 COLLATE 与表选项）；自增列必须保留为单列主键，重建失败会回滚。
+- **分区脚本需手工编辑**：分区 Tab 可编辑可回放 DDL 并通过 `ExecuteScriptAsync` 在事务内显式执行（SQLite / Unknown 除外），但不自动生成新增 / 合并 / 拆分分区的 ALTER 语句；真实实例回放待验收（backlog §2.3）。
 - 现有列不能在设计器内重命名（需走数据库重命名语句）；部分方言不支持直接重命名主键。
 - 不直接修改现有计算列表达式/持久化属性、不切换现有列自增属性、不修改计算列/自增列的类型/默认值/可空性。
 - 部分方言不支持修改列字符集/排序规则、表注释；MySQL 含特殊属性的列需完整 `MODIFY COLUMN` DDL。
@@ -192,8 +181,8 @@
 
 1. **P0 · 验收闭环**：执行 AUDIT-23 端到端验收矩阵；优先补齐 SQL Server / MySQL / Oracle 真实实例回归（使用面最广），随后 DuckDB / DM8（解除转换拦截的前置条件）；关闭 AUDIT-03 的非默认 Schema 跨库验证。
 2. **P0 · 外部服务联调**：SSH 真实服务端、SMTP 真实投递、AI 真实模型效果——三者均为已宣传能力但未验证。
-3. **P1 · 转换缺口收敛**：优先处理高频场景——~~MySQL 触发器 `SET NEW.col`（已修复）~~、~~`ORDER BY` 表达式键引用符（已修复）~~、~~`SELECT ... INTO`（已修复）~~、~~`::` → `CAST` 改写（已修复）~~、~~`LANGUAGE sql` 查表正文（已修复）~~、~~参数默认值（MySQL 保留显式拒绝并修复 Oracle 源输出）~~、~~Oracle 具名异常条件映射（已修复）~~；PostgreSQL 源具名异常条件与动态 SQL 可后置。
-4. **P1 · 表设计器补全**：~~分区 ALTER 编辑~~（已支持编辑 DDL 并在事务内执行，仍不自动生成合并 / 拆分分区语句）、~~SQLite 表重建式约束修改~~（已实现并有真实 SQLite 回归）均已补齐；剩余计算列 / 自增属性切换等通用限制按需评估。
+3. **P1 · 转换缺口收敛**：本轮已完成 MySQL 触发器行记录引用、`ORDER BY` 表达式键、`SELECT ... INTO`、`::` → `CAST`、`LANGUAGE sql` 查表正文、参数默认值与 Oracle 具名异常条件映射；剩余高频项为 `RAISE` 格式参数，PostgreSQL 源具名异常条件与动态 SQL 可后置。
+4. **P1 · 表设计器补全**：已完成分区脚本编辑与事务内执行、SQLite 重建表式约束修改（均有回归）；剩余计算列 / 自增属性切换等通用限制按需评估。
 5. **P2 · 调度增强**：独立调度服务 / 秒级或 Quartz 扩展表达式按需评估（Cron 五段表达式已支持，计划校验已于 2026-12-27 补齐）。
 6. **P2 · 发布与 AOT**：完成 M7 三平台发布验证；建立其余驱动的 AOT 支持矩阵或明确永久排除清单。
 7. **P3 · 待决策项**：ER 图（对比矩阵中唯一缺失的核心能力，建议优先重新评估）、对象收藏/最近访问、网格布局记忆、插件宿主。
