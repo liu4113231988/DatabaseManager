@@ -177,7 +177,7 @@ namespace DatabaseConverter.Model
 
         // Keyword delimiters (such as CAST's AS) belong to the current call,
         // not to a nested call, quoted identifier, string, or comment.
-        private static int FindTopLevelKeyword(string text, string keyword)
+        internal static int FindTopLevelKeyword(string text, string keyword)
         {
             if (keyword.Length == 0)
             {

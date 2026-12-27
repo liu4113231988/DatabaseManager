@@ -103,7 +103,7 @@
 - T-SQL 源的 `BEGIN TRY ... BEGIN CATCH` 解析已修（语法包把 TRY 与 CATCH 两个块都挂在 `sql_clauses()` 上，之前两条语句序列互换并重复）；生成到 Oracle / PostgreSQL 时结构正确，但 `PRINT` 仍映射成 `DBMS_OUTPUT` / `RAISE INFO`，属于"非致命输出"，与 `RAISERROR` 的语义仍需分开评估。
 - 隐式游标 `FOR r IN SELECT ...` 目前只支持 Oracle / PostgreSQL：T-SQL 与 MySQL 必须按结果列声明带类型的变量，而列类型不在例程定义里（要读源库元数据），因此拒绝。若后续接入结果集元数据，需要同时处理 `SELECT *` 的展开与 MySQL `DECLARE ... HANDLER FOR NOT FOUND` 的块首声明约束。
 - ~~`ORDER BY` 列为待加固项~~（2026-12-27 已修复）：表达式型排序键（`LOWER(a.name) DESC`、`a.x + 1`、CASE 等）现逐词扫描，函数名/关键字/字面量保持原样，列引用逐段加引用符（限定符保持裸名）；含 `::` 的排序键仍保留原文交由 `SourceSyntaxGuard` 拒绝。
-- PL/pgSQL 正文里的 `::` 后置转换当前显式拒绝（提示改写成 `CAST(...)`）：自动改写需要按目标选择 `CAST` 的目标类型写法（MySQL 只接受 `SIGNED`/`CHAR`/`DECIMAL` 等，Oracle 的 `VARCHAR2` 需要长度），没有实例验证前不做猜测。残留的 `||` / `::` 由 `SourceSyntaxGuard` 统一拦截，避免生成"看起来可执行"的脚本。
+- ~~PL/pgSQL 正文里的 `::` 后置转换当前显式拒绝~~（2026-12-27 已修复）：解析前按 PostgreSQL 语法改写为 `CAST(expr AS type)` 并映射目标类型（Oracle `TO_CHAR` / MySQL `CONVERT` / SQL Server `CONVERT`），同步平移 token 坐标保证改写后的变量引用与字面量不被破坏；覆盖 `LANGUAGE sql` 正文、嵌套转换与赋值/INSERT 场景。残留的 `::` / `||` 仍由 `SourceSyntaxGuard` 统一拦截兜底。
 - `LANGUAGE sql` 中读取表的正文（`SELECT ... FROM ...`）尚未支持，需要 `RETURN (SELECT ...)` 生成能力。
 - ~~`SELECT ... INTO <变量>` 暂停转换，需实现取得首行、无结果时置空的赋值语义~~（2026-12-27 已修复）：PL/pgSQL 源改写成「目标变量先置 NULL + 单行查询赋值」（Oracle `FETCH NEXT 1 ROWS ONLY` / MySQL `LIMIT 0,1` / SQL Server `TOP 1`），支持多列与嵌套分支；带 OFFSET、CTE/集合运算、通配符列或非正整数字面量 LIMIT 的 `SELECT ... INTO` 仍显式拒绝。
 - MySQL 例程生成器不输出参数默认值，带默认值的例程转 MySQL 会被拒绝（保留调用契约优先于覆盖）。

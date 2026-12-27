@@ -506,16 +506,21 @@ namespace DatabaseConverter.Core
                     {
                         if (targetFunctionName == "CAST")
                         {
-                            string[] items = sbArgs.ToString().Split("AS");
-                            string dataType = items.LastOrDefault().Trim();
+                            string castArgs = sbArgs.ToString();
+                            int asIndex = FunctionFormula.FindTopLevelKeyword(castArgs, "AS");
 
-                            if (DataTypeHelper.IsCharType(dataType))
+                            if (asIndex >= 0)
                             {
-                                if (routineType == RoutineType.PROCEDURE || routineType == RoutineType.FUNCTION || routineType == RoutineType.TRIGGER)
+                                string dataType = castArgs.Substring(asIndex + "AS".Length).Trim();
+
+                                if (DataTypeHelper.IsCharType(dataType))
                                 {
-                                    targetFunctionName = "TO_CHAR";
-                                    sbArgs.Clear();
-                                    sbArgs.Append(items[0].Trim());
+                                    if (routineType == RoutineType.PROCEDURE || routineType == RoutineType.FUNCTION || routineType == RoutineType.TRIGGER)
+                                    {
+                                        targetFunctionName = "TO_CHAR";
+                                        sbArgs.Clear();
+                                        sbArgs.Append(castArgs.Substring(0, asIndex).Trim());
+                                    }
                                 }
                             }
                         }

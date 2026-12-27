@@ -826,15 +826,83 @@ internal static class PostgresRoutineChecks
         Assert(literal.Contains("'a || b'"),
             "字符串字面量里的 || 必须原样保留：" + literal);
 
-        // :: 在目标库没有安全映射：MySQL 的 CAST 类型表与 PostgreSQL 不同，
-        // Oracle / T-SQL 的 CAST 目标类型也要显式长度，因此只接受手写的 CAST。
-        AssertRejected<Function>(DatabaseType.Postgres, DatabaseType.SqlServer, """
-            CREATE OR REPLACE FUNCTION public.f_cast(p_v integer) RETURNS varchar AS $body$
+        // :: 后置转换在目标库没有等价语法：解析前要改写成 CAST(... AS ...) 并映射目标类型，
+        // 且改写后变量 token 的坐标仍要能还原出正确名字（转换后还有变量/嵌套转换时最容易错位）。
+        const string castFunction = """
+            CREATE OR REPLACE FUNCTION public.f_cast(p_a integer, p_b varchar) RETURNS varchar AS $body$
             BEGIN
-              RETURN p_v::varchar;
+              RETURN (p_a::varchar(20) || '-' || p_b)::varchar(40);
             END;
             $body$ LANGUAGE plpgsql;
-            """, "postfix cast");
+            """;
+
+        string castSqlServer = Translate<Function>(DatabaseType.Postgres, DatabaseType.SqlServer, castFunction);
+        Assert(!castSqlServer.Contains("::", StringComparison.Ordinal)
+               && castSqlServer.Contains("CONVERT(varchar(20),@p_a)", StringComparison.Ordinal)
+               && castSqlServer.Contains("CONVERT(varchar(40),(", StringComparison.Ordinal)
+               && castSqlServer.Contains("@p_b", StringComparison.Ordinal),
+            "SQL Server 目标必须把 :: 改写为 CAST 并保留转换后的变量引用：" + castSqlServer);
+
+        string castOracle = Translate<Function>(DatabaseType.Postgres, DatabaseType.Oracle, castFunction);
+        Assert(!castOracle.Contains("::", StringComparison.Ordinal)
+               && castOracle.Contains("TO_CHAR(p_a)", StringComparison.Ordinal)
+               && castOracle.Contains("TO_CHAR((TO_CHAR(p_a) || '-' || p_b))", StringComparison.Ordinal),
+            "Oracle 目标必须把 :: 改写为 CAST/TO_CHAR 且不丢失嵌套表达式：" + castOracle);
+
+        string castMySql = Translate<Function>(DatabaseType.Postgres, DatabaseType.MySql, castFunction);
+        Assert(!castMySql.Contains("::", StringComparison.Ordinal)
+               && castMySql.Contains("CONCAT(CONVERT(p_a,CHAR) , '-' , p_b)", StringComparison.Ordinal)
+               && castMySql.Contains("CONVERT((CONCAT(", StringComparison.Ordinal),
+            "MySQL 目标必须把 :: 改写为 CONVERT/CAST 并保留转换后的变量引用：" + castMySql);
+
+        // 赋值与 DML 里的 :: 走语句级改写，连续两条语句都要命中且坐标不能互相影响。
+        const string castProcedure = """
+            CREATE OR REPLACE PROCEDURE public.p_cast(p_id integer) AS $$
+            DECLARE
+              v_name varchar(20);
+            BEGIN
+              v_name := p_id::varchar(20);
+              INSERT INTO log(msg) VALUES (v_name::varchar(10));
+            END;
+            $$ LANGUAGE plpgsql;
+            """;
+
+        string castProcedureSqlServer = Translate<Procedure>(DatabaseType.Postgres, DatabaseType.SqlServer, castProcedure);
+        Assert(castProcedureSqlServer.Contains("SET @v_name = CONVERT(varchar(20),@p_id)", StringComparison.Ordinal)
+               && castProcedureSqlServer.Contains("VALUES(CONVERT(varchar(10),@v_name))", StringComparison.Ordinal),
+            "赋值与 INSERT 里的 :: 都要改写成目标 CAST 且变量名正确：" + castProcedureSqlServer);
+
+        string castProcedureOracle = Translate<Procedure>(DatabaseType.Postgres, DatabaseType.Oracle, castProcedure);
+        Assert(castProcedureOracle.Contains("v_name := TO_CHAR(p_id)", StringComparison.Ordinal)
+               && castProcedureOracle.Contains("VALUES(TO_CHAR(v_name))", StringComparison.Ordinal),
+            "Oracle 赋值与 INSERT 里的 :: 都要改写成 TO_CHAR：" + castProcedureOracle);
+
+        string castProcedureMySql = Translate<Procedure>(DatabaseType.Postgres, DatabaseType.MySql, castProcedure);
+        Assert(castProcedureMySql.Contains("SET v_name = CONVERT(p_id,CHAR)", StringComparison.Ordinal)
+               && castProcedureMySql.Contains("VALUES(CONVERT(v_name,CHAR))", StringComparison.Ordinal),
+            "MySQL 赋值与 INSERT 里的 :: 都要改写成 CONVERT：" + castProcedureMySql);
+
+        // 字符串字面量里的 :: 是普通文本：不能改写，也不能触发残留检查。
+        string castLiteral = Translate<Function>(DatabaseType.Postgres, DatabaseType.SqlServer, """
+            CREATE OR REPLACE FUNCTION public.f_cast_lit(p_b varchar) RETURNS varchar AS $body$
+            BEGIN
+              RETURN 'a::b' || p_b;
+            END;
+            $body$ LANGUAGE plpgsql;
+            """);
+        Assert(castLiteral.Contains("'a::b'", StringComparison.Ordinal)
+               && castLiteral.Contains("@p_b", StringComparison.Ordinal),
+            "字符串字面量里的 :: 必须原样保留且不影响后续变量：" + castLiteral);
+
+        // LANGUAGE sql 正文里的 :: 走同一套改写，生成 RETURN CAST(...)。
+        string sqlBodyCast = Translate<Function>(DatabaseType.Postgres, DatabaseType.SqlServer, """
+            CREATE OR REPLACE FUNCTION public.f_sqlcast(p_v integer) RETURNS varchar AS $$
+              SELECT p_v::varchar(20)
+            $$ LANGUAGE sql;
+            """);
+        Assert(sqlBodyCast.Contains("RETURN CONVERT(varchar(20),@p_v)", StringComparison.Ordinal)
+               && !sqlBodyCast.Contains("::", StringComparison.Ordinal),
+            "LANGUAGE sql 函数正文的 :: 也要改写成目标 CAST：" + sqlBodyCast);
 
         // 目标就是 PostgreSQL 时 :: 是原生写法，不能误拒。
         string postgres = Translate<Function>(DatabaseType.Postgres, DatabaseType.Postgres, """

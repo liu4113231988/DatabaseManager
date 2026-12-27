@@ -5,6 +5,8 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Runtime.CompilerServices;
+using System.Text;
 using System.Text.RegularExpressions;
 
 namespace DatabaseConverter.Core
@@ -53,7 +55,123 @@ namespace DatabaseConverter.Core
         private static readonly string[] CaseBranchEnd = { "WHEN", "ELSE", "END" };
         private static readonly string[] ExceptionHandlerEnd = { "WHEN", "END" };
 
-        public static void Prepare(RoutineScript routine, DatabaseType source, DatabaseType target, string definition)
+        private static readonly ConditionalWeakTable<RoutineScript, RoutineDefinitionBuilder> DefinitionBuilders = new();
+
+        /// <summary>
+        /// PL/pgSQL 正文里的 <c>::</c> 在解析前要改写成 <c>CAST(... AS ...)</c>，
+        /// 改写会改变文本长度；同时 ScriptTokenProcessor 依赖 token 坐标从定义原文恢复符号。
+        /// 这里记录每个被改写表达式/语句的区间，一边解析一边把 token 坐标平移到改写后的定义上，
+        /// 最后把同一批改写应用到定义文本，保证坐标与文本一致。
+        /// </summary>
+        private sealed class RoutineDefinitionBuilder
+        {
+            private readonly string original;
+            private readonly List<DefinitionEdit> edits = new();
+
+            public RoutineDefinitionBuilder(string original)
+            {
+                this.original = original;
+            }
+
+            private readonly record struct DefinitionEdit(int Start, int Length, string Replacement);
+
+            private int DeltaBefore(int position)
+            {
+                int delta = 0;
+
+                foreach (DefinitionEdit edit in this.edits)
+                {
+                    if (edit.Start < position)
+                        delta += edit.Replacement.Length - edit.Length;
+                }
+
+                return delta;
+            }
+
+            public int NormalizeStatement(int originalStart, string text, out string normalized)
+            {
+                normalized = text;
+
+                if (text.Contains("::", StringComparison.Ordinal))
+                {
+                    try
+                    {
+                        normalized = new PostgreSqlRuleAnalyser(text).NormalizePostfixCasts();
+                    }
+                    catch (FormatException)
+                    {
+                        // 语法错误交给常规解析返回诊断；未改写时 :: 会被残留检查拦下。
+                        normalized = text;
+                    }
+                }
+
+                return this.Register(originalStart, text, normalized);
+            }
+
+            public int NormalizeExpression(int originalStart, string expression, out string normalized)
+            {
+                normalized = expression;
+
+                if (expression.Contains("::", StringComparison.Ordinal))
+                {
+                    try
+                    {
+                        string wrapped = ExpressionPrefix + expression;
+                        string result = new PostgreSqlRuleAnalyser(wrapped).NormalizePostfixCasts();
+
+                        if (result.StartsWith(ExpressionPrefix, StringComparison.Ordinal))
+                            normalized = result.Substring(ExpressionPrefix.Length);
+                    }
+                    catch (FormatException)
+                    {
+                        normalized = expression;
+                    }
+                }
+
+                return this.Register(originalStart, expression, normalized);
+            }
+
+            private int Register(int originalStart, string originalText, string normalized)
+            {
+                int newStart = originalStart + this.DeltaBefore(originalStart);
+
+                if (!string.Equals(normalized, originalText, StringComparison.Ordinal))
+                    this.edits.Add(new DefinitionEdit(originalStart, originalText.Length, normalized));
+
+                return newStart;
+            }
+
+            public string Build()
+            {
+                if (this.edits.Count == 0)
+                    return this.original;
+
+                var builder = new StringBuilder(this.original.Length);
+
+                int cursor = 0;
+
+                foreach (DefinitionEdit edit in this.edits.OrderBy(item => item.Start))
+                {
+                    if (edit.Start < cursor)
+                        throw new InvalidOperationException("PL/pgSQL expression rewrites overlap; token positions cannot be preserved.");
+
+                    builder.Append(this.original, cursor, edit.Start - cursor);
+                    builder.Append(edit.Replacement);
+                    cursor = edit.Start + edit.Length;
+                }
+
+                builder.Append(this.original, cursor, this.original.Length - cursor);
+
+                return builder.ToString();
+            }
+        }
+
+        private static RoutineDefinitionBuilder GetDefinitionBuilder(RoutineScript routine)
+        {
+            return DefinitionBuilders.TryGetValue(routine, out RoutineDefinitionBuilder builder) ? builder : null;
+        }
+
+        public static string Prepare(RoutineScript routine, DatabaseType source, DatabaseType target, string definition)
         {
             if (target == DatabaseType.Sqlite)
                 throw new NotSupportedException("SQLite does not support SQL-defined functions or stored procedures.");
@@ -80,8 +198,7 @@ namespace DatabaseConverter.Core
 
             if (source == DatabaseType.Postgres)
             {
-                TranslatePortablePostgresRoutine(routine, target, definition);
-                return;
+                return TranslatePortablePostgresRoutine(routine, target, definition);
             }
 
             if (source == DatabaseType.SqlServer && routine.IsInlineTableFunction)
@@ -110,6 +227,8 @@ namespace DatabaseConverter.Core
                 PrepareSqlServerCursor(routine, definition);
                 ValidateSqlServerProcedure(routine.Statements);
             }
+
+            return definition;
         }
 
         private static void ValidateSqlServerProcedure(IEnumerable<Statement> statements)
@@ -148,7 +267,7 @@ namespace DatabaseConverter.Core
         /// dollar-quoted literal. Translate the portable subset of that literal and reject
         /// everything else, so no routine is emitted with a silently changed contract.
         /// </summary>
-        private static void TranslatePortablePostgresRoutine(RoutineScript routine, DatabaseType target, string definition)
+        private static string TranslatePortablePostgresRoutine(RoutineScript routine, DatabaseType target, string definition)
         {
             PostgresRoutineText text = ReadDollarQuotedBody(definition);
             (string parameters, int afterParameters) = ReadParameterList(text.Header);
@@ -166,12 +285,26 @@ namespace DatabaseConverter.Core
 
             routine.Statements.Clear();
 
-            if (string.Equals(language, "sql", StringComparison.OrdinalIgnoreCase))
-                AddSqlLanguageBody(routine, text.Body, text.BodyStart);
-            else if (string.Equals(language, "plpgsql", StringComparison.OrdinalIgnoreCase))
-                AddPlPgSqlBody(routine, text.Body, text.BodyStart);
-            else
-                throw Unsupported($"The body language '{language ?? "unspecified"}' is not converted; only SQL and PL/pgSQL bodies are supported.");
+            var builder = new RoutineDefinitionBuilder(definition);
+            DefinitionBuilders.Add(routine, builder);
+
+            string normalizedDefinition;
+
+            try
+            {
+                if (string.Equals(language, "sql", StringComparison.OrdinalIgnoreCase))
+                    AddSqlLanguageBody(routine, text.Body, text.BodyStart);
+                else if (string.Equals(language, "plpgsql", StringComparison.OrdinalIgnoreCase))
+                    AddPlPgSqlBody(routine, text.Body, text.BodyStart);
+                else
+                    throw Unsupported($"The body language '{language ?? "unspecified"}' is not converted; only SQL and PL/pgSQL bodies are supported.");
+
+                normalizedDefinition = builder.Build();
+            }
+            finally
+            {
+                DefinitionBuilders.Remove(routine);
+            }
 
             // PL/pgSQL 的 SELECT INTO 取首行，无结果时把变量置空；目标方言的 SELECT INTO 语义不同
             // （Oracle 无数据抛 NO_DATA_FOUND，T-SQL/MySQL 保留旧值且 T-SQL 多行取最后一行），
@@ -246,6 +379,8 @@ namespace DatabaseConverter.Core
                     }
                 }
             }
+
+            return normalizedDefinition;
         }
 
         private static string GetGeneratedVariableName(string definition, string prefix, ref int index)
@@ -1454,6 +1589,14 @@ namespace DatabaseConverter.Core
             string text = sql.Substring(start);
             int position = offset + start;
 
+            RoutineDefinitionBuilder builder = GetDefinitionBuilder(routine);
+
+            if (builder != null)
+            {
+                position = builder.NormalizeStatement(position, text, out string normalized);
+                text = normalized;
+            }
+
             AnalyseResult result = AnalyseCommon(text);
 
             if (result.HasError || result.Script == null)
@@ -1484,6 +1627,15 @@ namespace DatabaseConverter.Core
 
         private static TokenInfo TranslateExpression(RoutineScript routine, string expression, int offset)
         {
+            int expressionPosition = offset;
+            RoutineDefinitionBuilder builder = GetDefinitionBuilder(routine);
+
+            if (builder != null)
+            {
+                expressionPosition = builder.NormalizeExpression(offset, expression, out string normalized);
+                expression = normalized;
+            }
+
             AnalyseResult result = AnalyseCommon(ExpressionPrefix + expression);
 
             if (result.HasError || result.Script == null)
@@ -1495,7 +1647,7 @@ namespace DatabaseConverter.Core
             if (column == null || select.Columns.Count != 1)
                 throw Unsupported($"The expression '{Shorten(expression)}' is not a scalar expression.");
 
-            int shift = offset - ExpressionPrefix.Length;
+            int shift = expressionPosition - ExpressionPrefix.Length;
 
             if (shift < 0)
                 throw Unsupported($"The expression '{Shorten(expression)}' could not be located in the routine definition.");

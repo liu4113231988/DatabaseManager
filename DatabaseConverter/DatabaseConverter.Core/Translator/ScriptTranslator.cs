@@ -145,10 +145,14 @@ namespace DatabaseConverter.Core
                     }
                 }
                 if (script is RoutineScript routine)
-                    RoutineCompatibility.Prepare(routine, this.sourceDbType, this.targetDbType, definition);
+                    definition = RoutineCompatibility.Prepare(routine, this.sourceDbType, this.targetDbType, definition);
 
                 if (script is TriggerScript trigger)
                     TriggerCompatibility.Prepare(trigger, this.sourceDbType, this.targetDbType, definition);
+
+                // 例程正文里的后置类型转换会被改写成 CAST(...)，定义文本随之变化；
+                // 后续 token 坐标恢复必须读取改写后的文本。
+                dbObj.Definition = definition;
 
                 if (string.IsNullOrEmpty(dbObj.Name) && !string.IsNullOrEmpty(script.Name?.Symbol))
                 {
