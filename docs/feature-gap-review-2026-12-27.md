@@ -68,7 +68,7 @@
 **MySQL 源：**
 - ~~触发器中 `SET NEW.col = ...` 无法解析（第三方语法包缺陷）~~ → **2026-12-27 已修复**：解析前把 `NEW.col` / `OLD.col` 预处理为带引用符标识符，生成后还原记录名并仅引用列名；触发器行记录变量替换改为只作用于代码标识符（字符串字面量 `'old='`、注释与引用标识符不会被改写）；MySQL→SQL Server（行级记录无法映射到 inserted/deleted 集合）与 MySQL→SQLite（SQLite 触发器不能直接改写 NEW/OLD 行）在准备阶段明确拒绝。
 - ~~例程生成器不输出参数默认值，带默认值的例程转 MySQL 被拒绝。~~ → **2026-12-27 已确认**：MySQL 不支持参数默认值语法，转 MySQL 保留显式拒绝（不静默丢弃）；SQL Server / Oracle / PostgreSQL 目标正常输出默认值；同时修复 Oracle 源参数默认值把 `DEFAULT` 关键字带入输出（原生成 `=DEFAULT100` / `DEFAULT DEFAULT100`）的问题。
-- 生成 MySQL 的 `EXCEPTION` 等价块需在块首声明处理器，尚未实现。
+- ~~生成 MySQL 的 `EXCEPTION` 等价块需在块首声明处理器，尚未实现。~~ → **2026-12-27 已修复**：异常处理器条件按方言映射（2026-12-27 统一处理，见下），`WHEN OTHERS` → `SQLEXCEPTION`，空处理器补 `DO 0;`；MySQL 源 `DECLARE ... HANDLER` 因生成器不保留 `EXIT/CONTINUE` 与条件，转非 MySQL 目标改为显式拒绝（不再静默丢弃）。
 
 **PL/pgSQL 源（受限子集之外均拒绝）：**
 - 不支持：具名异常条件（`WHEN unique_violation` / `SQLSTATE`，需跨方言错误码映射）、嵌套异常块、`RAISE` 格式参数与 `ERRCODE/DETAIL/HINT`、非致命 `RAISE NOTICE/WARNING`、裸 `RAISE`、`RETURN QUERY`、游标变量、动态 SQL。
@@ -81,6 +81,7 @@
 - `PRINT` 映射为 `DBMS_OUTPUT` / `RAISE INFO` 属非致命输出，与 `RAISERROR` 的语义区分仍需评估。
 - 隐式游标 `FOR r IN SELECT ...` 仅支持 Oracle / PostgreSQL 目标；T-SQL / MySQL 目标需读源库元数据声明带类型变量，当前拒绝。
 - Oracle `SYSTIMESTAMP` → MySQL/SQLite 精度细节、`MINUS`、外连接 `(+)` 未纳入残留语法检查，遇到时可能需人工确认。
+- ~~Oracle 具名异常条件（如 `DUP_VAL_ON_INDEX`）原样输出到目标方言，`WHEN OTHERS` 转 SQL Server 生成 `IF OTHERS = ERROR_NUMBER()`，空处理器无占位~~ → **2026-12-27 已修复**：`DUP_VAL_ON_INDEX` / `ZERO_DIVIDE` / `NO_DATA_FOUND` / `TOO_MANY_ROWS` 按 `unique_violation` / `division_by_zero` / `no_data_found` / `too_many_rows` 映射到 PostgreSQL、按 `1062` / `1365` / `1329` / `1172` 映射到 MySQL；`WHEN OTHERS` 映射为 MySQL `SQLEXCEPTION`、SQL Server `TRY/CATCH` 全部捕获；空处理器按目标补 `NULL;` / `DO 0;` / `DECLARE @__dbm_noop bit;`。无对应关系的条件与 SQL Server 目标的具名条件显式拒绝。
 - 生成 Oracle / SQL Server / MySQL 的 `EXCEPTION` 等价块仍需实现整块自动回滚。
 
 **通用（2026-12-27 更新）：**
@@ -191,7 +192,7 @@
 
 1. **P0 · 验收闭环**：执行 AUDIT-23 端到端验收矩阵；优先补齐 SQL Server / MySQL / Oracle 真实实例回归（使用面最广），随后 DuckDB / DM8（解除转换拦截的前置条件）；关闭 AUDIT-03 的非默认 Schema 跨库验证。
 2. **P0 · 外部服务联调**：SSH 真实服务端、SMTP 真实投递、AI 真实模型效果——三者均为已宣传能力但未验证。
-3. **P1 · 转换缺口收敛**：优先处理高频场景——~~MySQL 触发器 `SET NEW.col`（已修复）~~、~~`ORDER BY` 表达式键引用符（已修复）~~、~~`SELECT ... INTO`（已修复）~~、~~`::` → `CAST` 改写（已修复）~~、~~`LANGUAGE sql` 查表正文（已修复）~~、~~参数默认值（MySQL 保留显式拒绝并修复 Oracle 源输出）~~；具名异常映射与动态 SQL 可后置。
+3. **P1 · 转换缺口收敛**：优先处理高频场景——~~MySQL 触发器 `SET NEW.col`（已修复）~~、~~`ORDER BY` 表达式键引用符（已修复）~~、~~`SELECT ... INTO`（已修复）~~、~~`::` → `CAST` 改写（已修复）~~、~~`LANGUAGE sql` 查表正文（已修复）~~、~~参数默认值（MySQL 保留显式拒绝并修复 Oracle 源输出）~~、~~Oracle 具名异常条件映射（已修复）~~；PostgreSQL 源具名异常条件与动态 SQL 可后置。
 4. **P1 · 表设计器补全**：~~分区 ALTER 编辑~~（已支持编辑 DDL 并在事务内执行，仍不自动生成合并 / 拆分分区语句）、~~SQLite 表重建式约束修改~~（已实现并有真实 SQLite 回归）均已补齐；剩余计算列 / 自增属性切换等通用限制按需评估。
 5. **P2 · 调度增强**：独立调度服务 / 秒级或 Quartz 扩展表达式按需评估（Cron 五段表达式已支持，计划校验已于 2026-12-27 补齐）。
 6. **P2 · 发布与 AOT**：完成 M7 三平台发布验证；建立其余驱动的 AOT 支持矩阵或明确永久排除清单。

@@ -535,7 +535,17 @@ namespace SqlAnalyser.Core
                         this.AppendLine($"DECLARE EXIT HANDLER FOR {exceptionItem.Name}");
                         this.AppendLine("BEGIN");
 
-                        this.AppendChildStatements(exceptionItem.Statements, true);
+                        if (exceptionItem.Statements.Count == 0)
+                        {
+                            // 空的处理器体补一条无副作用的 DO 0，避免生成无法执行的空 BEGIN END。
+                            this.IncreaseLevel();
+                            this.AppendLine("DO 0;");
+                            this.DecreaseLevel();
+                        }
+                        else
+                        {
+                            this.AppendChildStatements(exceptionItem.Statements, true);
+                        }
 
                         this.AppendLine("END;");
                     }

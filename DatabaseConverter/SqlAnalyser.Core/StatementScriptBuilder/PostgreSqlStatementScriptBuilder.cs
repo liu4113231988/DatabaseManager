@@ -517,7 +517,17 @@ namespace SqlAnalyser.Core
 
                     this.AppendLine($"WHEN {name} THEN");
 
-                    this.AppendChildStatements(exceptionItem.Statements, true);
+                    if (exceptionItem.Statements.Count == 0)
+                    {
+                        // PL/pgSQL 不允许空处理器：Oracle 的 NULL; 在解析阶段被丢弃，这里补回去。
+                        this.IncreaseLevel();
+                        this.AppendLine("NULL;");
+                        this.DecreaseLevel();
+                    }
+                    else
+                    {
+                        this.AppendChildStatements(exceptionItem.Statements, true);
+                    }
                 }
             }
             else if (statement is TryCatchStatement tryCatch)

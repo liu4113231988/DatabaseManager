@@ -196,6 +196,8 @@ namespace DatabaseConverter.Core
             if (target == DatabaseType.MySql && routine.Parameters.Any(parameter => parameter.DefaultValue != null))
                 throw new NotSupportedException("The MySQL generator cannot keep parameter default values; make the default explicit at every call site or use a target that supports it.");
 
+            ExceptionCompatibility.Prepare(routine, source, target);
+
             if (source == DatabaseType.Postgres)
             {
                 return TranslatePortablePostgresRoutine(routine, target, definition);

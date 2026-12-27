@@ -400,7 +400,19 @@ namespace SqlAnalyser.Core
                 this.AppendLine("END TRY");
 
                 this.AppendLine("BEGIN CATCH");
-                this.AppendChildStatements(tryCatch.CatchStatements, true);
+
+                if (tryCatch.CatchStatements.Count == 0)
+                {
+                    // 空的 CATCH 块补一条无副作用的声明：Oracle 的 WHEN OTHERS THEN NULL; 会解析成空处理器。
+                    this.IncreaseLevel();
+                    this.AppendLine("DECLARE @__dbm_noop bit;");
+                    this.DecreaseLevel();
+                }
+                else
+                {
+                    this.AppendChildStatements(tryCatch.CatchStatements, true);
+                }
+
                 this.AppendLine("END CATCH");
 
             }

@@ -73,6 +73,7 @@ END");
         CheckPostgresRoutineAssignments();
         CheckNestedCastArguments();
         CheckParameterDefaults();
+        CheckExceptionConditions();
 
         Console.WriteLine("Translation checks passed: no residual T-SQL @/@@ after SqlServer→Postgres.");
     }
@@ -221,6 +222,95 @@ END");
             "T-SQL 参数默认值转 PostgreSQL 输出 DEFAULT：" + tsqlToPostgres);
 
         AssertRejected<Function>(DatabaseType.SqlServer, DatabaseType.MySql, tsqlSource, "default values");
+    }
+
+    /// <summary>
+    /// 异常条件必须按目标方言映射（Oracle 的 DUP_VAL_ON_INDEX 不能原样写进 PostgreSQL / MySQL），
+    /// 没有对应关系的条件、MySQL 的 HANDLER 声明必须显式拒绝，不能生成无法编译或语义丢失的脚本。
+    /// </summary>
+    private static void CheckExceptionConditions()
+    {
+        const string oracleNamed = """
+            CREATE OR REPLACE PROCEDURE p_ins(p_id NUMBER) IS
+            BEGIN
+              INSERT INTO log(id) VALUES (p_id);
+            EXCEPTION
+              WHEN DUP_VAL_ON_INDEX THEN
+                UPDATE log SET id = p_id WHERE id = 0;
+              WHEN OTHERS THEN
+                NULL;
+            END;
+            """;
+
+        string postgres = Translate<Procedure>(DatabaseType.Oracle, DatabaseType.Postgres, oracleNamed);
+        Assert(postgres.Contains("WHEN unique_violation THEN", StringComparison.OrdinalIgnoreCase)
+               && postgres.Contains("WHEN OTHERS THEN", StringComparison.OrdinalIgnoreCase)
+               && !postgres.Contains("DUP_VAL_ON_INDEX", StringComparison.OrdinalIgnoreCase)
+               && Regex.IsMatch(postgres, @"WHEN OTHERS THEN\s+NULL;", RegexOptions.IgnoreCase),
+            "Oracle 异常条件要映射成 PostgreSQL 条件名，空处理器补 NULL：" + postgres);
+
+        string mySql = Translate<Procedure>(DatabaseType.Oracle, DatabaseType.MySql, oracleNamed);
+        Assert(mySql.Contains("DECLARE EXIT HANDLER FOR 1062", StringComparison.OrdinalIgnoreCase)
+               && mySql.Contains("DECLARE EXIT HANDLER FOR SQLEXCEPTION", StringComparison.OrdinalIgnoreCase)
+               && !mySql.Contains("OTHERS", StringComparison.OrdinalIgnoreCase)
+               && mySql.Contains("DO 0;", StringComparison.OrdinalIgnoreCase)
+               && mySql.IndexOf("DECLARE EXIT HANDLER", StringComparison.OrdinalIgnoreCase)
+                    < mySql.IndexOf("INSERT INTO", StringComparison.OrdinalIgnoreCase),
+            "Oracle 异常要映射成 MySQL 处理器且声明在语句之前：" + mySql);
+
+        string sqlServer = Translate<Procedure>(DatabaseType.Oracle, DatabaseType.SqlServer, """
+            CREATE OR REPLACE PROCEDURE p_ins(p_id NUMBER) IS
+            BEGIN
+              INSERT INTO log(id) VALUES (p_id);
+            EXCEPTION
+              WHEN OTHERS THEN
+                UPDATE log SET id = p_id WHERE id = 0;
+            END;
+            """);
+        Assert(sqlServer.Contains("BEGIN TRY", StringComparison.OrdinalIgnoreCase)
+               && sqlServer.Contains("BEGIN CATCH", StringComparison.OrdinalIgnoreCase)
+               && Regex.IsMatch(sqlServer, @"BEGIN CATCH[\s\S]*UPDATE[\s\S]*END CATCH", RegexOptions.IgnoreCase)
+               && !sqlServer.Contains("ERROR_NUMBER", StringComparison.OrdinalIgnoreCase)
+               && !sqlServer.Contains("IF OTHERS", StringComparison.OrdinalIgnoreCase),
+            "Oracle WHEN OTHERS 转 SQL Server 要生成 TRY/CATCH，不能生成 IF OTHERS = ERROR_NUMBER()：" + sqlServer);
+
+        string sqlServerEmpty = Translate<Procedure>(DatabaseType.Oracle, DatabaseType.SqlServer, """
+            CREATE OR REPLACE PROCEDURE p_ins(p_id NUMBER) IS
+            BEGIN
+              INSERT INTO log(id) VALUES (p_id);
+            EXCEPTION
+              WHEN OTHERS THEN
+                NULL;
+            END;
+            """);
+        Assert(Regex.IsMatch(sqlServerEmpty, @"BEGIN CATCH\s+DECLARE @__dbm_noop bit;\s+END CATCH", RegexOptions.IgnoreCase),
+            "空的 WHEN OTHERS 处理器在 SQL Server 中要补一条无副作用语句：" + sqlServerEmpty);
+
+        AssertRejected<Procedure>(DatabaseType.Oracle, DatabaseType.SqlServer, oracleNamed, "SQL Server");
+
+        AssertRejected<Procedure>(DatabaseType.Oracle, DatabaseType.Postgres, """
+            CREATE OR REPLACE PROCEDURE p_ins(p_id NUMBER) IS
+            BEGIN
+              INSERT INTO log(id) VALUES (p_id);
+            EXCEPTION
+              WHEN VALUE_ERROR THEN
+                NULL;
+            END;
+            """, "VALUE_ERROR");
+
+        const string mySqlHandler = """
+            CREATE PROCEDURE p_ins(IN p_id INT)
+            BEGIN
+              DECLARE EXIT HANDLER FOR 1062
+              BEGIN
+                UPDATE log SET id = p_id WHERE id = 0;
+              END;
+              INSERT INTO log(id) VALUES (p_id);
+            END
+            """;
+
+        AssertRejected<Procedure>(DatabaseType.MySql, DatabaseType.Postgres, mySqlHandler, "HANDLER");
+        AssertRejected<Procedure>(DatabaseType.MySql, DatabaseType.Oracle, mySqlHandler, "HANDLER");
     }
 
     private static string Translate<T>(DatabaseType sourceType, DatabaseType targetType, string sql)

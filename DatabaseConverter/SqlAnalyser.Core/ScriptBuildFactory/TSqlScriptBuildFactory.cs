@@ -123,12 +123,18 @@ namespace SqlAnalyser.Core
 
                 foreach (ExceptionItem exceptionItem in exceptionStatement.Items)
                 {
-                    sb.AppendLine($"IF {exceptionItem.Name} = ERROR_PROCEDURE() OR {exceptionItem.Name} = ERROR_NUMBER()");
-                    sb.AppendLine("BEGIN");
+                    // 具名条件在转换准备阶段映射或拒绝；走到这里只可能是全部捕获。
+                    if (!string.Equals(exceptionItem.Name?.Symbol?.Trim(), "OTHERS", StringComparison.OrdinalIgnoreCase))
+                        throw new NotSupportedException($"The exception condition '{exceptionItem.Name?.Symbol}' has no verified SQL Server equivalent; use WHEN OTHERS or rewrite the handler with explicit ERROR_NUMBER() checks.");
 
-                    appendStatements(exceptionItem.Statements);
-
-                    sb.AppendLine("END");
+                    if (exceptionItem.Statements.Count == 0)
+                    {
+                        sb.AppendLine("DECLARE @__dbm_noop bit;");
+                    }
+                    else
+                    {
+                        appendStatements(exceptionItem.Statements);
+                    }
                 }
 
                 sb.AppendLine("END CATCH");

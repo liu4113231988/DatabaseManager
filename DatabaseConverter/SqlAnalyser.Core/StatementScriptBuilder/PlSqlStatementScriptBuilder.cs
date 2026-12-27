@@ -584,7 +584,17 @@ namespace SqlAnalyser.Core
                     this.AppendLine($"WHEN {exceptionItem.Name} THEN");
                     this.AppendLine("BEGIN");
 
-                    this.AppendChildStatements(exceptionItem.Statements, true);
+                    if (exceptionItem.Statements.Count == 0)
+                    {
+                        // PL/SQL 不允许空 BEGIN ... END 块。
+                        this.IncreaseLevel();
+                        this.AppendLine("NULL;");
+                        this.DecreaseLevel();
+                    }
+                    else
+                    {
+                        this.AppendChildStatements(exceptionItem.Statements, true);
+                    }
 
                     this.AppendLine("END;");
                 }
