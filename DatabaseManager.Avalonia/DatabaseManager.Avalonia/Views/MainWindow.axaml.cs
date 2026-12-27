@@ -350,8 +350,18 @@ public partial class MainWindow : Window
 
     private void UpdateRunningTaskCount()
     {
-        var count = _taskCenter?.RunningCount ?? 0;
-        RunningTasksText.Text = count > 0 ? $"任务：{count} 运行中" : "任务：无运行中";
+        var taskCenter = _taskCenter;
+        void Update()
+        {
+            var count = taskCenter?.RunningCount ?? 0;
+            RunningTasksText.Text = count > 0 ? $"任务：{count} 运行中" : "任务：无运行中";
+        }
+
+        // 任务中心事件可能由后台 continuation 触发，控件写入必须落在 UI 线程。
+        if (Dispatcher.UIThread.CheckAccess())
+            Update();
+        else
+            Dispatcher.UIThread.Post(Update);
     }
 
     private void ShowToast(string title, string message, string accentColor)
