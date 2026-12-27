@@ -352,7 +352,7 @@ public class DefaultCompareService : ICompareService
                 var selection = tables[selectionIndex];
                 var candidates = sourceSchemaInfo.Tables.Where(table =>
                     string.Equals(table.Name, selection.Name, StringComparison.OrdinalIgnoreCase)).ToList();
-                Table table;
+                Table? table;
                 if (!string.IsNullOrEmpty(selection.Schema))
                 {
                     table = candidates.FirstOrDefault(item => string.Equals(item.Schema, selection.Schema, StringComparison.OrdinalIgnoreCase));

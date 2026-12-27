@@ -424,7 +424,7 @@ public class DefaultSyncScriptService : ISyncScriptService
                     ? "NULL"
                     : parsed is byte[] bytes
                         ? FormatBinaryLiteral(interpreter, bytes)
-                        : Convert.ToString(parsed, System.Globalization.CultureInfo.InvariantCulture);
+                        : Convert.ToString(parsed, System.Globalization.CultureInfo.InvariantCulture) ?? "NULL";
                 updateItems.Add($"{interpreter.GetQuotedString(column.Name)}={sqlValue}");
             }
 
