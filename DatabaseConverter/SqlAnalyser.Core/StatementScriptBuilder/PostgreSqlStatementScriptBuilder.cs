@@ -794,6 +794,16 @@ namespace SqlAnalyser.Core
                 this.AppendLine($"HAVING {select.Having}");
             }
 
+            // ORDER BY / LIMIT 属于整个查询表达式：带集合运算时必须写在所有分支之后。
+            if (select.UnionStatements != null)
+            {
+                foreach (var union in select.UnionStatements)
+                {
+                    this.Build(union, false).TrimSeparator();
+                    this.AppendLine();
+                }
+            }
+
             if (select.OrderBy != null && select.OrderBy.Count > 0)
             {
                 this.AppendLine($"ORDER BY {string.Join(",", select.OrderBy)}");
@@ -807,15 +817,6 @@ namespace SqlAnalyser.Core
             if (select.LimitInfo != null)
             {
                 this.AppendLine($"LIMIT {select.LimitInfo.RowCount} OFFSET {select.LimitInfo.StartRowIndex?.Symbol ?? "0"}");
-            }
-
-            if (select.UnionStatements != null)
-            {
-                foreach (var union in select.UnionStatements)
-                {
-                    this.Build(union, false).TrimSeparator();
-                    this.AppendLine();
-                }
             }
 
             if (isCreateTemporaryTable)
@@ -842,8 +843,8 @@ namespace SqlAnalyser.Core
             {
                 case UnionType.UNION_ALL:
                     return "UNION ALL";
-                case UnionType.EXCEPT:
-                    return nameof(UnionType.MINUS);
+                case UnionType.MINUS:
+                    return nameof(UnionType.EXCEPT);
                 default:
                     return unionType.ToString();
             }

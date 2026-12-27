@@ -75,7 +75,7 @@
 - `PRINT` 映射为 `DBMS_OUTPUT` / `RAISE INFO` 属非致命输出，与 `RAISERROR` 的语义区分仍需评估。
 - 隐式游标 `FOR r IN SELECT ...` 仅支持 Oracle / PostgreSQL 目标；T-SQL / MySQL 目标需读源库元数据声明带类型变量，当前拒绝。
 - MySQL 源 `DECLARE ... HANDLER` 转非 MySQL 目标显式拒绝（生成器不保留 `EXIT/CONTINUE` 与条件）。
-- Oracle `SYSTIMESTAMP` → MySQL/SQLite 精度细节、`MINUS`、外连接 `(+)` 未纳入残留语法检查，遇到时可能需人工确认。
+- Oracle `SYSTIMESTAMP` → MySQL/SQLite 精度细节、外连接 `(+)` 未纳入残留语法检查，遇到时可能需人工确认；Oracle `FROM` 子句子查询内的集合运算（`FROM (SELECT ... MINUS SELECT ...)`）未递归转换，按原文输出；MySQL 源语法包不识别 `INTERSECT` / `EXCEPT`。集合运算分支保留与 `ORDER BY`/`LIMIT` 位置已修复（`TranslationChecks` 回归）。
 
 ### 3.2 表设计器限制（源码 `DefaultTableDesignService` 显式拒绝项）
 
@@ -181,7 +181,7 @@
 
 1. **P0 · 验收闭环**：执行 AUDIT-23 端到端验收矩阵；优先补齐 SQL Server / MySQL / Oracle 真实实例回归（使用面最广），随后 DuckDB / DM8（解除转换拦截的前置条件）；关闭 AUDIT-03 的非默认 Schema 跨库验证。
 2. **P0 · 外部服务联调**：SSH 真实服务端、SMTP 真实投递、AI 真实模型效果——三者均为已宣传能力但未验证。
-3. **P1 · 转换缺口收敛**：本轮已完成 MySQL 触发器行记录引用、`ORDER BY` 表达式键、`SELECT ... INTO`、`::` → `CAST`、`LANGUAGE sql` 查表正文、参数默认值、`RAISE` 格式参数与 Oracle 具名异常条件映射；剩余的 PostgreSQL 源具名异常条件、`RAISE` 其它选项与动态 SQL 可后置。
+3. **P1 · 转换缺口收敛**：本轮已完成 MySQL 触发器行记录引用、`ORDER BY` 表达式键、`SELECT ... INTO`、`::` → `CAST`、`LANGUAGE sql` 查表正文、参数默认值、`RAISE` 格式参数、Oracle 具名异常条件映射与集合运算/`ORDER BY`/`LIMIT` 保留；剩余的 PostgreSQL 源具名异常条件、`RAISE` 其它选项与动态 SQL 可后置。
 4. **P1 · 表设计器补全**：已完成分区脚本编辑与事务内执行、SQLite 重建表式约束修改（均有回归）；剩余计算列 / 自增属性切换等通用限制按需评估。
 5. **P2 · 调度增强**：独立调度服务 / 秒级或 Quartz 扩展表达式按需评估（Cron 五段表达式已支持，计划校验已于 2026-12-27 补齐）。
 6. **P2 · 发布与 AOT**：完成 M7 三平台发布验证；建立其余驱动的 AOT 支持矩阵或明确永久排除清单。

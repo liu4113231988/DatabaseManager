@@ -74,6 +74,7 @@ END");
         CheckNestedCastArguments();
         CheckParameterDefaults();
         CheckExceptionConditions();
+        CheckSetOperationsAndRowLimits();
 
         Console.WriteLine("Translation checks passed: no residual T-SQL @/@@ after SqlServer→Postgres.");
     }
@@ -311,6 +312,90 @@ END");
 
         AssertRejected<Procedure>(DatabaseType.MySql, DatabaseType.Postgres, mySqlHandler, "HANDLER");
         AssertRejected<Procedure>(DatabaseType.MySql, DatabaseType.Oracle, mySqlHandler, "HANDLER");
+    }
+
+    private static void CheckSetOperationsAndRowLimits()
+    {
+        // Oracle 源集合运算：UNION / INTERSECT / MINUS 不能被解析阶段丢弃，MINUS 转目标 EXCEPT。
+        const string oracleCompound = "CREATE OR REPLACE VIEW v AS SELECT id FROM acc UNION SELECT id FROM log INTERSECT SELECT id FROM ok MINUS SELECT id FROM tmp;";
+        string oracleToPostgres = Translate<View>(DatabaseType.Oracle, DatabaseType.Postgres, oracleCompound);
+        Assert(oracleToPostgres.Contains("UNION") && oracleToPostgres.Contains("INTERSECT") && oracleToPostgres.Contains("EXCEPT")
+               && !Regex.IsMatch(oracleToPostgres, @"\bMINUS\b") && oracleToPostgres.Contains("FROM \"tmp\""),
+            "Oracle 集合运算转 PostgreSQL 应保留全部分支并把 MINUS 改成 EXCEPT：" + oracleToPostgres);
+        string oracleToSqlServer = Translate<View>(DatabaseType.Oracle, DatabaseType.SqlServer, oracleCompound);
+        Assert(oracleToSqlServer.Contains("UNION") && oracleToSqlServer.Contains("INTERSECT") && oracleToSqlServer.Contains("EXCEPT")
+               && oracleToSqlServer.Contains("FROM [tmp]"),
+            "Oracle 集合运算转 SQL Server 应保留全部分支：" + oracleToSqlServer);
+        string oracleToMySql = Translate<View>(DatabaseType.Oracle, DatabaseType.MySql, oracleCompound);
+        Assert(oracleToMySql.Contains("UNION") && oracleToMySql.Contains("INTERSECT") && oracleToMySql.Contains("EXCEPT")
+               && oracleToMySql.Contains("FROM `tmp`"),
+            "Oracle 集合运算转 MySQL 应保留全部分支：" + oracleToMySql);
+
+        // SQLite 源：UNION / INTERSECT / EXCEPT 不能再被吞掉或覆盖。
+        string sqliteToPostgres = Translate<View>(DatabaseType.Sqlite, DatabaseType.Postgres,
+            "CREATE VIEW v AS SELECT id FROM acc UNION SELECT id FROM log INTERSECT SELECT id FROM ok EXCEPT SELECT id FROM tmp;");
+        Assert(sqliteToPostgres.Contains("UNION") && sqliteToPostgres.Contains("INTERSECT")
+               && sqliteToPostgres.Contains("EXCEPT") && sqliteToPostgres.Contains("FROM \"tmp\""),
+            "SQLite 集合运算应保留全部分支：" + sqliteToPostgres);
+
+        // 解析失败仍然报错，不能因为切换解析规则而静默忽略尾随内容。
+        AssertRejected<View>(DatabaseType.Sqlite, DatabaseType.Postgres,
+            "CREATE VIEW v AS SELECT id FROM acc; garbage here", "extraneous input");
+
+        // MySQL 多个 UNION 不能互相覆盖，UNION DISTINCT 不能沿用上一个分支的类型。
+        string mySqlToPostgres = Translate<View>(DatabaseType.MySql, DatabaseType.Postgres,
+            "CREATE VIEW v AS SELECT id FROM acc UNION SELECT id FROM log UNION ALL SELECT id FROM tmp;");
+        Assert(mySqlToPostgres.Contains("FROM \"acc\"") && mySqlToPostgres.Contains("FROM \"log\"")
+               && mySqlToPostgres.Contains("FROM \"tmp\""),
+            "MySQL 多分支 UNION 不能丢弃中间分支：" + mySqlToPostgres);
+        string mySqlDistinct = Translate<View>(DatabaseType.MySql, DatabaseType.SqlServer,
+            "CREATE VIEW v AS SELECT id FROM acc UNION ALL SELECT id FROM log UNION DISTINCT SELECT id FROM tmp;");
+        Assert(Regex.IsMatch(mySqlDistinct, @"FROM \[log\]\s+UNION\s+SELECT \[id\]\s+FROM \[tmp\]",
+                RegexOptions.IgnoreCase | RegexOptions.Singleline),
+            "MySQL UNION DISTINCT 应输出 UNION 而不是沿用 UNION ALL：" + mySqlDistinct);
+
+        // T-SQL 源 EXCEPT 转 PostgreSQL 不能输出非法 MINUS。
+        string tsqlToPostgres = Translate<View>(DatabaseType.SqlServer, DatabaseType.Postgres,
+            "CREATE VIEW v AS SELECT id FROM acc EXCEPT SELECT id FROM log;");
+        Assert(tsqlToPostgres.Contains("EXCEPT") && !Regex.IsMatch(tsqlToPostgres, @"\bMINUS\b"),
+            "T-SQL EXCEPT 转 PostgreSQL 应保留 EXCEPT：" + tsqlToPostgres);
+
+        // ORDER BY / LIMIT 属于整个集合查询，必须落在所有分支之后。
+        string postgresOrder = Translate<View>(DatabaseType.Postgres, DatabaseType.SqlServer,
+            "CREATE VIEW v AS SELECT id FROM acc UNION SELECT id FROM log ORDER BY id LIMIT 5;");
+        int unionIndex = postgresOrder.IndexOf("UNION", StringComparison.OrdinalIgnoreCase);
+        int orderIndex = postgresOrder.IndexOf("ORDER BY", StringComparison.OrdinalIgnoreCase);
+        Assert(unionIndex >= 0 && orderIndex > unionIndex && postgresOrder.Contains("FETCH NEXT 5 ROWS ONLY"),
+            "集合查询的 ORDER BY / OFFSET 应在所有分支之后：" + postgresOrder);
+
+        string sqliteOrder = Translate<View>(DatabaseType.Sqlite, DatabaseType.Postgres,
+            "CREATE VIEW v AS SELECT id FROM acc UNION SELECT id FROM log ORDER BY id;");
+        Assert(Regex.IsMatch(sqliteOrder, @"FROM ""log""\s+ORDER BY ""id""", RegexOptions.IgnoreCase | RegexOptions.Singleline),
+            "SQLite 集合查询的 ORDER BY 应在所有分支之后：" + sqliteOrder);
+
+        // MySQL 的 ORDER BY 不能丢失，LIMIT 单参数是行数，三/两种偏移写法参数顺序不能搞反。
+        string mySqlOrdered = Translate<View>(DatabaseType.MySql, DatabaseType.Postgres,
+            "CREATE VIEW v AS SELECT id FROM acc ORDER BY id DESC LIMIT 5;");
+        Assert(mySqlOrdered.Contains("ORDER BY \"id\" DESC") && mySqlOrdered.Contains("LIMIT 5 OFFSET 0"),
+            "MySQL ORDER BY 与 LIMIT 5 应保留并映射为 LIMIT 5 OFFSET 0：" + mySqlOrdered);
+
+        string mySqlUnionOrdered = Translate<View>(DatabaseType.MySql, DatabaseType.Postgres,
+            "CREATE VIEW v AS SELECT id FROM acc UNION SELECT id FROM log ORDER BY id LIMIT 5;");
+        Assert(mySqlUnionOrdered.Contains("UNION")
+               && Regex.IsMatch(mySqlUnionOrdered, @"FROM ""log""\s+ORDER BY ""id""\s+LIMIT 5 OFFSET 0",
+                   RegexOptions.IgnoreCase | RegexOptions.Singleline),
+            "MySQL 集合查询的 ORDER BY / LIMIT 应在所有分支之后：" + mySqlUnionOrdered);
+
+        string mySqlComma = Translate<View>(DatabaseType.MySql, DatabaseType.Postgres,
+            "CREATE VIEW v AS SELECT id FROM acc ORDER BY id LIMIT 5, 10;");
+        Assert(mySqlComma.Contains("LIMIT 10 OFFSET 5"),
+            "MySQL LIMIT offset, count 应映射为 LIMIT count OFFSET offset：" + mySqlComma);
+
+        string mySqlOffset = Translate<View>(DatabaseType.MySql, DatabaseType.SqlServer,
+            "CREATE VIEW v AS SELECT id FROM acc ORDER BY id LIMIT 10 OFFSET 5;");
+        Assert(mySqlOffset.Contains("ORDER BY [id]")
+               && mySqlOffset.Contains("OFFSET 5 ROWS FETCH NEXT 10 ROWS ONLY"),
+            "MySQL LIMIT count OFFSET offset 应映射为 SQL Server OFFSET/FETCH：" + mySqlOffset);
     }
 
     private static string Translate<T>(DatabaseType sourceType, DatabaseType targetType, string sql)

@@ -872,6 +872,7 @@ namespace SqlAnalyser.Core
                         statement.UnionStatements.Add(unionStatement);
 
                         isUnion = false;
+                        unionType = UnionType.UNION;
                     }
                 }
                 else if (c is TerminalNodeImpl terminalNode)
@@ -879,41 +880,68 @@ namespace SqlAnalyser.Core
                     if (terminalNode.Symbol.Type == MySqlParser.UNION_SYMBOL)
                     {
                         isUnion = true;
+                        unionType = UnionType.UNION;
 
-                        statement.UnionStatements = new List<UnionStatement>();
+                        // 多个 UNION 时只初始化一次；每遇到一个 UNION 就重建列表会丢掉前面的分支。
+                        if (statement.UnionStatements == null)
+                            statement.UnionStatements = new List<UnionStatement>();
                     }
                 }
                 else if (c is UnionOptionContext unionOption)
                 {
-                    switch (unionOption.GetText())
+                    switch (unionOption.GetText().ToUpperInvariant())
                     {
-                        case nameof(TSqlParser.ALL):
+                        case "ALL":
                             unionType = UnionType.UNION_ALL;
                             break;
-                        case nameof(TSqlParser.INTERSECT):
+                        case "DISTINCT":
+                            unionType = UnionType.UNION;
+                            break;
+                        case "INTERSECT":
                             unionType = UnionType.INTERSECT;
                             break;
-                        case nameof(TSqlParser.EXCEPT):
+                        case "EXCEPT":
                             unionType = UnionType.EXCEPT;
                             break;
                     }
                 }
             }
 
+            var orderClause = node.orderClause();
+
+            if (orderClause != null)
+            {
+                OrderExpressionContext[] orderExpressions = orderClause.orderList()?.orderExpression();
+
+                if (orderExpressions != null && orderExpressions.Length > 0)
+                    statement.OrderBy = orderExpressions.Select(item => this.CreateToken(item, TokenType.OrderBy)).ToList();
+            }
+
             if (limit != null)
             {
-                var options = limit.limitOptions().limitOption();
+                LimitOptionsContext limitOptions = limit.limitOptions();
+                LimitOptionContext[] options = limitOptions.limitOption();
 
                 SelectLimitInfo limitInfo = new SelectLimitInfo();
 
-                if (options.Length > 0)
+                if (options.Length == 1)
                 {
-                    limitInfo.StartRowIndex = new TokenInfo(options[0]);
+                    // LIMIT n：只有一个参数时是行数，不是偏移量。
+                    limitInfo.RowCount = new TokenInfo(options[0]);
                 }
-
-                if (options.Length > 1)
+                else if (options.Length > 1)
                 {
-                    limitInfo.RowCount = new TokenInfo(options[1]);
+                    // LIMIT offset, count 与 LIMIT count OFFSET offset 的参数顺序相反。
+                    if (limitOptions.COMMA_SYMBOL() != null)
+                    {
+                        limitInfo.StartRowIndex = new TokenInfo(options[0]);
+                        limitInfo.RowCount = new TokenInfo(options[1]);
+                    }
+                    else
+                    {
+                        limitInfo.RowCount = new TokenInfo(options[0]);
+                        limitInfo.StartRowIndex = new TokenInfo(options[1]);
+                    }
                 }
 
                 statement.LimitInfo = limitInfo;

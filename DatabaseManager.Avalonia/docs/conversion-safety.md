@@ -55,6 +55,13 @@ PostgreSQL 预览会只读检查目标表、视图和序列重名，并在日志
 - SQLite 的数值亲和性不保证定点小数精确存储，且没有原生 SQL 定义的函数/过程。涉及高精度数值和此类对象时，先确认表示方式或换用支持原生定点小数/例程的目标。
 - 跨库会拒绝缺少映射的类型、无法保证精度的值域和缺少原生表示的 PostgreSQL 数组。达梦及 DuckDB 的连接和管理功能保留，跨引擎迁移入口暂禁，等待对应真实实例验收；金仓虽已通过 V8 实例验收，跨库转换仍需完成结构翻译/类型映射验证后才放开。
 
+### 集合运算与行限制
+
+- 集合运算（`UNION` / `UNION ALL` / `INTERSECT` / `EXCEPT`）按全部分支保留。Oracle 源的 `MINUS` 在 PostgreSQL / MySQL / SQLite 目标输出 `EXCEPT`，Oracle 目标保留 `MINUS`。此前 Oracle 源只输出第一个分支、SQLite 源把后续分支解析成表别名、MySQL 源多段 `UNION` 丢失中间分支且 `UNION DISTINCT` 被转成 `UNION ALL`，均已修复并有 `TranslationChecks` 回归。
+- `ORDER BY` / `LIMIT` / `OFFSET` 属于整个查询表达式，带集合运算时写在所有分支之后（此前各目标的 `ORDER BY` 会被插到分支之间）。MySQL 源的 `ORDER BY` 不再被解析器丢弃；`LIMIT count`、`LIMIT offset, count`、`LIMIT count OFFSET offset` 按各自参数顺序解析。
+- SQLite 源语句列表之后若还有多余文本（如 `CREATE VIEW ...; garbage`）会被拒绝，不再静默吞掉尾随内容。
+- 仍存在的限制：Oracle `FROM` 子句子查询里的集合运算（如 `FROM (SELECT ... MINUS SELECT ...)`）尚未递归转换，会按原文输出；MySQL 源因语法包限制不识别 `INTERSECT` / `EXCEPT`。
+
 ## PostgreSQL 例程（PL/pgSQL / LANGUAGE sql）
 
 | 场景 | 处理方式 |

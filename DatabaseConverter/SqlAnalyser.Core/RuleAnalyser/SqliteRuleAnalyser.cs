@@ -35,13 +35,26 @@ namespace SqlAnalyser.Core
 
         private Sql_stmt_listContext GetRootContext(out SqlSyntaxError error)
         {
-            error = null;
+            return this.ParseStatementList(out error);
+        }
 
+        /// <summary>
+        /// 直接从 sql_stmt_list 规则解析：SqliteParser 的 parse 入口会把
+        /// CREATE VIEW ... UNION / INTERSECT / EXCEPT ... 中的集合运算符吞成表别名并拆成两条语句，
+        /// 导致视图或脚本只剩第一个 SELECT。解析后补齐 EOF 校验，保持与 parse 入口一致的错误报告。
+        /// </summary>
+        private Sql_stmt_listContext ParseStatementList(out SqlSyntaxError error)
+        {
             SqliteParser parser = this.GetParser() as SqliteParser;
 
             SqlSyntaxErrorListener errorListener = this.AddParserErrorListener(parser);
 
-            var context = parser.parse().sql_stmt_list().FirstOrDefault();
+            Sql_stmt_listContext context = parser.sql_stmt_list();
+
+            IToken trailing = parser.CurrentToken;
+
+            if (!errorListener.HasError && trailing != null && trailing.Type != TokenConstants.EOF)
+                parser.NotifyErrorListeners(trailing, "extraneous input", null);
 
             error = errorListener.Error;
 
@@ -66,13 +79,9 @@ namespace SqlAnalyser.Core
         {
             SqlSyntaxError error = null;
 
-            SqliteParser parser = this.GetParser() as SqliteParser;
+            Sql_stmt_listContext stmtList = this.ParseStatementList(out error);
 
-            SqlSyntaxErrorListener errorListener = this.AddParserErrorListener(parser);
-
-            Sql_stmt_listContext[] stmts = parser.parse().sql_stmt_list();
-
-            error = errorListener.Error;
+            Sql_stmt_listContext[] stmts = stmtList == null ? Array.Empty<Sql_stmt_listContext>() : new[] { stmtList };
 
             AnalyseResult result = new AnalyseResult() { Error = error };
 
@@ -346,7 +355,7 @@ namespace SqlAnalyser.Core
             }
 
             bool isUnion = false;
-            bool isUnionAll = false;
+            UnionType unionType = UnionType.UNION;
 
             foreach (var child in node.children)
             {
@@ -363,25 +372,36 @@ namespace SqlAnalyser.Core
                             statement.UnionStatements = new List<UnionStatement>();
                         }
 
-                        UnionStatement union = new UnionStatement() { Type = isUnionAll ? UnionType.UNION_ALL : UnionType.UNION };
+                        UnionStatement union = new UnionStatement() { Type = unionType };
 
                         union.SelectStatement = this.ParseSelectCore(core);
 
                         statement.UnionStatements.Add(union);
+                        isUnion = false;
+                        unionType = UnionType.UNION;
                     }
                 }
                 else if (child is Compound_operatorContext co)
                 {
-                    string text = co.GetText().ToUpper();
+                    string text = co.GetText().ToUpperInvariant();
 
-                    if (text.Contains("UNION"))
+                    isUnion = true;
+
+                    if (text.Contains("INTERSECT"))
                     {
-                        isUnion = true;
+                        unionType = UnionType.INTERSECT;
                     }
-
-                    if (text.Contains("ALL"))
+                    else if (text.Contains("EXCEPT"))
                     {
-                        isUnionAll = true;
+                        unionType = UnionType.EXCEPT;
+                    }
+                    else if (text.Contains("ALL"))
+                    {
+                        unionType = UnionType.UNION_ALL;
+                    }
+                    else
+                    {
+                        unionType = UnionType.UNION;
                     }
                 }
             }

@@ -1394,10 +1394,19 @@ namespace SqlAnalyser.Core
 
                     switch (type)
                     {
-                        case TSqlParser.UNION:
+                        case PlSqlParser.UNION:
                             isUnion = true;
+                            unionType = UnionType.UNION;
                             break;
-                        case TSqlParser.ALL:
+                        case PlSqlParser.INTERSECT:
+                            isUnion = true;
+                            unionType = UnionType.INTERSECT;
+                            break;
+                        case PlSqlParser.MINUS:
+                            isUnion = true;
+                            unionType = UnionType.MINUS;
+                            break;
+                        case PlSqlParser.ALL:
                             unionType = UnionType.UNION_ALL;
                             break;
                     }

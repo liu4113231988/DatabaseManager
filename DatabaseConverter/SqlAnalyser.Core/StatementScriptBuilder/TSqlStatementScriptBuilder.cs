@@ -706,6 +706,16 @@ namespace SqlAnalyser.Core
                 this.AppendLine($"HAVING {select.Having}");
             }
 
+            // ORDER BY / OFFSET 属于整个查询表达式：带集合运算时必须写在所有分支之后。
+            if (select.UnionStatements != null)
+            {
+                foreach (UnionStatement union in select.UnionStatements)
+                {
+                    this.Build(union, false).TrimSeparator();
+                    this.AppendLine();
+                }
+            }
+
             if (select.OrderBy != null && select.OrderBy.Count > 0)
             {
                 this.AppendLine($"ORDER BY {string.Join(",", select.OrderBy.Select(item => item))}");
@@ -722,15 +732,6 @@ namespace SqlAnalyser.Core
 
                     //NOTE: "OFFSET X ROWS FETCH NEXT Y ROWS ONLY" only available for SQLServer 2012 and above.
                     this.AppendLine($"OFFSET {select.LimitInfo.StartRowIndex?.Symbol ?? "0"} ROWS FETCH NEXT {select.LimitInfo.RowCount} ROWS ONLY");
-                }
-            }
-
-            if (select.UnionStatements != null)
-            {
-                foreach (UnionStatement union in select.UnionStatements)
-                {
-                    this.Build(union, false).TrimSeparator();
-                    this.AppendLine();
                 }
             }
 

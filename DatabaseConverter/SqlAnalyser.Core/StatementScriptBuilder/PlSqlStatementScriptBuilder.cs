@@ -859,6 +859,16 @@ namespace SqlAnalyser.Core
                 this.AppendLine($"HAVING {select.Having}");
             }
 
+            // ORDER BY / FETCH 属于整个查询表达式：带集合运算时必须写在所有分支之后。
+            if (select.UnionStatements != null)
+            {
+                foreach (var union in select.UnionStatements)
+                {
+                    this.Build(union, false).TrimSeparator();
+                    this.AppendLine();
+                }
+            }
+
             if (select.OrderBy != null && select.OrderBy.Count > 0)
             {
                 this.AppendLine($"ORDER BY {string.Join(",", select.OrderBy)}");
@@ -872,15 +882,6 @@ namespace SqlAnalyser.Core
             if (select.LimitInfo != null)
             {
                 this.AppendLine($"OFFSET {select.LimitInfo.StartRowIndex?.Symbol ?? "0"} ROWS FETCH NEXT {select.LimitInfo.RowCount} ROWS ONLY");
-            }
-
-            if (select.UnionStatements != null)
-            {
-                foreach (var union in select.UnionStatements)
-                {
-                    this.Build(union, false).TrimSeparator();
-                    this.AppendLine();
-                }
             }
 
             if (isCreateTemporaryTable)
