@@ -402,8 +402,7 @@ WHERE u.name = N'{principal}'";
     private static bool TryBuildGrantTarget(DatabaseType dbType, string? onObject, out string target)
     {
         target = string.Empty;
-        var parts = (onObject ?? string.Empty)
-            .Split('.', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+        var parts = SqlDialectHelper.SplitQualifiedIdentifier(onObject);
         if (parts.Length is < 1 or > 2)
             return false;
 

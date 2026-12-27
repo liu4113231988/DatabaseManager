@@ -7,9 +7,63 @@ namespace DatabaseManager.AppCore.Services;
 public static class SqlDialectHelper
 {
     public static string QuoteQualifiedIdentifier(DatabaseType databaseType, string identifier)
+        => string.Join('.', SplitQualifiedIdentifier(identifier).Select(part => QuoteIdentifier(databaseType, part)));
+
+    /// <summary>按 SQL 词法拆分限定名，保留引号标识符内部的点号（如 "my.schema"."my.table"）。</summary>
+    internal static string[] SplitQualifiedIdentifier(string? identifier)
     {
-        var parts = identifier.Split('.', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
-        return string.Join('.', parts.Select(part => QuoteIdentifier(databaseType, part)));
+        var parts = new List<string>();
+        if (string.IsNullOrWhiteSpace(identifier)) return parts.ToArray();
+
+        var current = new System.Text.StringBuilder();
+        bool hasToken = false;
+        char quote = '\0';
+        for (int i = 0; i < identifier.Length; i++)
+        {
+            char c = identifier[i];
+            if (quote != '\0')
+            {
+                if (c == quote)
+                {
+                    if (i + 1 < identifier.Length && identifier[i + 1] == quote)
+                    {
+                        current.Append(quote);
+                        i++;
+                    }
+                    else quote = '\0';
+                }
+                else if (quote == '[' && c == ']')
+                {
+                    if (i + 1 < identifier.Length && identifier[i + 1] == ']')
+                    {
+                        current.Append(']');
+                        i++;
+                    }
+                    else quote = '\0';
+                }
+                else current.Append(c);
+                hasToken = true;
+                continue;
+            }
+
+            if (c is '"' or '`' or '[')
+            {
+                quote = c;
+                hasToken = true;
+                continue;
+            }
+            if (c == '.')
+            {
+                if (hasToken) parts.Add(current.ToString().Trim());
+                current.Clear();
+                hasToken = false;
+                continue;
+            }
+            current.Append(c);
+            hasToken = true;
+        }
+        if (hasToken) parts.Add(current.ToString().Trim());
+        return parts.ToArray();
     }
 
     public static string QuoteIdentifier(DatabaseType databaseType, string identifier) => databaseType switch

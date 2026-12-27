@@ -244,6 +244,14 @@ static class Program
         AssertEqual("`sales`.`orders`", SqlDialectHelper.QuoteQualifiedIdentifier(DatabaseType.MySql, "sales.orders"));
         AssertEqual("[sales].[orders]", SqlDialectHelper.QuoteQualifiedIdentifier(DatabaseType.SqlServer, "sales.orders"));
         AssertEqual("\"sales\".\"orders\"", SqlDialectHelper.QuoteQualifiedIdentifier(DatabaseType.Postgres, "sales.orders"));
+        AssertEqual("\"my.schema\".\"my.table\"", SqlDialectHelper.QuoteQualifiedIdentifier(DatabaseType.Postgres, "\"my.schema\".\"my.table\""));
+        AssertEqual("[my.schema].[my.table]", SqlDialectHelper.QuoteQualifiedIdentifier(DatabaseType.SqlServer, "[my.schema].[my.table]"));
+        AssertEqual("`my.schema`.`my.table`", SqlDialectHelper.QuoteQualifiedIdentifier(DatabaseType.MySql, "`my.schema`.`my.table`"));
+        string dmSearchSql = DefaultFullDataSearchService.BuildSearchSql(
+            DatabaseType.DM, "public.orders", new List<string> { "name" }, "a", 10);
+        AssertTrue(dmSearchSql.Contains("ROWNUM <= 10", StringComparison.Ordinal)
+            && !dmSearchSql.Contains("LIMIT", StringComparison.Ordinal),
+            "DM full-data search must use ROWNUM for Oracle compatibility:\n" + dmSearchSql);
         AssertEqual(null, SqlSafety.ValidateProfilerStatement(" SELECT * FROM orders; "));
         AssertContains("仅支持", SqlSafety.ValidateProfilerStatement("DELETE FROM orders")!);
         AssertContains("仅支持", SqlSafety.ValidateProfilerStatement("SELECT * INTO archive FROM orders")!);
