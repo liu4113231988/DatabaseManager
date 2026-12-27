@@ -478,18 +478,9 @@ public class DefaultBackupService : IBackupService
         if (!Path.GetExtension(backupFilePath).Equals(".dmp", StringComparison.OrdinalIgnoreCase))
             return new BackupResultItem(false, "达梦仅支持 .dmp 备份文件。", string.Empty);
 
-        var port = string.IsNullOrWhiteSpace(connection.Port) ? "5236" : connection.Port;
-        var directory = Path.GetDirectoryName(Path.GetFullPath(backupFilePath)) ?? ".";
-        var arguments = new List<string>
-        {
-            $"USERID={connection.UserId}/{connection.Password}@{connection.Server}:{port}",
-            $"FILE={Path.GetFileName(backupFilePath)}",
-            $"DIRECTORY={directory}",
-            "FULL=Y",
-            "IGNORE=Y",
-        };
-
-        return await RunToolAsync(toolPath!, arguments, null, null, string.Empty, feedback, ct);
+        var invocation = BuildDmRestoreInvocation(connection, backupFilePath);
+        return await RunToolAsync(
+            toolPath!, invocation.Arguments, null, null, string.Empty, feedback, ct, invocation.StandardInput);
     }
 
     private static bool HasSqliteSidecar(string path) => File.Exists(path + "-wal")
@@ -514,13 +505,30 @@ public class DefaultBackupService : IBackupService
         return args;
     }
 
-    internal static OracleRestoreInvocation BuildOracleRestoreInvocation(ConnectionItem connection, string backupFilePath)
+    internal static InteractiveRestoreInvocation BuildOracleRestoreInvocation(ConnectionItem connection, string backupFilePath)
     {
         var service = string.IsNullOrWhiteSpace(connection.Port) ? connection.Server : $"{connection.Server}:{connection.Port}";
         var connectName = $"{connection.UserId}@{service}/{connection.Database}";
         var standardInput = string.Join(Environment.NewLine, connectName, connection.Password, string.Empty);
         var arguments = new[] { $"file={backupFilePath}", "full=y", "ignore=y", "commit=y" };
-        return new OracleRestoreInvocation(arguments, standardInput);
+        return new InteractiveRestoreInvocation(arguments, standardInput);
+    }
+
+    internal static InteractiveRestoreInvocation BuildDmRestoreInvocation(ConnectionItem connection, string backupFilePath)
+    {
+        var port = string.IsNullOrWhiteSpace(connection.Port) ? "5236" : connection.Port;
+        var directory = Path.GetDirectoryName(Path.GetFullPath(backupFilePath)) ?? ".";
+        var arguments = new[]
+        {
+            $"USERID={connection.UserId}@{connection.Server}:{port}",
+            $"FILE={Path.GetFileName(backupFilePath)}",
+            $"DIRECTORY={directory}",
+            "FULL=Y",
+            "IGNORE=Y",
+        };
+        // dimp 在 USERID 省略密码时提示输入密码，通过标准输入提供以避免出现在进程命令行。
+        var standardInput = string.Join(Environment.NewLine, connection.Password, string.Empty);
+        return new InteractiveRestoreInvocation(arguments, standardInput);
     }
 
     private static async Task<BackupResultItem> RunToolAsync(
@@ -585,4 +593,4 @@ public class DefaultBackupService : IBackupService
     private static string QuoteSqlServerIdentifier(string value) => $"[{value.Replace("]", "]]", StringComparison.Ordinal)}]";
 }
 
-internal sealed record OracleRestoreInvocation(IReadOnlyList<string> Arguments, string StandardInput);
+internal sealed record InteractiveRestoreInvocation(IReadOnlyList<string> Arguments, string StandardInput);

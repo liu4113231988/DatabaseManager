@@ -295,6 +295,7 @@ static class Program
 
         VerifyCredentialProtection();
         VerifyOracleRestoreDoesNotExposePassword();
+        VerifyDmRestoreDoesNotExposePassword();
         VerifyProfileInitializationIsCatchable();
         ProfileUpgradeChecks.Run();
         var kingbaseCondition = new QueryConditionBuilder
@@ -391,6 +392,24 @@ static class Program
         AssertTrue(invocation.Arguments.All(argument => !argument.Contains(connection.Password, StringComparison.Ordinal)),
             "Oracle 恢复命令行不得包含密码。");
         AssertContains("restore_user@db.example.test:1521/ORCL", invocation.StandardInput);
+        AssertContains(connection.Password, invocation.StandardInput);
+    }
+
+    private static void VerifyDmRestoreDoesNotExposePassword()
+    {
+        var connection = new ConnectionItem
+        {
+            Server = "dm.example.test",
+            Port = "5236",
+            Database = "DAMENG",
+            UserId = "restore_user",
+            Password = "dm-restore-secret",
+        };
+        var invocation = DefaultBackupService.BuildDmRestoreInvocation(connection, "backup.dmp");
+        AssertTrue(invocation.Arguments.All(argument => !argument.Contains(connection.Password, StringComparison.Ordinal)),
+            "达梦恢复命令行不得包含密码。");
+        AssertContains("USERID=restore_user@dm.example.test:5236", invocation.Arguments[0]);
+        AssertContains("FILE=backup.dmp", invocation.Arguments[1]);
         AssertContains(connection.Password, invocation.StandardInput);
     }
 
