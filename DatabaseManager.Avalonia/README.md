@@ -6,7 +6,7 @@ DatabaseManager 的主线跨平台客户端，基于 **Avalonia UI** 构建，�
 
 ```
 DatabaseManager.Avalonia/
-├─ DatabaseManager.Avalonia.sln # 客户端及核心依赖；回归可执行项目需单独运行
+├─ DatabaseManager.Avalonia.sln # 客户端、核心依赖及回归可执行项目
 ├─ DatabaseManager.AppCore/      # UI 无关业务层（复用原核心引擎，零 WinForms 依赖）
 │   ├─ ViewModels/               # MainWindowViewModel / ConnectionManagerViewModel 等
 │   ├─ Services/                 # IDbConnectionService / IDbSchemaService 等 + 默认实现
@@ -103,7 +103,7 @@ dotnet run --project DatabaseManager.Avalonia/DatabaseManager.Avalonia.csproj
 
 ### 回归与 UI 冒烟
 
-以下命令从仓库根目录运行。回归项目虽与解决方案同目录，但未包含在解决方案中，需要直接运行；`dotnet test` 不会运行其控制台断言。
+以下命令从仓库根目录运行。回归项目已包含在解决方案中，但属于控制台断言程序，需要直接运行；`dotnet test` 不会运行其控制台断言。
 
 ```powershell
 dotnet build DatabaseManager.Avalonia/DatabaseManager.Avalonia.sln -c Release

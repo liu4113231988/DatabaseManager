@@ -66,7 +66,7 @@
 - 执行：全部执行、选区执行（F5）、单次超时、随时取消；常见驱动错误行号解析并自动定位光标。
 - 安全：危险 DDL/DML 二次确认（可按标签开关）、关闭含未保存修改标签时的确认提示。
 - 事务：关闭自动提交后，下一次查询按标签数据库开启事务；提交/回滚后保留手动模式，启用自动提交会异步提交已有事务。同一连接的标签共享事务，查询与事务操作串行；不同连接可并行。“断开全部”覆盖分组内连接，详见 [查询连接与事务说明](DatabaseManager.Avalonia/docs/query-database-selection.md)。
-- 工作台：查询历史（500 条，支持收藏且收藏不参与裁剪）、脚本库收藏 + 内置代码片段、最近脚本、参数化执行（占位符替换）、SQL 格式化、执行计划（EXPLAIN / SHOWPLAN）、Schema 快速切换。
+- 工作台：查询历史（500 条，支持收藏且收藏不参与裁剪）、脚本库收藏 + 内置代码片段、最近脚本、参数化执行（占位符替换，支持显式 NULL 标记以区分空字符串与数据库 NULL）、SQL 格式化、执行计划（EXPLAIN / SHOWPLAN）、Schema 快速切换。
 - 结果区：分页浏览、消息输出、结果导出、内联编辑（见下）；右键"复制为"单元格/选中行/全部结果（CSV / 制表符 / JSON / Markdown / INSERT）。
 - 行编辑按原始主键与已读取的原始值检查冲突，区分 NULL 和空字符串；查询结果只显示部分列时，请先查询完整行再删除。
 - 编辑辅助（选中文本右键菜单 / 快捷键）：执行选中与新标签执行选中（`Ctrl+Enter` / `Ctrl+Shift+Enter`）、执行计划（`Ctrl+L`）、保存选中到脚本库（`Ctrl+Shift+S`）、美化选区（`Ctrl+Shift+F`）、查找替换（`Ctrl+F` / `Ctrl+R`）、注释切换（`Ctrl+Shift+C`）、大小写转换（`Ctrl+Shift+U` / `Ctrl+Shift+L`）、缩进调整、行复制/删除/上下移动（`Ctrl+D` / `Ctrl+Shift+K` / `Alt+↑↓`）、复制选中 SQL 为一行 / JSON / C# 字符串。
@@ -232,7 +232,7 @@ dotnet run --project DatabaseManager.Avalonia\DatabaseManager.Avalonia\DatabaseM
 
 ### 回归验证
 
-回归项目是独立可执行程序，不包含在 Avalonia 解决方案中，需直接运行；`dotnet test` 不会代替这些检查：
+回归项目已包含在 Avalonia 解决方案中，但属于控制台断言程序，仍需直接运行；`dotnet test` 不会代替这些检查：
 
 ```powershell
 dotnet run --project DatabaseManager.Avalonia/DatabaseManager.AppCore.RegressionTests -c Release
