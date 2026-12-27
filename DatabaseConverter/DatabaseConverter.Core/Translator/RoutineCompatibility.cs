@@ -425,6 +425,7 @@ namespace DatabaseConverter.Core
         private static bool EndsWithReturn(Statement statement) => statement switch
         {
             ReturnStatement { Value: not null } => true,
+            ReturnStatement { Query: not null } => true,
             // 抛出异常后不会继续往下走，函数不会带着未赋值的返回离开。
             RaiseErrorStatement => true,
             IfStatement @if when @if.Items.Count > 0 && @if.Items[^1].Type == IfStatementType.ELSE =>
@@ -706,20 +707,41 @@ namespace DatabaseConverter.Core
             }
 
             if (statements.Count > 0 && statements[^1] is SelectStatement select
-                && select.Columns.Count == 1 && IsScalarSelect(select))
+                && select.Columns.Count == 1)
             {
-                statements.RemoveAt(statements.Count - 1);
-                routine.Statements.AddRange(statements);
-                routine.Statements.Add(new ReturnStatement { Value = select.Columns[0] });
-                return;
+                if (IsScalarSelect(select))
+                {
+                    statements.RemoveAt(statements.Count - 1);
+                    routine.Statements.AddRange(statements);
+                    routine.Statements.Add(new ReturnStatement { Value = select.Columns[0] });
+                    return;
+                }
+
+                if (select.TableName != null || select.FromItems?.Count > 0)
+                {
+                    if (select.Intos?.Count > 0)
+                        throw Unsupported("SELECT ... INTO inside a SQL-language function does not return a value; rewrite it as a PL/pgSQL assignment.");
+
+                    if (select.UnionStatements?.Count > 0 || select.WithStatements?.Count > 0)
+                        throw Unsupported("A SQL-language function query with a CTE or set operation is not converted; rewrite it as a PL/pgSQL body.");
+
+                    if (select.Columns[0].Symbol?.TrimEnd().EndsWith("*") == true)
+                        throw Unsupported("A SQL-language function query with a wildcard column cannot be converted; list the selected column explicitly.");
+
+                    statements.RemoveAt(statements.Count - 1);
+                    routine.Statements.AddRange(statements);
+                    // PostgreSQL 的 LANGUAGE sql 函数把末条单列查询的标量结果作为返回值：
+                    // 无行返回 NULL、多行报错。各目标方言的标量子查询规则相同，统一生成 RETURN (SELECT ...)。
+                    routine.Statements.Add(new ReturnStatement { Query = select });
+                    return;
+                }
             }
 
-            throw Unsupported("A SQL-language function body must end with a single-column SELECT over its own expressions; a query that reads tables must be rewritten as RETURN (SELECT ...) or a PL/pgSQL body.");
+            throw Unsupported("A SQL-language function body must end with a single-column SELECT over its own expressions or over tables; rewrite other shapes as a PL/pgSQL body.");
         }
 
         /// <summary>
-        /// 只有不读取表的单列 SELECT 才能直接当作 RETURN 值；
-        /// 带 FROM / WHERE / UNION 的查询需要 RETURN (SELECT ...) 语义，当前不生成。
+        /// 只有不读取表的单列 SELECT 才能直接当作 RETURN 值；带 FROM 的查询走 RETURN (SELECT ...)。
         /// </summary>
         private static bool IsScalarSelect(SelectStatement select)
         {

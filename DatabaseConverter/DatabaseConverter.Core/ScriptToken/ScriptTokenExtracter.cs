@@ -90,7 +90,7 @@ namespace DatabaseConverter.Core
                 case CallStatement call: Visit(call.Name); VisitAll(call.Parameters); break;
                 case CallParameter parameter: Visit(parameter.Name); Visit(parameter.Value); break;
                 case PreparedStatement prepared: Visit(prepared.Id); Visit(prepared.FromSqlOrVariable); VisitAll(prepared.ExecuteVariables); break;
-                case ReturnStatement returnStatement: Visit(returnStatement.Value); break;
+                case ReturnStatement returnStatement: Visit(returnStatement.Value); Visit(returnStatement.Query); break;
                 case PrintStatement print: Visit(print.Content); break;
                 case RaiseErrorStatement raise: Visit(raise.ErrorCode); Visit(raise.Content); break;
                 case TransactionStatement transaction: Visit(transaction.Content); break;

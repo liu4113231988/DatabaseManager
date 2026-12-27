@@ -342,6 +342,19 @@ namespace SqlAnalyser.Core
             this.Append(")");
         }
 
+        /// <summary>
+        /// 生成 RETURN (SELECT ...)。各目标库的标量子查询规则一致：无行返回 NULL，多行报错，
+        /// 与 PostgreSQL LANGUAGE sql 函数的返回语义相同。
+        /// </summary>
+        protected void BuildReturnQuery(ReturnStatement @return)
+        {
+            this.AppendLine("RETURN (");
+            this.IncreaseLevel();
+            this.BuildSelectStatement(@return.Query, false);
+            this.DecreaseLevel();
+            this.AppendLine(");");
+        }
+
         protected virtual string GetNameWithAlias(NameToken name)
         {
             return name?.NameWithAlias;

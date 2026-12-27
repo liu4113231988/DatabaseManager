@@ -487,7 +487,14 @@ namespace SqlAnalyser.Core
             }
             else if (statement is ReturnStatement @return)
             {
-                this.AppendLine($"RETURN {@return.Value};");
+                if (@return.Query != null)
+                {
+                    this.BuildReturnQuery(@return);
+                }
+                else
+                {
+                    this.AppendLine($"RETURN {@return.Value};");
+                }
             }
             else if (statement is PrintStatement print)
             {

@@ -23,6 +23,7 @@ internal static class PostgresRoutineChecks
         CheckOrderByIsKept();
         CheckExceptionBlocks();
         CheckSqlLanguageBody();
+        CheckSqlLanguageTableQuery();
         CheckParameterDefaults();
         CheckTypeAliasesInCasts();
         CheckSelectIntoIsTargetChecked();
@@ -584,6 +585,42 @@ internal static class PostgresRoutineChecks
             "LANGUAGE sql 函数的参数类型必须保留：" + sql);
     }
 
+    /// <summary>LANGUAGE sql 的末条单列查询读取表时，按标量子查询语义生成 RETURN (SELECT ...)。</summary>
+    private static void CheckSqlLanguageTableQuery()
+    {
+        const string countQuery = """
+            CREATE OR REPLACE FUNCTION public.f_cnt(p_min numeric(18,2))
+            RETURNS integer AS $$
+              SELECT count(*) FROM acc WHERE amount > p_min
+            $$ LANGUAGE sql;
+            """;
+
+        string sqlServer = Translate<Function>(DatabaseType.Postgres, DatabaseType.SqlServer, countQuery);
+        Assert(Regex.IsMatch(sqlServer, @"RETURN\s*\(\s*SELECT count\(\*\)", RegexOptions.IgnoreCase)
+               && sqlServer.Contains("FROM [acc]", StringComparison.OrdinalIgnoreCase)
+               && sqlServer.Contains("[amount] > @p_min", StringComparison.OrdinalIgnoreCase)
+               && !sqlServer.Contains("$$", StringComparison.Ordinal),
+            "LANGUAGE sql 查表正文要生成 RETURN (SELECT ...)，表列加引用符、参数改目标变量：" + sqlServer);
+
+        string oracle = Translate<Function>(DatabaseType.Postgres, DatabaseType.Oracle, countQuery);
+        Assert(Regex.IsMatch(oracle, @"RETURN\s*\(\s*SELECT count\(\*\)[\s\S]*FROM ""acc""[\s\S]*""amount"" > p_min[\s\S]*\);", RegexOptions.IgnoreCase),
+            "Oracle 的函数返回标量子查询：" + oracle);
+
+        string mySql = Translate<Function>(DatabaseType.Postgres, DatabaseType.MySql, countQuery);
+        Assert(Regex.IsMatch(mySql, @"RETURN\s*\(\s*SELECT count\(\*\)[\s\S]*FROM `acc`[\s\S]*`amount` > p_min[\s\S]*\);", RegexOptions.IgnoreCase),
+            "MySQL 的函数返回标量子查询：" + mySql);
+
+        string nameQuery = Translate<Function>(DatabaseType.Postgres, DatabaseType.SqlServer, """
+            CREATE OR REPLACE FUNCTION public.f_name(p_id integer)
+            RETURNS varchar(200) AS $$
+              SELECT name FROM acc WHERE id = p_id AND amount > 0
+            $$ LANGUAGE sql;
+            """);
+        Assert(nameQuery.Contains("[name]", StringComparison.OrdinalIgnoreCase)
+               && nameQuery.Contains("[id] = @p_id", StringComparison.OrdinalIgnoreCase),
+            "字符串列查询要保留列引用和参数：" + nameQuery);
+    }
+
     /// <summary>参数默认值是调用契约的一部分：能表达的目标必须输出，表达不了的目标必须拒绝。</summary>
     private static void CheckParameterDefaults()
     {
@@ -660,11 +697,30 @@ internal static class PostgresRoutineChecks
             $$ LANGUAGE plpgsql;
             """, "non-fatal message");
 
+        // 末条查询必须是单列、非通配符，且不带 CTE / 集合运算。
         AssertRejected<Function>(DatabaseType.Postgres, DatabaseType.SqlServer, """
-            CREATE OR REPLACE FUNCTION f_cnt(p_min integer) RETURNS integer AS $$
-              SELECT count(*) FROM acc WHERE amount > p_min
+            CREATE OR REPLACE FUNCTION f_pair(p_id integer) RETURNS integer AS $$
+              SELECT id, amount FROM acc WHERE id = p_id
             $$ LANGUAGE sql;
             """, "single-column SELECT");
+
+        AssertRejected<Function>(DatabaseType.Postgres, DatabaseType.SqlServer, """
+            CREATE OR REPLACE FUNCTION f_star(p_id integer) RETURNS integer AS $$
+              SELECT * FROM acc WHERE id = p_id
+            $$ LANGUAGE sql;
+            """, "wildcard");
+
+        AssertRejected<Function>(DatabaseType.Postgres, DatabaseType.SqlServer, """
+            CREATE OR REPLACE FUNCTION f_union(p_id integer) RETURNS integer AS $$
+              SELECT id FROM acc UNION SELECT id FROM log
+            $$ LANGUAGE sql;
+            """, "CTE or set operation");
+
+        AssertRejected<Function>(DatabaseType.Postgres, DatabaseType.SqlServer, """
+            CREATE OR REPLACE FUNCTION f_cte(p_id integer) RETURNS integer AS $$
+              WITH x AS (SELECT id FROM acc) SELECT id FROM x
+            $$ LANGUAGE sql;
+            """, "CTE or set operation");
 
         AssertRejected<Function>(DatabaseType.Postgres, DatabaseType.SqlServer, """
             CREATE OR REPLACE FUNCTION f_dml(p_id integer) RETURNS integer AS $$

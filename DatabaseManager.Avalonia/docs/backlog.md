@@ -104,7 +104,7 @@
 - 隐式游标 `FOR r IN SELECT ...` 目前只支持 Oracle / PostgreSQL：T-SQL 与 MySQL 必须按结果列声明带类型的变量，而列类型不在例程定义里（要读源库元数据），因此拒绝。若后续接入结果集元数据，需要同时处理 `SELECT *` 的展开与 MySQL `DECLARE ... HANDLER FOR NOT FOUND` 的块首声明约束。
 - ~~`ORDER BY` 列为待加固项~~（2026-12-27 已修复）：表达式型排序键（`LOWER(a.name) DESC`、`a.x + 1`、CASE 等）现逐词扫描，函数名/关键字/字面量保持原样，列引用逐段加引用符（限定符保持裸名）；含 `::` 的排序键仍保留原文交由 `SourceSyntaxGuard` 拒绝。
 - ~~PL/pgSQL 正文里的 `::` 后置转换当前显式拒绝~~（2026-12-27 已修复）：解析前按 PostgreSQL 语法改写为 `CAST(expr AS type)` 并映射目标类型（Oracle `TO_CHAR` / MySQL `CONVERT` / SQL Server `CONVERT`），同步平移 token 坐标保证改写后的变量引用与字面量不被破坏；覆盖 `LANGUAGE sql` 正文、嵌套转换与赋值/INSERT 场景。残留的 `::` / `||` 仍由 `SourceSyntaxGuard` 统一拦截兜底。
-- `LANGUAGE sql` 中读取表的正文（`SELECT ... FROM ...`）尚未支持，需要 `RETURN (SELECT ...)` 生成能力。
+- ~~`LANGUAGE sql` 中读取表的正文（`SELECT ... FROM ...`）尚未支持，需要 `RETURN (SELECT ...)` 生成能力。~~（2026-12-27 已修复）：末条单列查询读取表时生成 `RETURN (SELECT ...)` 标量子查询（无行 NULL、多行报错，与 PostgreSQL 一致）；多列、通配符列、CTE / 集合运算与 `SELECT ... INTO` 仍显式拒绝。
 - ~~`SELECT ... INTO <变量>` 暂停转换，需实现取得首行、无结果时置空的赋值语义~~（2026-12-27 已修复）：PL/pgSQL 源改写成「目标变量先置 NULL + 单行查询赋值」（Oracle `FETCH NEXT 1 ROWS ONLY` / MySQL `LIMIT 0,1` / SQL Server `TOP 1`），支持多列与嵌套分支；带 OFFSET、CTE/集合运算、通配符列或非正整数字面量 LIMIT 的 `SELECT ... INTO` 仍显式拒绝。
 - MySQL 例程生成器不输出参数默认值，带默认值的例程转 MySQL 会被拒绝（保留调用契约优先于覆盖）。
 - PostgreSQL 触发器的正文存放在独立函数中，触发器本身必须依赖函数转换结果手工改写（当前显式拒绝）。

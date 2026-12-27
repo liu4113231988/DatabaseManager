@@ -429,7 +429,11 @@ namespace SqlAnalyser.Core
             {
                 string value = @return.Value?.Symbol;
 
-                if (this.RoutineType != RoutineType.PROCEDURE)
+                if (@return.Query != null)
+                {
+                    this.BuildReturnQuery(@return);
+                }
+                else if (this.RoutineType != RoutineType.PROCEDURE)
                 {
                     this.AppendLine($"RETURN {value};");
                 }
