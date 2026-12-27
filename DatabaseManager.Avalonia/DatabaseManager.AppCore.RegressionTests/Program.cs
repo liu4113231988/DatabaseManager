@@ -217,6 +217,7 @@ static class Program
         PostgresSourceGuardChecks.RunAsync().GetAwaiter().GetResult();
         PostgresTargetGuardChecks.RunAsync().GetAwaiter().GetResult();
         DbRowMapperChecks.RunAsync().GetAwaiter().GetResult();
+        DdlScriptGenerationChecks.RunAsync().GetAwaiter().GetResult();
         P2FeatureChecks.RunAsync().GetAwaiter().GetResult();
         PostgresP2Checks.RunAsync().GetAwaiter().GetResult();
         QueryExecutionChecks.RunAsync().GetAwaiter().GetResult();

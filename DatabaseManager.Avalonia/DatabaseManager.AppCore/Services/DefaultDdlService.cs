@@ -269,6 +269,7 @@ public class DefaultDdlService : IDdlService
         {
             ObjectFetchMode = DatabaseObjectFetchMode.Details,
             ShowTextForGeometry = true,
+            QuoteAndQualifyExportIdentifiers = true,
         };
 
         return DbInterpreterHelper.GetDbInterpreter(dbType, connectionInfo, option);
@@ -449,19 +450,19 @@ public class DefaultDdlService : IDdlService
             switch (scriptType)
             {
                 case ObjectScriptType.Insert:
-                    return Ok(BuildInsertScript(quotedName, columns));
+                    return Ok(BuildInsertScript(interpreter, quotedName, columns));
                 case ObjectScriptType.Update:
                 {
                     List<TablePrimaryKey> pks = await interpreter.GetTablePrimaryKeysAsync(filter);
-                    return Ok(BuildUpdateScript(quotedName, columns, pks));
+                    return Ok(BuildUpdateScript(interpreter, quotedName, columns, pks));
                 }
                 case ObjectScriptType.Delete:
                 {
                     List<TablePrimaryKey> pks = await interpreter.GetTablePrimaryKeysAsync(filter);
-                    return Ok(BuildDeleteScript(quotedName, pks.FirstOrDefault(p => p.TableName == table.Name)));
+                    return Ok(BuildDeleteScript(interpreter, quotedName, pks.FirstOrDefault(p => p.TableName == table.Name)));
                 }
                 case ObjectScriptType.CreateTable:
-                    return await BuildCreateTableScriptAsync(interpreter, connection, databaseName, table, columns);
+                    return await BuildCreateTableScriptAsync(interpreter, table, columns);
 
                 default:
                     return Error<DdlScriptResult>($"暂不支持生成 {scriptType} 类型脚本。");
@@ -485,7 +486,7 @@ public class DefaultDdlService : IDdlService
     }
 
     /// <summary>基于真实列结构生成 INSERT 模板（排除自增列与计算列）。</summary>
-    private static string BuildInsertScript(string quotedName, IEnumerable<TableColumn> columns)
+    internal static string BuildInsertScript(DbInterpreter interpreter, string quotedName, IEnumerable<TableColumn> columns)
     {
         var insertableColumns = columns
             .Where(c => !c.IsIdentity && !c.IsComputed)
@@ -494,7 +495,7 @@ public class DefaultDdlService : IDdlService
         if (insertableColumns.Count == 0)
             insertableColumns = columns.ToList();
 
-        string columnList = string.Join($",{Environment.NewLine}    ", insertableColumns.Select(c => c.Name));
+        string columnList = string.Join($",{Environment.NewLine}    ", insertableColumns.Select(c => interpreter.GetQuotedString(c.Name)));
         string valueList = string.Join($",{Environment.NewLine}    ", insertableColumns.Select(c =>
             string.IsNullOrWhiteSpace(c.DefaultValue)
                 ? $"/* {c.Name} */ ?"
@@ -504,7 +505,7 @@ public class DefaultDdlService : IDdlService
     }
 
     /// <summary>基于真实列结构与主键生成 UPDATE 模板。</summary>
-    private static string BuildUpdateScript(string quotedName, IEnumerable<TableColumn> columns, IEnumerable<TablePrimaryKey> primaryKeys)
+    internal static string BuildUpdateScript(DbInterpreter interpreter, string quotedName, IEnumerable<TableColumn> columns, IEnumerable<TablePrimaryKey> primaryKeys)
     {
         var pkColumnNames = primaryKeys
             .SelectMany(pk => pk.Columns.OrderBy(c => c.Order).Select(c => c.ColumnName))
@@ -517,18 +518,18 @@ public class DefaultDdlService : IDdlService
 
         string setClause = string.Join($",{Environment.NewLine}    ", setColumns.Select(c =>
             string.IsNullOrWhiteSpace(c.DefaultValue)
-                ? $"{c.Name} = /* {c.Name} */ ?"
-                : $"{c.Name} = /* {c.Name}，默认值: {c.DefaultValue} */ ?"));
+                ? $"{interpreter.GetQuotedString(c.Name)} = /* {c.Name} */ ?"
+                : $"{interpreter.GetQuotedString(c.Name)} = /* {c.Name}，默认值: {c.DefaultValue} */ ?"));
 
         string whereClause = pkColumnNames.Count > 0
-            ? string.Join($"{Environment.NewLine}  AND ", pkColumnNames.Select(c => $"{c} = /* 原值 */ ?"))
+            ? string.Join($"{Environment.NewLine}  AND ", pkColumnNames.Select(c => $"{interpreter.GetQuotedString(c)} = /* 原值 */ ?"))
             : "1 = 0 -- 未识别到主键，请手动指定 WHERE 条件";
 
         return $"UPDATE {quotedName}{Environment.NewLine}SET {setClause}{Environment.NewLine}WHERE {whereClause};";
     }
 
     /// <summary>基于主键生成 DELETE 模板。</summary>
-    private static string BuildDeleteScript(string quotedName, TablePrimaryKey? primaryKey)
+    internal static string BuildDeleteScript(DbInterpreter interpreter, string quotedName, TablePrimaryKey? primaryKey)
     {
         if (primaryKey is null || primaryKey.Columns.Count == 0)
         {
@@ -537,16 +538,14 @@ public class DefaultDdlService : IDdlService
 
         string whereClause = string.Join(
             $"{Environment.NewLine}  AND ",
-            primaryKey.Columns.OrderBy(c => c.Order).Select(c => $"{c.ColumnName} = /* 原值 */ ?"));
+            primaryKey.Columns.OrderBy(c => c.Order).Select(c => $"{interpreter.GetQuotedString(c.ColumnName)} = /* 原值 */ ?"));
 
         return $"DELETE FROM {quotedName}{Environment.NewLine}WHERE {whereClause};";
     }
 
     /// <summary>使用方言脚本生成器产出完整 CREATE TABLE 脚本。</summary>
-    private async Task<DdlScriptResult> BuildCreateTableScriptAsync(
+    internal static async Task<DdlScriptResult> BuildCreateTableScriptAsync(
         DbInterpreter interpreter,
-        ConnectionItem connection,
-        string databaseName,
         Table table,
         List<TableColumn> columns)
     {
@@ -556,15 +555,21 @@ public class DefaultDdlService : IDdlService
             TableNames = new[] { table.Name },
         };
 
-        List<TablePrimaryKey> primaryKeys = await interpreter.GetTablePrimaryKeysAsync(filter);
+        using var dbConnection = interpreter.CreateConnection();
+        await dbConnection.OpenAsync();
+
+        List<TablePrimaryKey> primaryKeys = await interpreter.GetTablePrimaryKeysAsync(dbConnection, filter);
+        List<TableForeignKey> foreignKeys = await interpreter.GetTableForeignKeysAsync(dbConnection, filter);
+        List<TableIndex> indexes = await interpreter.GetTableIndexesAsync(dbConnection, filter);
+        List<TableConstraint> constraints = await interpreter.GetTableConstraintsAsync(dbConnection, filter);
         var scriptGenerator = DbScriptGeneratorHelper.GetDbScriptGenerator(interpreter);
         var builder = scriptGenerator.CreateTable(
             table,
             columns,
             primaryKeys.FirstOrDefault(p => p.TableName == table.Name),
-            Array.Empty<TableForeignKey>(),
-            Array.Empty<TableIndex>(),
-            Array.Empty<TableConstraint>());
+            foreignKeys,
+            indexes,
+            constraints);
 
         string script = builder.ToString();
         if (string.IsNullOrWhiteSpace(script))

@@ -1481,7 +1481,7 @@ public class ObjectTreeContextMenuBuilder
 
     #region P2: 列 SQL 模板
 
-    private enum ColumnSqlTemplateType { Alter, Drop }
+    internal enum ColumnSqlTemplateType { Alter, Drop }
 
     private void GenerateColumnSqlTemplate(DbObjectTreeNode node, ColumnSqlTemplateType templateType)
     {
@@ -1489,14 +1489,30 @@ public class ObjectTreeContextMenuBuilder
             return;
 
         string tableName = GetQualifiedObjectName(node.Parent.Parent);
-        string sql = templateType switch
-        {
-            ColumnSqlTemplateType.Alter => $"ALTER TABLE {tableName}\nALTER COLUMN {column.Name} {column.DataType};",
-            ColumnSqlTemplateType.Drop => $"ALTER TABLE {tableName}\nDROP COLUMN {column.Name};",
-            _ => string.Empty,
-        };
+        string sql = BuildColumnSqlTemplate(node.GetDatabaseType(), tableName, column, templateType);
 
         _viewModel.OpenNodeSqlInNewTab(node, sql, $"已生成列 {column.Name} 的{templateType}模板脚本。");
+    }
+
+    internal static string BuildColumnSqlTemplate(DatabaseType dbType, string quotedTableName, TableColumn column, ColumnSqlTemplateType templateType)
+    {
+        string quotedColumn = DbObjectTreeNode.QuoteIdentifier(column.Name, dbType);
+        string dataType = string.IsNullOrWhiteSpace(column.DataType) ? "INT" : column.DataType;
+        string nullability = column.IsNullable ? "NULL" : "NOT NULL";
+
+        if (templateType == ColumnSqlTemplateType.Drop)
+            return $"ALTER TABLE {quotedTableName}{Environment.NewLine}DROP COLUMN {quotedColumn};";
+
+        if (dbType == DatabaseType.Sqlite)
+            return $"-- SQLite 不支持直接修改列类型，请通过表设计器重建表迁移：{Environment.NewLine}-- 目标列：{quotedColumn} {dataType} {nullability}";
+
+        return dbType switch
+        {
+            DatabaseType.SqlServer => $"ALTER TABLE {quotedTableName}{Environment.NewLine}ALTER COLUMN {quotedColumn} {dataType} {nullability};",
+            DatabaseType.MySql => $"ALTER TABLE {quotedTableName}{Environment.NewLine}MODIFY COLUMN {quotedColumn} {dataType} {nullability};",
+            DatabaseType.Oracle or DatabaseType.DM => $"ALTER TABLE {quotedTableName}{Environment.NewLine}MODIFY ({quotedColumn} {dataType} {nullability});",
+            _ => $"ALTER TABLE {quotedTableName}{Environment.NewLine}ALTER COLUMN {quotedColumn} TYPE {dataType}; -- 可空性如需变更请追加 SET/DROP NOT NULL",
+        };
     }
 
     #endregion
