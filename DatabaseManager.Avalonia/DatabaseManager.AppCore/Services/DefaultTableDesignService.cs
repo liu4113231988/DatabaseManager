@@ -129,9 +129,9 @@ public class DefaultTableDesignService : ITableDesignService
                     CharacterSet = c.CharacterSet ?? string.Empty,
                     Collation = c.Collation ?? string.Empty,
                     GeneratedAlways = c.IsGeneratedAlways,
-                    CanEditStructure = dbType != DatabaseType.Sqlite && !c.IsIdentity && !c.IsComputed && !c.IsGeneratedAlways
+                    CanEditStructure = !c.IsIdentity && !c.IsComputed && !c.IsGeneratedAlways
                         && (dbType != DatabaseType.MySql || CanModifyMySqlColumn(c.ColumnExtra)),
-                    CanEditDefault = dbType != DatabaseType.Sqlite && !c.IsIdentity && !c.IsComputed && !c.IsGeneratedAlways,
+                    CanEditDefault = !c.IsIdentity && !c.IsComputed && !c.IsGeneratedAlways,
                     CanEditComment = TableDesignCapabilities.SupportsComment(dbType)
                         && (dbType != DatabaseType.MySql || CanModifyMySqlColumn(c.ColumnExtra)),
                     DataType = c.DataType ?? string.Empty,
@@ -440,6 +440,10 @@ public class DefaultTableDesignService : ITableDesignService
                     isNew: false, cancellationToken);
                 RequireBaseline(current, baseline);
 
+                SqliteRebuildContext? sqliteContext = null;
+                if (interpreter.DatabaseType == DatabaseType.Sqlite)
+                    sqliteContext = await CreateSqliteRebuildContextAsync(interpreter, baseline.TableName, design.Name, cancellationToken);
+
                 bool isRename = !TableDesignCapabilities.NameComparer(interpreter.DatabaseType)
                     .Equals(baseline.TableName, design.Name);
                 if (isRename)
@@ -449,11 +453,11 @@ public class DefaultTableDesignService : ITableDesignService
                     AddScript(scriptContents = new List<string>(), scriptGenerator.RenameTable(oldTable, design.Name));
                     // 改名完成后，同批次的删除约束/索引等操作必须指向新表名。
                     current.Design.Name = design.Name;
-                    scriptContents.AddRange(BuildAlterScripts(interpreter, scriptGenerator, current.Design, design));
+                    scriptContents.AddRange(BuildAlterScripts(interpreter, scriptGenerator, current.Design, design, sqliteContext));
                 }
                 else
                 {
-                    scriptContents = BuildAlterScripts(interpreter, scriptGenerator, current.Design, design);
+                    scriptContents = BuildAlterScripts(interpreter, scriptGenerator, current.Design, design, sqliteContext);
                 }
             }
 
@@ -745,61 +749,125 @@ public class DefaultTableDesignService : ITableDesignService
                 RequireBaseline(await ReadTableAsync(interpreter, db, null, plan.ConnectionName, plan.Endpoint,
                     plan.DatabaseName, baseline.TableName, baseline.Schema, cancellationToken), baseline);
 
-            using var transaction = await db.BeginTransactionAsync(cancellationToken);
+            bool isSqliteRebuild = interpreter.DatabaseType == DatabaseType.Sqlite
+                && plan.Statements.Any(sql => sql is not null
+                    && sql.Contains(SqliteTableRebuild.TempTablePrefix, StringComparison.OrdinalIgnoreCase));
+            var sqliteViolationsBefore = new HashSet<string>(StringComparer.Ordinal);
+            bool restoreSqliteForeignKeys = false;
+            if (isSqliteRebuild)
+            {
+                sqliteViolationsBefore = await ReadSqliteForeignKeyViolationsAsync(db, null, cancellationToken);
+                using var foreignKeys = db.CreateCommand();
+                foreignKeys.CommandText = "PRAGMA foreign_keys";
+                restoreSqliteForeignKeys = Convert.ToInt64(await foreignKeys.ExecuteScalarAsync(cancellationToken) ?? 0L) != 0L;
+                if (restoreSqliteForeignKeys)
+                {
+                    // PRAGMA foreign_keys 在事务内无效，必须在开启事务前关闭，提交或回滚后恢复。
+                    using var disable = db.CreateCommand();
+                    disable.CommandText = "PRAGMA foreign_keys = OFF";
+                    await disable.ExecuteNonQueryAsync(cancellationToken);
+                }
+            }
+
             try
             {
-                if (lockTable && plan.Baseline is { } lockedBaseline)
+                using var transaction = await db.BeginTransactionAsync(cancellationToken);
+                try
                 {
-                    using var command = db.CreateCommand();
-                    command.Transaction = transaction;
-                    command.CommandText = "SET LOCAL lock_timeout = '3s'";
-                    await command.ExecuteNonQueryAsync(cancellationToken);
+                    if (lockTable && plan.Baseline is { } lockedBaseline)
+                    {
+                        using var command = db.CreateCommand();
+                        command.Transaction = transaction;
+                        command.CommandText = "SET LOCAL lock_timeout = '3s'";
+                        await command.ExecuteNonQueryAsync(cancellationToken);
 
-                    var table = new Table { Name = lockedBaseline.TableName, Schema = lockedBaseline.Schema };
-                    command.CommandText = $"LOCK TABLE {QuoteTable(interpreter, table)} IN ACCESS EXCLUSIVE MODE NOWAIT";
+                        var table = new Table { Name = lockedBaseline.TableName, Schema = lockedBaseline.Schema };
+                        command.CommandText = $"LOCK TABLE {QuoteTable(interpreter, table)} IN ACCESS EXCLUSIVE MODE NOWAIT";
+                        try
+                        {
+                            await command.ExecuteNonQueryAsync(cancellationToken);
+                        }
+                        catch (DbException ex)
+                        {
+                            throw new InvalidOperationException("无法锁定原表，可能有其他会话在使用或更改该表。未执行变更；请重试或重新打开设计器。", ex);
+                        }
+
+                        RequireBaseline(await ReadTableAsync(interpreter, db, transaction, plan.ConnectionName, plan.Endpoint,
+                            plan.DatabaseName, lockedBaseline.TableName, lockedBaseline.Schema, cancellationToken), lockedBaseline);
+                    }
+
+                    int count = 0;
+                    foreach (var sql in plan.Statements)
+                    {
+                        if (string.IsNullOrWhiteSpace(sql))
+                            continue;
+
+                        var exec = await interpreter.ExecuteNonQueryAsync(db, new CommandInfo
+                        {
+                            CommandText = sql.Trim().TrimEnd(';'),
+                            Transaction = transaction,
+                            CancellationToken = cancellationToken,
+                        });
+                        if (exec is not null && exec.HasError)
+                            throw new InvalidOperationException(exec.Message);
+                        count++;
+                    }
+
+                    if (isSqliteRebuild)
+                    {
+                        var violationsAfter = await ReadSqliteForeignKeyViolationsAsync(db, transaction, cancellationToken);
+                        var introduced = violationsAfter.Where(v => !sqliteViolationsBefore.Contains(v)).Take(5).ToList();
+                        if (introduced.Count > 0)
+                            throw new InvalidOperationException(
+                                $"SQLite 重建表后外键检查未通过（{string.Join(", ", introduced)}）；已回滚全部变更。");
+                    }
+
+                    await transaction.CommitAsync(cancellationToken);
+                    return new TableDesignSaveResult { IsSuccess = true, ScriptCount = count };
+                }
+                catch
+                {
+                    try { await transaction.RollbackAsync(CancellationToken.None); } catch { /* 保留原始错误 */ }
+                    throw;
+                }
+            }
+            finally
+            {
+                if (restoreSqliteForeignKeys)
+                {
                     try
                     {
-                        await command.ExecuteNonQueryAsync(cancellationToken);
+                        using var enable = db.CreateCommand();
+                        enable.CommandText = "PRAGMA foreign_keys = ON";
+                        await enable.ExecuteNonQueryAsync(CancellationToken.None);
                     }
-                    catch (DbException ex)
-                    {
-                        throw new InvalidOperationException("无法锁定原表，可能有其他会话在使用或更改该表。未执行变更；请重试或重新打开设计器。", ex);
-                    }
-
-                    RequireBaseline(await ReadTableAsync(interpreter, db, transaction, plan.ConnectionName, plan.Endpoint,
-                        plan.DatabaseName, lockedBaseline.TableName, lockedBaseline.Schema, cancellationToken), lockedBaseline);
+                    catch { /* 连接随后释放，由数据库恢复默认设置 */ }
                 }
-
-                int count = 0;
-                foreach (var sql in plan.Statements)
-                {
-                    if (string.IsNullOrWhiteSpace(sql))
-                        continue;
-
-                    var exec = await interpreter.ExecuteNonQueryAsync(db, new CommandInfo
-                    {
-                        CommandText = sql.Trim().TrimEnd(';'),
-                        Transaction = transaction,
-                        CancellationToken = cancellationToken,
-                    });
-                    if (exec is not null && exec.HasError)
-                        throw new InvalidOperationException(exec.Message);
-                    count++;
-                }
-
-                await transaction.CommitAsync(cancellationToken);
-                return new TableDesignSaveResult { IsSuccess = true, ScriptCount = count };
-            }
-            catch
-            {
-                try { await transaction.RollbackAsync(CancellationToken.None); } catch { /* 保留原始错误 */ }
-                throw;
             }
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             return new TableDesignSaveResult { ErrorMessage = ex.Message };
         }
+    }
+
+    private static async Task<HashSet<string>> ReadSqliteForeignKeyViolationsAsync(
+        DbConnection db, DbTransaction? transaction, CancellationToken cancellationToken)
+    {
+        var violations = new HashSet<string>(StringComparer.Ordinal);
+        using var command = db.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = "PRAGMA foreign_key_check";
+        using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            string table = reader.IsDBNull(0) ? "" : Convert.ToString(reader.GetValue(0)) ?? "";
+            string rowId = reader.IsDBNull(1) ? "" : Convert.ToString(reader.GetValue(1)) ?? "";
+            string parent = reader.IsDBNull(2) ? "" : Convert.ToString(reader.GetValue(2)) ?? "";
+            string fkId = reader.IsDBNull(3) ? "" : Convert.ToString(reader.GetValue(3)) ?? "";
+            violations.Add($"{table}#{rowId}->{parent}({fkId})");
+        }
+        return violations;
     }
 
     #region Script Building
@@ -828,7 +896,8 @@ public class DefaultTableDesignService : ITableDesignService
         DbInterpreter interpreter,
         DbScriptGenerator scriptGenerator,
         TableDesignInfo oldDesign,
-        TableDesignInfo newDesign)
+        TableDesignInfo newDesign,
+        SqliteRebuildContext? sqliteContext = null)
     {
         var scripts = new List<string>();
         var table = ToTable(newDesign);
@@ -842,14 +911,16 @@ public class DefaultTableDesignService : ITableDesignService
         }
 
         var nameComparer = TableDesignCapabilities.NameComparer(interpreter.DatabaseType);
-        if (interpreter.DatabaseType == DatabaseType.Sqlite &&
-            (!string.Equals(oldDesign.PrimaryKey?.ColumnsDisplay, newDesign.PrimaryKey?.ColumnsDisplay, StringComparison.Ordinal)
-                || oldDesign.PrimaryKey?.Name != newDesign.PrimaryKey?.Name
-                || oldDesign.ForeignKeys.Count != newDesign.ForeignKeys.Count
-                || oldDesign.ForeignKeys.Zip(newDesign.ForeignKeys).Any(f => f.First.Name != f.Second.Name || !IsForeignKeySame(f.First, f.Second))
-                || oldDesign.Constraints.Count != newDesign.Constraints.Count
-                || oldDesign.Constraints.Zip(newDesign.Constraints).Any(c => c.First.Name != c.Second.Name || c.First.Definition != c.Second.Definition)))
-            throw new NotSupportedException("SQLite 不支持直接修改现有表的主键、外键或检查约束，表设计器不会自动重建表。");
+        if (interpreter.DatabaseType == DatabaseType.Sqlite)
+        {
+            bool columnRebuild = ValidateSqliteColumnChanges(interpreter, oldDesign, newDesign);
+            if (columnRebuild || HasSqliteStructureChanges(oldDesign, newDesign))
+            {
+                if (sqliteContext is null)
+                    throw new InvalidOperationException("缺少 SQLite 表原始定义，无法安全重建表；请重新打开表设计器后再试。");
+                return BuildSqliteRebuildScripts(interpreter, scriptGenerator, oldDesign, newDesign, sqliteContext);
+            }
+        }
         var oldCols = oldDesign.Columns.ToDictionary(c => c.Name, nameComparer);
         var newCols = newDesign.Columns.ToDictionary(c => c.Name, nameComparer);
 
@@ -892,6 +963,256 @@ public class DefaultTableDesignService : ITableDesignService
         BuildConstraintScripts(scriptGenerator, oldDesign, newDesign, scripts, nameComparer);
 
         return scripts;
+    }
+
+    private static bool ValidateSqliteColumnChanges(
+        DbInterpreter interpreter,
+        TableDesignInfo oldDesign,
+        TableDesignInfo newDesign)
+    {
+        var table = ToTable(newDesign);
+        var nameComparer = TableDesignCapabilities.NameComparer(interpreter.DatabaseType);
+        var oldCols = oldDesign.Columns.ToDictionary(c => c.Name, nameComparer);
+        bool requiresRebuild = false;
+        foreach (var col in newDesign.Columns)
+        {
+            if (col.OriginalName is not null && !string.Equals(col.OriginalName, col.Name, StringComparison.Ordinal))
+                throw new NotSupportedException("现有列不能在此处重命名；请使用数据库的重命名语句，避免丢失列数据。");
+            if (!oldCols.TryGetValue(col.Name, out var oldCol))
+                continue;
+            var change = GetColumnChangeInfo(interpreter, table, oldCol, col);
+            if (change.TypeChanged || change.DefaultChanged || change.NullableChanged)
+                requiresRebuild = true;
+        }
+
+        var identityColumns = newDesign.Columns.Where(c => c.IsIdentity).ToList();
+        foreach (var identityColumn in identityColumns)
+        {
+            if (newDesign.PrimaryKey is null
+                || !newDesign.PrimaryKey.Columns.Contains(identityColumn.Name, nameComparer))
+            {
+                throw new NotSupportedException(
+                    $"SQLite 自增列 {table.Name}.{identityColumn.Name} 必须保留为主键列，表设计器不会移除其主键。");
+            }
+        }
+        if (identityColumns.Count > 0 && newDesign.PrimaryKey?.Columns.Count > 1)
+        {
+            throw new NotSupportedException(
+                "SQLite 自增列只能作为单列主键；表设计器不会把自增列改造成复合主键。");
+        }
+        return requiresRebuild;
+    }
+
+    private static bool HasSqliteStructureChanges(TableDesignInfo oldDesign, TableDesignInfo newDesign)
+    {
+        var oldPk = oldDesign.PrimaryKey;
+        var newPk = newDesign.PrimaryKey;
+        if ((oldPk is null) != (newPk is null))
+            return true;
+        if (oldPk is not null && newPk is not null
+            && (!oldPk.Columns.SequenceEqual(newPk.Columns, StringComparer.OrdinalIgnoreCase)
+                || !string.Equals(oldPk.Name, newPk.Name, StringComparison.Ordinal)))
+            return true;
+
+        if (oldDesign.ForeignKeys.Count != newDesign.ForeignKeys.Count)
+            return true;
+        foreach (var (oldFk, newFk) in oldDesign.ForeignKeys.Zip(newDesign.ForeignKeys))
+        {
+            if (!string.Equals(oldFk.Name, newFk.Name, StringComparison.Ordinal)
+                || !IsForeignKeySame(oldFk, newFk))
+                return true;
+        }
+
+        if (oldDesign.Constraints.Count != newDesign.Constraints.Count)
+            return true;
+        foreach (var (oldConstraint, newConstraint) in oldDesign.Constraints.Zip(newDesign.Constraints))
+        {
+            if (!string.Equals(oldConstraint.Name, newConstraint.Name, StringComparison.Ordinal)
+                || !string.Equals(oldConstraint.Definition, newConstraint.Definition, StringComparison.Ordinal))
+                return true;
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// SQLite 的 ALTER TABLE 无法修改约束或列属性，改为官方推荐的重建流程：
+    /// 建新表 → 复制同名普通列数据 → 删除旧表 → 重命名新表 → 重建索引与触发器。
+    /// 整个过程与调用方处于同一事务，任何失败都会回滚。
+    /// </summary>
+    private static List<string> BuildSqliteRebuildScripts(
+        DbInterpreter interpreter,
+        DbScriptGenerator scriptGenerator,
+        TableDesignInfo oldDesign,
+        TableDesignInfo newDesign,
+        SqliteRebuildContext context)
+    {
+        var scripts = new List<string>();
+        var original = SqliteTableRebuild.ParseOriginalTable(context.OriginalDefinition);
+        var tempTable = new Table { Schema = newDesign.Schema, Name = context.TempTableName };
+        string oldName = QuoteIdentifier(interpreter, newDesign.Name);
+        string tempName = QuoteIdentifier(interpreter, context.TempTableName);
+
+        var clauses = new List<string>();
+        bool hasIdentity = newDesign.Columns.Any(c => c.IsIdentity);
+        foreach (var column in newDesign.Columns)
+        {
+            var tableColumn = ToTableColumn(tempTable, column);
+            if (tableColumn.DataType is { } dataType)
+            {
+                int open = dataType.IndexOf('(');
+                if (open > 0 && (tableColumn.MaxLength.HasValue || tableColumn.Precision.HasValue || tableColumn.Scale.HasValue))
+                    tableColumn.DataType = dataType[..open].Trim();
+            }
+            string definition = interpreter.ParseColumn(tempTable, tableColumn)
+                .Trim().TrimEnd(';').Trim();
+            if (original.ColumnCollations.TryGetValue(column.Name, out string? collation))
+                definition += $" COLLATE {collation}";
+            clauses.Add(definition);
+        }
+
+        var pk = newDesign.PrimaryKey;
+        if (!hasIdentity && pk is not null && pk.Columns.Count > 0)
+        {
+            string constraint = string.IsNullOrWhiteSpace(pk.Name)
+                ? string.Empty
+                : $"CONSTRAINT {QuoteIdentifier(interpreter, pk.Name)} ";
+            string columns = string.Join(", ", pk.Columns.Select(c => QuoteIdentifier(interpreter, c)));
+            clauses.Add($"{constraint}PRIMARY KEY ({columns})");
+        }
+
+        foreach (var fk in newDesign.ForeignKeys.Where(f => f.Columns.Count > 0))
+        {
+            string constraint = string.IsNullOrWhiteSpace(fk.Name)
+                ? string.Empty
+                : $"CONSTRAINT {QuoteIdentifier(interpreter, fk.Name)} ";
+            string localColumns = string.Join(", ", fk.Columns.Select(c => QuoteIdentifier(interpreter, c.ColumnName)));
+            string referencedColumns = string.Join(", ", fk.Columns.Select(c => QuoteIdentifier(interpreter, c.ReferencedColumnName)));
+            string updateAction = NormalizeReferentialAction(fk.UpdateAction, fk.UpdateCascade);
+            string deleteAction = NormalizeReferentialAction(fk.DeleteAction, fk.DeleteCascade);
+            clauses.Add($"{constraint}FOREIGN KEY ({localColumns}) REFERENCES {QuoteIdentifier(interpreter, fk.ReferencedTableName)}" +
+                $"({referencedColumns}) ON UPDATE {updateAction} ON DELETE {deleteAction}");
+        }
+
+        foreach (var constraint in newDesign.Constraints)
+        {
+            string definition = constraint.Definition?.Trim() ?? string.Empty;
+            if (definition.Length == 0)
+                continue;
+            string name = string.IsNullOrWhiteSpace(constraint.Name)
+                ? string.Empty
+                : $"CONSTRAINT {QuoteIdentifier(interpreter, constraint.Name)} ";
+            string check = definition.StartsWith('(') && definition.EndsWith(')') ? definition : $"({definition})";
+            clauses.Add($"{name}CHECK {check}");
+        }
+
+        clauses.AddRange(original.UnnamedUniqueConstraints);
+
+        string options = original.TableOptions.Length > 0 ? " " + original.TableOptions : string.Empty;
+        scripts.Add($"CREATE TABLE {tempName} ({Environment.NewLine}    " +
+            $"{string.Join("," + Environment.NewLine + "    ", clauses)}{Environment.NewLine}){options};");
+
+        var oldCols = oldDesign.Columns.ToDictionary(c => c.Name, StringComparer.OrdinalIgnoreCase);
+        var copyColumns = newDesign.Columns
+            .Where(c => !c.IsComputed && oldCols.TryGetValue(c.Name, out var oldCol) && !oldCol.IsComputed)
+            .Select(c => c.Name)
+            .ToList();
+        if (copyColumns.Count > 0)
+        {
+            string columnList = string.Join(", ", copyColumns.Select(c => QuoteIdentifier(interpreter, c)));
+            scripts.Add($"INSERT INTO {tempName} ({columnList}) SELECT {columnList} FROM {oldName};");
+        }
+        else if (oldDesign.Columns.Count > 0)
+        {
+            throw new NotSupportedException(
+                "SQLite 重建表需要至少一个同名的普通列来复制现有数据；未生成任何变更，请保留至少一个同名列。");
+        }
+
+        scripts.Add($"DROP TABLE {oldName};");
+        scripts.Add($"ALTER TABLE {tempName} RENAME TO {QuoteIdentifier(interpreter, newDesign.Name)};");
+
+        foreach (var index in newDesign.Indexes)
+        {
+            if (string.IsNullOrWhiteSpace(index.Name))
+                continue;
+            AddScript(scripts, scriptGenerator.AddIndex(ToIndex(newDesign, index)));
+        }
+        foreach (string trigger in context.Triggers)
+            AddScript(scripts, new Script(trigger));
+
+        return scripts;
+    }
+
+    private static string NormalizeReferentialAction(string? action, bool cascade)
+    {
+        if (string.IsNullOrWhiteSpace(action))
+            return cascade ? "CASCADE" : "NO ACTION";
+        string normalized = action.Trim().ToUpperInvariant();
+        return normalized is "NO ACTION" or "RESTRICT" or "CASCADE" or "SET NULL" or "SET DEFAULT"
+            ? normalized
+            : "NO ACTION";
+    }
+
+    private sealed record SqliteRebuildContext(
+        string TempTableName,
+        string OriginalDefinition,
+        IReadOnlyList<string> Triggers);
+
+    private static async Task<SqliteRebuildContext> CreateSqliteRebuildContextAsync(
+        DbInterpreter interpreter,
+        string originalTableName,
+        string targetTableName,
+        CancellationToken cancellationToken)
+    {
+        using var db = interpreter.CreateConnection();
+        await db.OpenAsync(cancellationToken);
+
+        string originalDefinition = string.Empty;
+        using (var definitionCommand = db.CreateCommand())
+        {
+            definitionCommand.CommandText = "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = @name";
+            AddParameter(definitionCommand, "@name", originalTableName);
+            originalDefinition = Convert.ToString(await definitionCommand.ExecuteScalarAsync(cancellationToken)) ?? string.Empty;
+        }
+
+        var triggers = new List<string>();
+        using (var triggerCommand = db.CreateCommand())
+        {
+            triggerCommand.CommandText =
+                "SELECT sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name = @name AND sql IS NOT NULL ORDER BY name";
+            AddParameter(triggerCommand, "@name", originalTableName);
+            using var reader = await triggerCommand.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                string sql = reader.IsDBNull(0) ? string.Empty : reader.GetString(0);
+                if (string.IsNullOrWhiteSpace(sql))
+                    continue;
+                triggers.Add(SqliteTableRebuild.RetargetTriggerDefinition(sql, originalTableName, targetTableName));
+            }
+        }
+
+        string baseName = SqliteTableRebuild.TempTablePrefix + targetTableName;
+        string tempTableName = baseName;
+        int suffix = 2;
+        while (await SqliteObjectExistsAsync(db, tempTableName, cancellationToken))
+            tempTableName = baseName + "_" + suffix++;
+
+        return new SqliteRebuildContext(tempTableName, originalDefinition, triggers);
+    }
+
+    private static async Task<bool> SqliteObjectExistsAsync(DbConnection db, string name, CancellationToken cancellationToken)
+    {
+        using var command = db.CreateCommand();
+        command.CommandText = "SELECT 1 FROM sqlite_master WHERE type IN ('table', 'view') AND name = @name LIMIT 1";
+        AddParameter(command, "@name", name);
+        return await command.ExecuteScalarAsync(cancellationToken) is not null;
+    }
+
+    private static void AddParameter(DbCommand command, string name, object value)
+    {
+        var parameter = command.CreateParameter();
+        parameter.ParameterName = name;
+        parameter.Value = value;
+        command.Parameters.Add(parameter);
     }
 
     private static void BuildPrimaryKeyScripts(
@@ -1089,8 +1410,25 @@ public class DefaultTableDesignService : ITableDesignService
 
     private static string SqlLiteral(string value) => $"'{value.Replace("'", "''", StringComparison.Ordinal)}'";
 
-    internal static void BuildColumnChanges(DbInterpreter interpreter,
-        List<string> scripts, Table table, TableDesignColumn oldCol, TableDesignColumn newCol)
+    private readonly record struct ColumnChangeInfo(
+        string? OldDefault,
+        string? NewDefault,
+        string NewType,
+        string DataType,
+        bool DefaultChanged,
+        bool CommentChanged,
+        bool TypeChanged,
+        bool NullableChanged,
+        bool IdentityChanged,
+        bool CharsetChanged,
+        bool ComputedExpressionChanged)
+    {
+        public bool HasAnyChange => DefaultChanged || CommentChanged || TypeChanged || NullableChanged
+            || IdentityChanged || CharsetChanged || ComputedExpressionChanged;
+    }
+
+    private static ColumnChangeInfo GetColumnChangeInfo(
+        DbInterpreter interpreter, Table table, TableDesignColumn oldCol, TableDesignColumn newCol)
     {
         var previous = ToTableColumn(table, oldCol);
         var next = ToTableColumn(table, newCol);
@@ -1109,8 +1447,6 @@ public class DefaultTableDesignService : ITableDesignService
         var typeComparison = interpreter.DatabaseType == DatabaseType.Sqlite
             ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
         bool typeChanged = !string.Equals(oldType, newType, typeComparison);
-        if (!(defaultChanged || commentChanged || typeChanged || nullableChanged || identityChanged || charsetChanged || computedExpressionChanged))
-            return;
 
         var dialect = interpreter.DatabaseType;
         var label = $"{table.Schema}.{table.Name}.{newCol.Name}";
@@ -1122,6 +1458,28 @@ public class DefaultTableDesignService : ITableDesignService
             throw new NotSupportedException($"{label}：表设计器不直接切换现有列的自增属性，请使用对应数据库的专用 DDL。");
         if ((previous.IsIdentity || previous.IsComputed || oldCol.GeneratedAlways) && (defaultChanged || typeChanged || nullableChanged))
             throw new NotSupportedException($"{label}：不直接修改计算列或自增列的类型、默认值或可空性。");
+
+        return new ColumnChangeInfo(oldDefault, newDefault, newType, next.DataType,
+            defaultChanged, commentChanged, typeChanged, nullableChanged,
+            identityChanged, charsetChanged, computedExpressionChanged);
+    }
+
+    internal static void BuildColumnChanges(DbInterpreter interpreter,
+        List<string> scripts, Table table, TableDesignColumn oldCol, TableDesignColumn newCol)
+    {
+        var change = GetColumnChangeInfo(interpreter, table, oldCol, newCol);
+        if (!change.HasAnyChange)
+            return;
+
+        var dialect = interpreter.DatabaseType;
+        var label = $"{table.Schema}.{table.Name}.{newCol.Name}";
+        string? oldDefault = change.OldDefault, newDefault = change.NewDefault;
+        bool defaultChanged = change.DefaultChanged;
+        bool commentChanged = change.CommentChanged;
+        bool nullableChanged = change.NullableChanged;
+        bool charsetChanged = change.CharsetChanged;
+        bool typeChanged = change.TypeChanged;
+        string newType = change.NewType;
         string qualified = QuoteTable(interpreter, table);
         string col = QuoteIdentifier(interpreter, newCol.Name);
         string alter = $"ALTER TABLE {qualified} ALTER COLUMN {col}";
@@ -1163,8 +1521,8 @@ public class DefaultTableDesignService : ITableDesignService
                         throw new NotSupportedException($"{label}：此 MySQL 列含特殊属性，请使用完整的 MODIFY COLUMN DDL，以免丢失属性。");
                     string type = typeChanged ? newType : oldCol.NativeColumnType;
                     bool hasCharset = !string.IsNullOrEmpty(newCol.CharacterSet) &&
-                        (!typeChanged || DatabaseInterpreter.Utility.DataTypeHelper.IsCharType(next.DataType, dialect)
-                            || DatabaseInterpreter.Utility.DataTypeHelper.IsTextType(next.DataType));
+                        (!typeChanged || DatabaseInterpreter.Utility.DataTypeHelper.IsCharType(change.DataType, dialect)
+                            || DatabaseInterpreter.Utility.DataTypeHelper.IsTextType(change.DataType));
                     string character = hasCharset
                         ? $" CHARACTER SET {QuoteIdentifier(interpreter, newCol.CharacterSet!)}"
                             + (string.IsNullOrEmpty(newCol.Collation) ? "" : $" COLLATE {QuoteIdentifier(interpreter, newCol.Collation)}")
@@ -1188,7 +1546,7 @@ public class DefaultTableDesignService : ITableDesignService
                 }
                 break;
             default:
-                throw new NotSupportedException($"{label}：当前方言不支持在表设计器中修改现有列属性，不会自动重建表。");
+                throw new NotSupportedException($"{label}：当前方言不支持在表设计器中修改现有列属性。");
         }
 
         if (commentChanged)

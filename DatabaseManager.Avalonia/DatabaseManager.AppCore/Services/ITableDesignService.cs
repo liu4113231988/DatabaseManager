@@ -22,7 +22,7 @@ public interface ITableDesignService
         CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// 读取表的分区元数据与可回放的分区 DDL（只读；当前不生成分区 ALTER 脚本）。
+    /// 读取表的分区元数据与可回放的分区 DDL（不回放脚本；用户编辑后的分区脚本由 ExecuteScriptAsync 显式执行）。
     /// </summary>
     Task<TablePartitionLoadResult> LoadPartitionAsync(
         string connectionName,
@@ -57,7 +57,7 @@ public interface ITableDesignService
 
     /// <summary>
     /// 执行用户显式提供的 DDL 脚本（用于分区 ALTER 等无法可靠自动生成的场景）。
-    /// 语句边界由数据库方言的分隔符确定，逐条执行。
+    /// 语句边界由数据库方言的分隔符确定，在单个事务内逐条执行，任一语句失败则全部回滚。
     /// </summary>
     Task<TableDesignSaveResult> ExecuteScriptAsync(
         string connectionName,

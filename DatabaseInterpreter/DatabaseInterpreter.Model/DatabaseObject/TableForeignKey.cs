@@ -46,6 +46,8 @@ namespace DatabaseInterpreter.Model
         public string ReferencedColumnName { get; set; }
         public bool UpdateCascade { get; set; }
         public bool DeleteCascade { get; set; }
+        public string UpdateAction { get; set; }
+        public string DeleteAction { get; set; }
 
         public string TableFullName => string.IsNullOrEmpty(this.Schema)? this.TableName:  this.Schema + "." + this.TableName;
         public string ReferencedTableFullName => string.IsNullOrEmpty(this.Schema) ? this.ReferencedTableName :  this.Schema + "." + this.ReferencedTableName;

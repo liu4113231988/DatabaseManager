@@ -376,7 +376,7 @@ namespace DatabaseInterpreter.Core
         {
             List<TableForeignKey> foreignKeys = new List<TableForeignKey>();
 
-            var groups = foreignKeyItems.GroupBy(item => new { item.Schema, item.TableName, item.Name, item.ReferencedSchema, item.ReferencedTableName, item.UpdateCascade, item.DeleteCascade, item.Comment });
+            var groups = foreignKeyItems.GroupBy(item => new { item.Schema, item.TableName, item.Name, item.ReferencedSchema, item.ReferencedTableName, item.UpdateCascade, item.DeleteCascade, item.UpdateAction, item.DeleteAction, item.Comment });
 
             foreach (var group in groups)
             {
@@ -389,6 +389,8 @@ namespace DatabaseInterpreter.Core
                     ReferencedTableName = group.Key.ReferencedTableName,
                     UpdateCascade = group.Key.UpdateCascade,
                     DeleteCascade = group.Key.DeleteCascade,
+                    UpdateAction = group.Key.UpdateAction,
+                    DeleteAction = group.Key.DeleteAction,
                     Comment = group.Key.Comment
                 };
 

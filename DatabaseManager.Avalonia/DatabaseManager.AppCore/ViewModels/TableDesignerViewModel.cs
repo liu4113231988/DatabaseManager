@@ -894,7 +894,7 @@ public partial class TableDesignerViewModel : ViewModelBase
         StatusMessage = "已刷新分区信息。";
     }
 
-    /// <summary>执行用户在分区页编辑的 DDL 脚本（显式提交，失败不自动回滚全部语句）。</summary>
+    /// <summary>执行用户在分区页编辑的 DDL 脚本（显式提交，事务内执行并在失败时回滚）。</summary>
     [RelayCommand]
     private async Task ApplyPartitionScriptAsync()
     {

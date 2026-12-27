@@ -24,10 +24,11 @@ internal static class TableDesignerChecks
         VerifyRenameTableScripts();
         VerifyCommentChanges();
         VerifyCharsetAndComputedChanges();
-        await VerifySqliteCreateAndUnsupportedAlterAsync();
+        await VerifySqliteCreateAndAlterAsync();
+        await VerifySqliteRebuildAsync();
         if (Environment.GetEnvironmentVariable("DBM_OBJECT_SCOPE_POSTGRES") is { Length: > 0 } pg)
             await VerifyPostgresDesignSaveAsync(pg);
-        Console.WriteLine("Table designer checks passed: column parsing, inline editing, validation, dialect capabilities, computed/charset/index/FK attributes, partition scripts and change tracking.");
+        Console.WriteLine("Table designer checks passed: column parsing, inline editing, validation, dialect capabilities, computed/charset/index/FK attributes, SQLite table rebuild and partition scripts.");
     }
 
     private static void VerifyColumnParser()
@@ -558,7 +559,7 @@ internal static class TableDesignerChecks
         Check(rejectedComputed, "Editing an existing computed expression must not be silently ignored.");
     }
 
-    private static async Task VerifySqliteCreateAndUnsupportedAlterAsync()
+    private static async Task VerifySqliteCreateAndAlterAsync()
     {
         var folder = Directory.CreateTempSubdirectory();
         try
@@ -593,10 +594,22 @@ internal static class TableDesignerChecks
             var saved = await service.SaveAsync("sqlite-design", file, loaded.Design);
             Check(saved.IsSuccess && saved.ScriptCount == 1, "SQLite ADD COLUMN with unchanged existing types must save.");
             loaded = await service.LoadTableAsync("sqlite-design", file, "items", null, false);
+            Check(loaded.Design.Columns[1].CanEditStructure && loaded.Design.Columns[1].CanEditDefault,
+                "SQLite column attributes must be editable through table rebuild.");
             loaded.Design.Columns[1].DefaultValue = "'different'";
             var preview = await service.GenerateScriptsAsync("sqlite-design", file, loaded.Design);
-            Check(!preview.IsSuccess && preview.ErrorMessage.Contains("不会自动重建表"),
-                "SQLite alteration must explicitly refuse to rebuild rather than claim no changes.");
+            Check(preview.IsSuccess && preview.HasScripts
+                && preview.Script.Contains("__dbm_rebuild_", StringComparison.OrdinalIgnoreCase),
+                "SQLite column default change must generate a rebuild script instead of refusing: " + preview.ErrorMessage);
+            var rebuilt = await service.SavePreviewAsync(preview);
+            Check(rebuilt.IsSuccess && rebuilt.ScriptCount > 1,
+                "SQLite column default change must execute through table rebuild: " + rebuilt.ErrorMessage);
+            await using (var retained = new SqliteCommand("SELECT label FROM items WHERE id=1", db))
+                Check((string?)await retained.ExecuteScalarAsync() == "alpha;beta",
+                    "SQLite rebuild must retain existing rows and values.");
+            await using (var inserted = new SqliteCommand("INSERT INTO items(id) VALUES (2) RETURNING label || ':' || note", db))
+                Check((string?)await inserted.ExecuteScalarAsync() == "different:new;note",
+                    "SQLite rebuild must apply the new column default to subsequent inserts.");
             loaded = await service.LoadTableAsync("sqlite-design", file, "items", null, false);
             loaded.Design.Columns.Add(new() { Name = "draft", DataType = "TEXT" });
             preview = await service.GenerateScriptsAsync("sqlite-design", file, loaded.Design);
@@ -676,6 +689,281 @@ internal static class TableDesignerChecks
             Check(createVm.PreparedPreview is null && createVm.StatusMessage.Contains("已存在", StringComparison.Ordinal),
                 "Renaming onto an existing table must be rejected before any script can be saved.");
 
+        }
+        finally
+        {
+            SqliteConnection.ClearAllPools();
+            folder.Delete(true);
+        }
+    }
+
+    private static async Task VerifySqliteRebuildAsync()
+    {
+        var folder = Directory.CreateTempSubdirectory();
+        try
+        {
+            string file = Path.Combine(folder.FullName, "rebuild.db");
+            using (File.Create(file)) { }
+            var service = new DefaultTableDesignService(new QueryExecutionChecks.Connections(new ConnectionItem
+            {
+                Name = "sqlite-rebuild", DatabaseType = "Sqlite", Database = file,
+            }));
+            await using var db = new SqliteConnection(new Microsoft.Data.Sqlite.SqliteConnectionStringBuilder
+            {
+                DataSource = file, Pooling = false,
+            }.ToString());
+            await db.OpenAsync();
+            await using (var setup = new SqliteCommand("""
+                PRAGMA foreign_keys = ON;
+                CREATE TABLE parents(id INTEGER PRIMARY KEY);
+                CREATE TABLE items(
+                  id INTEGER PRIMARY KEY AUTOINCREMENT,
+                  code TEXT NOT NULL,
+                  label TEXT DEFAULT 'x',
+                  amount NUMERIC(10,2) CHECK (amount >= 0),
+                  parent_id INTEGER,
+                  alias TEXT UNIQUE,
+                  CONSTRAINT uq_code UNIQUE (label, code),
+                  CONSTRAINT ck_code CHECK (length(code) > 0),
+                  CONSTRAINT fk_parent FOREIGN KEY (parent_id) REFERENCES parents(id) ON DELETE SET NULL ON UPDATE RESTRICT
+                );
+                CREATE INDEX ix_items_label ON items(label);
+                CREATE TRIGGER trg_items AFTER INSERT ON items BEGIN UPDATE items SET label = lower(label) WHERE id = NEW.id; END;
+                CREATE TABLE children(id INTEGER PRIMARY KEY, item_id INTEGER REFERENCES items(id));
+                INSERT INTO parents(id) VALUES (1);
+                INSERT INTO items(id, code, label, amount, parent_id, alias) VALUES (1, 'A', 'Hello', 1.5, 1, 'a1');
+                INSERT INTO children(id, item_id) VALUES (1, 1);
+                """, db))
+            {
+                await setup.ExecuteNonQueryAsync();
+            }
+
+            var loaded = await service.LoadTableAsync("sqlite-rebuild", file, "items", null, false);
+            Check(loaded.IsSuccess, "SQLite rich fixture must load: " + loaded.ErrorMessage);
+            var fkMetadata = loaded.Design.ForeignKeys.Single();
+            Check(fkMetadata.UpdateAction == "RESTRICT" && fkMetadata.DeleteAction == "SET NULL",
+                $"SQLite metadata must preserve exact FK actions, got {fkMetadata.UpdateAction}/{fkMetadata.DeleteAction}.");
+            var codeColumn = loaded.Design.Columns.Single(c => c.Name == "code");
+            Check(codeColumn.CanEditStructure && codeColumn.CanEditDefault
+                  && !loaded.Design.Columns.Single(c => c.Name == "id").CanEditStructure,
+                "SQLite ordinary columns must be editable while identity columns stay protected.");
+
+            var design = loaded.Design;
+            design.Columns.Single(c => c.Name == "label").DefaultValue = "'y'";
+            design.Columns.Add(new TableDesignColumn { Name = "note", DataType = "TEXT", DefaultValue = "'n'" });
+            design.Constraints.Add(new TableDesignConstraint { Name = "ck_label_len", Definition = "length(label) > 0" });
+            design.ForeignKeys.Single().DeleteAction = "CASCADE";
+            var preview = await service.GenerateScriptsAsync("sqlite-rebuild", file, design);
+            Check(preview.IsSuccess && preview.HasScripts
+                  && preview.Script.Contains("__dbm_rebuild_items", StringComparison.OrdinalIgnoreCase)
+                  && preview.Script.Contains("CREATE TRIGGER", StringComparison.OrdinalIgnoreCase)
+                  && preview.Script.Contains("ix_items_label", StringComparison.OrdinalIgnoreCase),
+                "SQLite rebuild preview must recreate the table, indexes and triggers: " + preview.ErrorMessage + "\n" + preview.Script);
+            var saved = await service.SavePreviewAsync(preview);
+            Check(saved.IsSuccess && saved.ScriptCount > 5,
+                "SQLite rebuild must execute successfully: " + saved.ErrorMessage);
+
+            await using (var verify = new SqliteCommand("SELECT label, code, amount, parent_id, alias, note FROM items WHERE id=1", db))
+            await using (var reader = await verify.ExecuteReaderAsync())
+            {
+                Check(await reader.ReadAsync(), "SQLite rebuild must retain row 1.");
+                Check((string)reader.GetValue(0) == "hello" && (string)reader.GetValue(1) == "A"
+                      && Convert.ToDecimal(reader.GetValue(2)) == 1.5m
+                      && Convert.ToInt64(reader.GetValue(3)) == 1
+                      && (string)reader.GetValue(4) == "a1"
+                      && (string)reader.GetValue(5) == "n",
+                    "SQLite rebuild must retain column values and fill new columns with defaults.");
+            }
+
+            await using (var child = new SqliteCommand("SELECT item_id FROM children WHERE id=1", db))
+                Check(Convert.ToInt64(await child.ExecuteScalarAsync()) == 1,
+                    "SQLite rebuild must preserve dependent child rows.");
+
+            var reloaded = await service.LoadTableAsync("sqlite-rebuild", file, "items", null, false);
+            Check(reloaded.IsSuccess && reloaded.Design.Columns.Count == 7
+                  && reloaded.Design.Constraints.Any(c => c.Name == "ck_label_len")
+                  && reloaded.Design.ForeignKeys.Single().DeleteAction == "CASCADE"
+                  && reloaded.Design.ForeignKeys.Single().UpdateAction == "RESTRICT",
+                "Reloaded SQLite metadata must reflect rebuilt columns, constraints and FK actions: "
+                + (reloaded.ErrorMessage ?? string.Empty));
+
+            await using (var index = new SqliteCommand("SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='ix_items_label' AND tbl_name='items'", db))
+                Check(Convert.ToInt64(await index.ExecuteScalarAsync()) == 1,
+                    "Named SQLite index must be recreated after rebuild.");
+
+            await using (var triggerInsert = new SqliteCommand(
+                "INSERT INTO items(id, code, label, alias) VALUES (2, 'B', 'MiXeD', 'b2')", db))
+                await triggerInsert.ExecuteNonQueryAsync();
+            await using (var triggerRow = new SqliteCommand("SELECT label FROM items WHERE id=2", db))
+                Check((string?)await triggerRow.ExecuteScalarAsync() == "mixed",
+                    "SQLite triggers must be recreated and remain active after rebuild.");
+
+            bool duplicateAliasRejected = false;
+            try
+            {
+                await using var duplicate = new SqliteCommand(
+                    "INSERT INTO items(id, code, label, alias) VALUES (9, 'Z', 'z', 'a1')", db);
+                await duplicate.ExecuteNonQueryAsync();
+            }
+            catch (SqliteException ex) when (ex.Message.Contains("UNIQUE", StringComparison.OrdinalIgnoreCase))
+            {
+                duplicateAliasRejected = true;
+            }
+            Check(duplicateAliasRejected, "Unnamed inline UNIQUE constraint must survive SQLite rebuild.");
+
+            bool duplicatePairRejected = false;
+            try
+            {
+                await using var duplicate = new SqliteCommand(
+                    "INSERT INTO items(id, code, label, alias) VALUES (10, 'A', 'hello', 'a2')", db);
+                await duplicate.ExecuteNonQueryAsync();
+            }
+            catch (SqliteException ex) when (ex.Message.Contains("UNIQUE", StringComparison.OrdinalIgnoreCase))
+            {
+                duplicatePairRejected = true;
+            }
+            Check(duplicatePairRejected, "Named UNIQUE constraint must survive SQLite rebuild.");
+
+            bool checkRejected = false;
+            try
+            {
+                await using var invalid = new SqliteCommand(
+                    "INSERT INTO items(id, code, label, alias) VALUES (11, 'C', '', 'c1')", db);
+                await invalid.ExecuteNonQueryAsync();
+            }
+            catch (SqliteException ex) when (ex.Message.Contains("CHECK", StringComparison.OrdinalIgnoreCase))
+            {
+                checkRejected = true;
+            }
+            Check(checkRejected, "Added CHECK constraint must be enforced after SQLite rebuild.");
+
+            await using (var fkList = new SqliteCommand("SELECT \"table\" FROM pragma_foreign_key_list('children')", db))
+            {
+                var referenced = Convert.ToString(await fkList.ExecuteScalarAsync());
+                Check(referenced == "items", $"Child FK must still reference items after rebuild: {referenced}");
+            }
+
+            bool invalidChildRejected = false;
+            try
+            {
+                await using var invalidChild = new SqliteCommand("INSERT INTO children(id, item_id) VALUES (2, 999)", db);
+                await invalidChild.ExecuteNonQueryAsync();
+            }
+            catch (SqliteException ex) when (ex.Message.Contains("FOREIGN KEY", StringComparison.OrdinalIgnoreCase))
+            {
+                invalidChildRejected = true;
+            }
+            Check(invalidChildRejected, "Foreign keys must be enforced again after SQLite rebuild.");
+
+            // 约束不满足现有数据时必须失败并完整回滚（含新表与触发器）。
+            var failing = await service.LoadTableAsync("sqlite-rebuild", file, "items", null, false);
+            failing.Design.Columns.Single(c => c.Name == "label").DefaultValue = "'should-not-apply'";
+            failing.Design.Constraints.Add(new TableDesignConstraint { Name = "ck_amount_high", Definition = "amount > 100" });
+            var failingPreview = await service.GenerateScriptsAsync("sqlite-rebuild", file, failing.Design);
+            Check(failingPreview.IsSuccess, "Rebuild script generation must succeed before execution: " + failingPreview.ErrorMessage);
+            var failedSave = await service.SavePreviewAsync(failingPreview);
+            Check(!failedSave.IsSuccess && failedSave.ErrorMessage.Contains("ck_amount_high", StringComparison.OrdinalIgnoreCase),
+                "SQLite rebuild that violates existing rows must fail: " + failedSave.ErrorMessage);
+            var afterRollback = await service.LoadTableAsync("sqlite-rebuild", file, "items", null, false);
+            Check(afterRollback.IsSuccess
+                  && !afterRollback.Design.Constraints.Any(c => c.Name == "ck_amount_high")
+                  && afterRollback.Design.Columns.Single(c => c.Name == "label").DefaultValue?.Contains("'y'") == true,
+                "Failed SQLite rebuild must roll back to the previous definition.");
+            await using (var leftover = new SqliteCommand("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name LIKE '__dbm_rebuild_%'", db))
+                Check(Convert.ToInt64(await leftover.ExecuteScalarAsync()) == 0,
+                    "Failed SQLite rebuild must not leave temporary tables behind.");
+            await using (var triggerAfterRollback = new SqliteCommand("SELECT COUNT(*) FROM sqlite_master WHERE type='trigger' AND name='trg_items'", db))
+                Check(Convert.ToInt64(await triggerAfterRollback.ExecuteScalarAsync()) == 1,
+                    "Failed SQLite rebuild rollback must restore the trigger.");
+
+            // 外键检查：新增 FK 与现有数据不匹配时必须在提交前发现并回滚。
+            var badForeignKey = await service.LoadTableAsync("sqlite-rebuild", file, "items", null, false);
+            badForeignKey.Design.ForeignKeys.Add(new TableDesignForeignKey
+            {
+                Name = "fk_bad_label",
+                ReferencedTableName = "parents",
+                DeleteAction = "NO ACTION",
+                UpdateAction = "NO ACTION",
+                Columns = new List<ForeignKeyMapping> { new() { ColumnName = "label", ReferencedColumnName = "id" } },
+            });
+            var badPreview = await service.GenerateScriptsAsync("sqlite-rebuild", file, badForeignKey.Design);
+            Check(badPreview.IsSuccess, "Bad FK preview should generate: " + badPreview.ErrorMessage);
+            var badSave = await service.SavePreviewAsync(badPreview);
+            Check(!badSave.IsSuccess && badSave.ErrorMessage.Contains("外键检查未通过", StringComparison.Ordinal),
+                "SQLite rebuild must detect Foreign Key violations before commit: " + badSave.ErrorMessage);
+            var afterFkFailure = await service.LoadTableAsync("sqlite-rebuild", file, "items", null, false);
+            Check(afterFkFailure.IsSuccess && afterFkFailure.Design.ForeignKeys.All(f => f.Name != "fk_bad_label"),
+                "Foreign Key check failure must roll back the rebuilt table.");
+
+            // 主键与列类型变更走同一重建路径。
+            await using (var plainSetup = new SqliteCommand(
+                "CREATE TABLE plain(id INTEGER NOT NULL, score TEXT, tag TEXT COLLATE NOCASE) STRICT; " +
+                "INSERT INTO plain(id, score, tag) VALUES (1, '10', 'Alpha'), (2, '20', 'Beta');", db))
+                await plainSetup.ExecuteNonQueryAsync();
+            var plain = await service.LoadTableAsync("sqlite-rebuild", file, "plain", null, false);
+            Check(plain.IsSuccess && plain.Design.PrimaryKey is null, "Plain table must load without primary key.");
+            plain.Design.PrimaryKey = new TableDesignKey { Name = "PK_plain", Columns = new() { "id" } };
+            plain.Design.Columns.Single(c => c.Name == "score").DataType = "INTEGER";
+            var plainPreview = await service.GenerateScriptsAsync("sqlite-rebuild", file, plain.Design);
+            Check(plainPreview.IsSuccess && plainPreview.Script.Contains("PRIMARY KEY", StringComparison.OrdinalIgnoreCase),
+                "SQLite primary key addition must generate rebuild DDL: " + plainPreview.ErrorMessage);
+            var plainSaved = await service.SavePreviewAsync(plainPreview);
+            Check(plainSaved.IsSuccess, "SQLite primary key and type rebuild must save: " + plainSaved.ErrorMessage);
+            var plainReloaded = await service.LoadTableAsync("sqlite-rebuild", file, "plain", null, false);
+            Check(plainReloaded.IsSuccess
+                  && plainReloaded.Design.PrimaryKey?.Columns.SequenceEqual(new[] { "id" }) == true
+                  && plainReloaded.Design.Columns.Single(c => c.Name == "score").DataType.Equals("INTEGER", StringComparison.OrdinalIgnoreCase),
+                "Reloaded plain table must show the new primary key and column type: " + plainReloaded.ErrorMessage);
+            await using (var converted = new SqliteCommand("SELECT typeof(score) || ':' || score FROM plain WHERE id=1", db))
+                Check((string?)await converted.ExecuteScalarAsync() == "integer:10",
+                    "Rebuild data copy must apply the new column affinity.");
+            await using (var plainSql = new SqliteCommand("SELECT sql FROM sqlite_master WHERE type='table' AND name='plain'", db))
+            {
+                string recreatedSql = (string?)await plainSql.ExecuteScalarAsync() ?? string.Empty;
+                Check(recreatedSql.Contains("STRICT", StringComparison.OrdinalIgnoreCase)
+                      && recreatedSql.Contains("COLLATE NOCASE", StringComparison.OrdinalIgnoreCase),
+                    "SQLite rebuild must preserve table options and column collation: " + recreatedSql);
+            }
+            await using (var collated = new SqliteCommand("SELECT COUNT(*) FROM plain WHERE tag = 'alpha'", db))
+                Check(Convert.ToInt64(await collated.ExecuteScalarAsync()) == 1,
+                    "Column collation must remain effective after SQLite rebuild.");
+
+            // 表重命名与重建同批执行：触发器定义需指向新表名。
+            var rename = await service.LoadTableAsync("sqlite-rebuild", file, "items", null, false);
+            rename.Design.Name = "items_v2";
+            rename.Design.Columns.Single(c => c.Name == "label").DefaultValue = "'w'";
+            var renamePreview = await service.GenerateScriptsAsync("sqlite-rebuild", file, rename.Design);
+            Check(renamePreview.IsSuccess
+                  && renamePreview.Script.Contains("RENAME TO", StringComparison.OrdinalIgnoreCase)
+                  && renamePreview.Script.Contains("__dbm_rebuild_items_v2", StringComparison.OrdinalIgnoreCase),
+                "Rename plus rebuild must be generated as one plan: " + renamePreview.ErrorMessage + "\n" + renamePreview.Script);
+            var renameSaved = await service.SavePreviewAsync(renamePreview);
+            Check(renameSaved.IsSuccess, "Rename plus rebuild must save: " + renameSaved.ErrorMessage);
+            await using (var renamedTrigger = new SqliteCommand(
+                "INSERT INTO items_v2(id, code, label, alias) VALUES (3, 'C', 'UPPER', 'c3')", db))
+                await renamedTrigger.ExecuteNonQueryAsync();
+            await using (var renamedTriggerRow = new SqliteCommand("SELECT label FROM items_v2 WHERE id=3", db))
+                Check((string?)await renamedTriggerRow.ExecuteScalarAsync() == "upper",
+                    "Trigger must be retargeted to the renamed table after rebuild.");
+            await using (var renamedData = new SqliteCommand("SELECT COUNT(*) FROM items_v2 WHERE id=1 AND note='n'", db))
+                Check(Convert.ToInt64(await renamedData.ExecuteScalarAsync()) == 1,
+                    "Rename plus rebuild must preserve existing rows.");
+
+            // 分区页等显式脚本执行路径共用 ExecuteScriptAsync：事务内执行，失败回滚。
+            var scriptResult = await service.ExecuteScriptAsync("sqlite-rebuild", file,
+                "ALTER TABLE items_v2 ADD COLUMN extra TEXT; UPDATE items_v2 SET extra = 'ok' WHERE id = 1;");
+            Check(scriptResult.IsSuccess && scriptResult.ScriptCount == 2,
+                "ExecuteScriptAsync must run explicit DDL/DML script: " + scriptResult.ErrorMessage);
+            await using (var explicitValue = new SqliteCommand("SELECT extra FROM items_v2 WHERE id=1", db))
+                Check((string?)await explicitValue.ExecuteScalarAsync() == "ok",
+                    "Explicit script statements must be applied in order.");
+            var failingScript = await service.ExecuteScriptAsync("sqlite-rebuild", file,
+                "UPDATE items_v2 SET extra = 'changed' WHERE id = 1; ALTER TABLE missing_table ADD COLUMN x TEXT;");
+            Check(!failingScript.IsSuccess && !string.IsNullOrEmpty(failingScript.ErrorMessage),
+                "ExecuteScriptAsync must report errors from failing statements.");
+            await using (var rolledBackValue = new SqliteCommand("SELECT extra FROM items_v2 WHERE id=1", db))
+                Check((string?)await rolledBackValue.ExecuteScalarAsync() == "ok",
+                    "ExecuteScriptAsync must roll back all statements when one statement fails.");
         }
         finally
         {

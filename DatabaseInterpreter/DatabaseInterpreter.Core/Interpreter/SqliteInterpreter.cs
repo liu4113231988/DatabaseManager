@@ -585,6 +585,8 @@ namespace DatabaseInterpreter.Core
                 ColumnName = reader.GetString(3),
                 UpdateCascade = reader.GetBoolean(4),
                 DeleteCascade = reader.GetBoolean(5),
+                UpdateAction = GetNullableString(reader, 6),
+                DeleteAction = GetNullableString(reader, 7),
             });
 
             await this.MakeupTableChildrenNames(dbConnection, foreignKeyItems, isFilterForReferenced
@@ -613,7 +615,9 @@ namespace DatabaseInterpreter.Core
             return $@"SELECT f.""table"" AS ReferencedTableName,f.""to"" AS ReferencedColumnName,
                       m.name AS TableName,f.""from"" AS ColumnName,
                       CASE WHEN f.on_update='CASCADE' THEN 1 ELSE 0 END AS UpdateCascade,
-                      CASE WHEN f.on_delete='CASCADE' THEN 1 ELSE 0 END AS DeleteCascade
+                      CASE WHEN f.on_delete='CASCADE' THEN 1 ELSE 0 END AS DeleteCascade,
+                      f.""on_update"" AS UpdateAction,
+                      f.""on_delete"" AS DeleteAction
                       FROM sqlite_master m JOIN PRAGMA_foreign_key_list(m.name) f
                       WHERE m.type='table' {GetFilterNamesCondition(filter, filter.TableNames, isFilterForReferenced ? "f.\"table\"" : "m.name")}
                       ORDER BY m.name,f.id,f.seq";
@@ -1113,7 +1117,7 @@ namespace DatabaseInterpreter.Core
                 {
                     int closestConstraintIndex = indexes.Where(item => item < index).Max();
 
-                    return this.ExtractTableChildName(columnItems, closestConstraintIndex + 1);
+                    return this.UnquoteIdentifierToken(this.ExtractTableChildName(columnItems, closestConstraintIndex + 1));
                 }
             }
 
@@ -1191,6 +1195,19 @@ namespace DatabaseInterpreter.Core
             var keywords = KeywordManager.GetKeywords(this.DatabaseType);
 
             return items.Skip(startIndex).FirstOrDefault(item => item.Length > 0 && !keywords.Contains(item));
+        }
+
+        private string UnquoteIdentifierToken(string token)
+        {
+            if (string.IsNullOrEmpty(token) || token.Length < 2)
+                return token;
+            char first = token[0];
+            char close = first == '[' ? ']' : first;
+            if (first is not ('"' or '`' or '[') || token[^1] != close)
+                return token;
+            string inner = token.Substring(1, token.Length - 2);
+            return first == '[' ? inner.Replace("]]", "]", StringComparison.Ordinal)
+                : inner.Replace(new string(close, 2), close.ToString(), StringComparison.Ordinal);
         }
         #endregion
 

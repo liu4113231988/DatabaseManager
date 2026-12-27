@@ -251,23 +251,11 @@ namespace DatabaseInterpreter.Core
 
                     sbForeignKeyItem.Append($",{fkConstraint}FOREIGN KEY ({columnNames}) REFERENCES {this.GetQuotedString(foreignKey.ReferencedTableName)}({referenceColumnName})");
 
-                    if (foreignKey.UpdateCascade)
-                    {
-                        sbForeignKeyItem.Append(" ON UPDATE CASCADE");
-                    }
-                    else
-                    {
-                        sbForeignKeyItem.Append(" ON UPDATE NO ACTION");
-                    }
+                    string updateAction = NormalizeReferentialAction(foreignKey.UpdateAction, foreignKey.UpdateCascade);
+                    string deleteAction = NormalizeReferentialAction(foreignKey.DeleteAction, foreignKey.DeleteCascade);
 
-                    if (foreignKey.DeleteCascade)
-                    {
-                        sbForeignKeyItem.Append(" ON DELETE CASCADE");
-                    }
-                    else
-                    {
-                        sbForeignKeyItem.Append(" ON DELETE NO ACTION");
-                    }
+                    sbForeignKeyItem.Append($" ON UPDATE {updateAction}");
+                    sbForeignKeyItem.Append($" ON DELETE {deleteAction}");
 
                     foreginKeyConstraint.AppendLine(sbForeignKeyItem.ToString());
                 }
