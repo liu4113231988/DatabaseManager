@@ -649,12 +649,12 @@ public partial class QueryTabViewModel : ViewModelBase
         return names;
     }
 
-    /// <summary>把 SQL 中的占位符替换为参数值（数值原样，其余按字符串转义；空值替换为 NULL）。替换式参数化，非驱动绑定。</summary>
+    /// <summary>把 SQL 中的占位符替换为参数值（IsNull 输出 NULL；否则数值原样，其余按字符串转义，空值输出空字符串）。替换式参数化，非驱动绑定。</summary>
     internal string ApplyParameters(string sql)
     {
         var names = ExtractParameterNames(sql);
 
-        // 把 SQL 中出现但面板里没有的参数补进面板（默认空值 → NULL）。
+        // 把 SQL 中出现但面板里没有的参数补进面板（默认勾选 IsNull → NULL）。
         foreach (var name in names)
         {
             if (!Parameters.Any(p => string.Equals(p.Name, name, StringComparison.OrdinalIgnoreCase)))
@@ -753,7 +753,7 @@ public partial class QueryTabViewModel : ViewModelBase
                     while (nameEnd < sql.Length && IsParamPart(sql[nameEnd])) nameEnd++;
                     var name = sql.Substring(nameStart, nameEnd - nameStart);
                     var param = Parameters.FirstOrDefault(p => string.Equals(p.Name, name, StringComparison.OrdinalIgnoreCase));
-                    sb.Append(FormatParameterValue(param?.Value));
+                    sb.Append(FormatParameterValue(param));
                     i = nameEnd;
                     continue;
                 }
@@ -822,16 +822,15 @@ public partial class QueryTabViewModel : ViewModelBase
         return sb.ToString();
     }
 
-    private static string FormatParameterValue(string? rawValue)
+    private static string FormatParameterValue(QueryParameterItem? parameter)
     {
-        var value = rawValue?.Trim() ?? string.Empty;
-
-        if (value.Length == 0 || string.Equals(value, "NULL", StringComparison.OrdinalIgnoreCase))
+        if (parameter is null || parameter.IsNull)
         {
             return "NULL";
         }
 
-        // 数值/科学计数法直接使用；其余按字符串字面量转义（单引号加倍）。
+        var value = parameter.Value ?? string.Empty;
+        // 数值/科学计数法直接使用；其余按字符串字面量转义（单引号加倍），空值输出空字符串。
         if (Regex.IsMatch(value, @"^-?\d+(\.\d+)?([eE][+-]?\d+)?$"))
         {
             return value;
@@ -2149,7 +2148,7 @@ public partial class QueryTabViewModel : ViewModelBase
     }
 }
 
-/// <summary>参数化执行的参数项（名称 + 值）。</summary>
+/// <summary>参数化执行的参数项（名称 + 值 + 显式 NULL 标记）。</summary>
 public partial class QueryParameterItem : ViewModelBase
 {
     [ObservableProperty]
@@ -2157,6 +2156,16 @@ public partial class QueryParameterItem : ViewModelBase
 
     [ObservableProperty]
     private string _value = string.Empty;
+
+    /// <summary>勾选时无论值内容如何都生成 SQL NULL；取消勾选时空字符串输出 ''。</summary>
+    [ObservableProperty]
+    private bool _isNull = true;
+
+    partial void OnValueChanged(string value)
+    {
+        if (!string.IsNullOrEmpty(value))
+            IsNull = false;
+    }
 }
 
 /// <summary>结果网格视图筛选条件（列 + 运算符 + 值，作用于当前结果集的内存行）。</summary>

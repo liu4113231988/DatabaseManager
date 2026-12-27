@@ -522,7 +522,7 @@
                                                    Foreground="{DynamicResource AppStatusBarTextBrush}" />
                                         <ToggleButton Grid.Column="3" IsChecked="{Binding ParametersEnabled}" Content="参数"
                                                       Padding="6,0" FontSize="11" MinWidth="0" MinHeight="0"
-                                                      ToolTip.Tip="启用参数化执行：执行前按参数值替换 SQL 中的 @name / :name 占位符" />
+                                                      ToolTip.Tip="启用参数化执行：执行前按参数值替换 SQL 中的 @name / :name 占位符；勾选 NULL 输出数据库 NULL，取消勾选可传空字符串或 'NULL' 文本" />
                                     </Grid>
                                 </Border>
 
@@ -554,7 +554,8 @@
                                               MaxHeight="140" FontSize="11">
                                         <DataGrid.Columns>
                                             <DataGridTextColumn Header="参数名" Binding="{Binding Name}" Width="160" IsReadOnly="True" />
-                                            <DataGridTextColumn Header="值（空或 NULL 表示 NULL；数值原样，其余按字符串转义）" Binding="{Binding Value}" Width="*" />
+                                            <DataGridCheckBoxColumn Header="NULL" Binding="{Binding IsNull}" Width="55" />
+                                            <DataGridTextColumn Header="值（勾选 NULL 输出数据库 NULL；否则数值原样，其余按字符串转义，空值输出空字符串）" Binding="{Binding Value}" Width="*" />
                                         </DataGrid.Columns>
                                     </DataGrid>
                                 </Expander>
