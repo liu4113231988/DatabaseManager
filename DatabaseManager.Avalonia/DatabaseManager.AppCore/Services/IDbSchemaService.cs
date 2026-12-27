@@ -91,6 +91,7 @@ public interface IDbSchemaService
     /// <param name="limitPerKind">单个类别的结果数上限。</param>
     /// <param name="databaseName">限定搜索的数据库名；为空时搜索连接下所有可枚举的数据库。</param>
     /// <param name="schema">限定搜索的 Schema；为空时搜索数据库下所有 Schema。</param>
+    /// <param name="onWarning">部分元数据读取失败时的告警回调，避免把权限/连接错误呈现为「0 条结果」。</param>
     /// <param name="cancellationToken">取消令牌。</param>
     Task<IReadOnlyList<SearchResultItem>> SearchMetadataAsync(
         string connectionName,
@@ -98,5 +99,6 @@ public interface IDbSchemaService
         int limitPerKind = 100,
         string? databaseName = null,
         string? schema = null,
+        Action<string>? onWarning = null,
         CancellationToken cancellationToken = default);
 }

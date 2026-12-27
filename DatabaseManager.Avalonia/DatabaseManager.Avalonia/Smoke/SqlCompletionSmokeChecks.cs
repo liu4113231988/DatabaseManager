@@ -198,6 +198,6 @@ internal static class SqlCompletionSmokeChecks
         public Task<IReadOnlyList<DbObjectTreeNode>> GetDbObjectNodesAsync(string c, string db, DatabaseObjectType type, string? schema = null, CancellationToken ct = default) => throw new NotSupportedException();
         public Task<bool> HasMultipleSchemasAsync(string c, string db, CancellationToken ct = default) => throw new NotSupportedException();
         public Task<IReadOnlyList<DbObjectTreeNode>> GetSchemasAsync(string c, string db, CancellationToken ct = default) => throw new NotSupportedException();
-        public Task<IReadOnlyList<SearchResultItem>> SearchMetadataAsync(string c, string keyword, int limit = 100, string? db = null, string? schema = null, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<IReadOnlyList<SearchResultItem>> SearchMetadataAsync(string c, string keyword, int limit = 100, string? db = null, string? schema = null, Action<string>? onWarning = null, CancellationToken ct = default) => throw new NotSupportedException();
     }
 }

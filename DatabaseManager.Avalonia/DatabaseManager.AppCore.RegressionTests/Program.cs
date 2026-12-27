@@ -219,6 +219,7 @@ static class Program
         DbRowMapperChecks.RunAsync().GetAwaiter().GetResult();
         DdlScriptGenerationChecks.RunAsync().GetAwaiter().GetResult();
         P2NullSemanticsChecks.Run();
+        MetadataSearchErrorChecks.RunAsync().GetAwaiter().GetResult();
         P2FeatureChecks.RunAsync().GetAwaiter().GetResult();
         PostgresP2Checks.RunAsync().GetAwaiter().GetResult();
         QueryExecutionChecks.RunAsync().GetAwaiter().GetResult();

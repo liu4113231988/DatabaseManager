@@ -344,6 +344,7 @@ public class DefaultDbSchemaService : IDbSchemaService
         int limitPerKind = 100,
         string? databaseName = null,
         string? schema = null,
+        Action<string>? onWarning = null,
         CancellationToken cancellationToken = default)
     {
         var result = new List<SearchResultItem>();
@@ -355,8 +356,9 @@ public class DefaultDbSchemaService : IDbSchemaService
         if (connection is null)
             return result;
 
+        var errors = new List<string>();
         // 未指定范围时枚举该连接下的数据库；指定时严格限制到调用方所选数据库。
-        var databaseNames = await GetDatabaseNamesForSearchAsync(connection, databaseName);
+        var databaseNames = await GetDatabaseNamesForSearchAsync(connection, databaseName, errors);
         var counters = new Dictionary<SearchObjectKind, int>();
 
         foreach (var dbName in databaseNames)
@@ -372,8 +374,9 @@ public class DefaultDbSchemaService : IDbSchemaService
             {
                 interpreter = CreateInterpreter(connection, dbName);
             }
-            catch
+            catch (Exception ex)
             {
+                errors.Add($"数据库 {dbName} 无法创建元数据解释器：{ex.Message}");
                 continue;
             }
 
@@ -381,6 +384,8 @@ public class DefaultDbSchemaService : IDbSchemaService
             var objectFilter = new SchemaInfoFilter { Schema = schema };
             var matchedTables = await SafeFetchAsync(
                 () => interpreter.GetTablesAsync(objectFilter),
+                $"数据库 {dbName} 的表元数据",
+                errors,
                 item => MatchesKeyword(item.Name, keyword),
                 limitPerKind);
 
@@ -392,6 +397,8 @@ public class DefaultDbSchemaService : IDbSchemaService
 
             var views = await SafeFetchAsync(
                 () => interpreter.GetViewsAsync(objectFilter),
+                $"数据库 {dbName} 的视图元数据",
+                errors,
                 item => MatchesKeyword(item.Name, keyword),
                 limitPerKind);
 
@@ -405,6 +412,8 @@ public class DefaultDbSchemaService : IDbSchemaService
             {
                 var procedures = await SafeFetchAsync(
                     () => interpreter.GetProceduresAsync(objectFilter),
+                    $"数据库 {dbName} 的存储过程元数据",
+                    errors,
                     item => MatchesKeyword(item.Name, keyword),
                     limitPerKind);
 
@@ -419,6 +428,8 @@ public class DefaultDbSchemaService : IDbSchemaService
             {
                 var functions = await SafeFetchAsync(
                     () => interpreter.GetFunctionsAsync(objectFilter),
+                    $"数据库 {dbName} 的函数元数据",
+                    errors,
                     item => MatchesKeyword(item.Name, keyword),
                     limitPerKind);
 
@@ -433,6 +444,8 @@ public class DefaultDbSchemaService : IDbSchemaService
             {
                 var sequences = await SafeFetchAsync(
                     () => interpreter.GetSequencesAsync(objectFilter),
+                    $"数据库 {dbName} 的序列元数据",
+                    errors,
                     item => MatchesKeyword(item.Name, keyword),
                     limitPerKind);
 
@@ -449,6 +462,8 @@ public class DefaultDbSchemaService : IDbSchemaService
             {
                 var columns = await SafeFetchAsync(
                     () => interpreter.GetTableColumnsAsync(new SchemaInfoFilter { Schema = schema }),
+                    $"数据库 {dbName} 的列元数据",
+                    errors,
                     column => MatchesKeyword(column.Name, keyword),
                     limitPerKind);
 
@@ -459,17 +474,26 @@ public class DefaultDbSchemaService : IDbSchemaService
                         column.Name, column.TableName, limitPerKind);
                 }
             }
-            catch
+            catch (OperationCanceledException)
             {
-                // 列搜索失败不影响其他结果。
+                throw;
+            }
+            catch (Exception ex)
+            {
+                errors.Add($"数据库 {dbName} 的列元数据读取失败：{ex.Message}");
             }
         }
+
+        foreach (var error in errors)
+            onWarning?.Invoke(error);
+        if (result.Count == 0 && errors.Count > 0)
+            throw new InvalidOperationException($"元数据搜索失败：{errors[0]}");
 
         return result;
     }
 
     /// <summary>枚举参与搜索的数据库列表：目标库优先，其余按名称排序。</summary>
-    private async Task<List<string>> GetDatabaseNamesForSearchAsync(ConnectionItem connection, string? databaseName)
+    private async Task<List<string>> GetDatabaseNamesForSearchAsync(ConnectionItem connection, string? databaseName, List<string> errors)
     {
         if (!string.IsNullOrWhiteSpace(databaseName))
             return new List<string> { databaseName };
@@ -483,9 +507,9 @@ public class DefaultDbSchemaService : IDbSchemaService
             var databases = await interpreter.GetDatabasesAsync();
             names.AddRange(databases.Select(d => d.Name).Where(n => !string.IsNullOrEmpty(n)));
         }
-        catch
+        catch (Exception ex)
         {
-            // 枚举失败则退化为仅搜索连接配置中的目标库。
+            errors.Add($"枚举数据库失败，已退化为仅搜索目标库：{ex.Message}");
         }
 
         if (!string.IsNullOrEmpty(targetDb) && !names.Contains(targetDb, StringComparer.OrdinalIgnoreCase))
@@ -501,15 +525,17 @@ public class DefaultDbSchemaService : IDbSchemaService
         return names.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
     }
 
-    /// <summary>安全获取对象列表：异常时返回空集合，避免单类型失败中断整个搜索。</summary>
+    /// <summary>获取对象列表：单类别失败时记录错误并返回空集合，避免中断其他类别的搜索。</summary>
     private static async Task<List<T>> SafeFetchAsync<T>(
         Func<Task<List<T>>> fetch,
+        string description,
+        List<string> errors,
         Func<T, bool>? predicate = null,
         int limit = int.MaxValue)
     {
         try
         {
-            var items = await fetch() ?? Enumerable.Empty<T>().ToList();
+            var items = await fetch() ?? new List<T>();
             IEnumerable<T> query = items;
 
             if (predicate is not null)
@@ -519,8 +545,13 @@ public class DefaultDbSchemaService : IDbSchemaService
 
             return query.Take(limit).ToList();
         }
-        catch
+        catch (OperationCanceledException)
         {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            errors.Add($"{description}读取失败：{ex.Message}");
             return new List<T>();
         }
     }

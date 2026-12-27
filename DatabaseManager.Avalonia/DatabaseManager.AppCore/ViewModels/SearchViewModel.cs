@@ -142,17 +142,21 @@ public partial class SearchViewModel : ViewModelBase
 
         try
         {
+            var warnings = new List<string>();
             var items = await _schemaService.SearchMetadataAsync(
                 SelectedConnectionName,
                 keyword,
                 databaseName: DatabaseName,
-                schema: Schema);
+                schema: Schema,
+                onWarning: warning => warnings.Add(warning));
 
             Results.ReplaceRange(items);
 
             StatusMessage = Results.Count == 0
                 ? $"未找到与「{keyword}」匹配的对象。"
                 : $"搜索完成，共 {Results.Count} 条。双击结果可在对象树中定位；表/视图可直接生成 SELECT。";
+            if (warnings.Count > 0)
+                StatusMessage += $" 注意：{warnings.Count} 项元数据读取失败，结果可能不完整（{warnings[0]}）。";
         }
         catch (Exception ex)
         {
