@@ -222,6 +222,7 @@ static class Program
         MetadataSearchErrorChecks.RunAsync().GetAwaiter().GetResult();
         ScheduleReliabilityChecks.Run();
         QueryParameterChecks.Run();
+        ScriptSplitChecks.Run();
         P2FeatureChecks.RunAsync().GetAwaiter().GetResult();
         PostgresP2Checks.RunAsync().GetAwaiter().GetResult();
         QueryExecutionChecks.RunAsync().GetAwaiter().GetResult();

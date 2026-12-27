@@ -535,24 +535,152 @@ public class DefaultTableDesignService : ITableDesignService
         }
     }
 
-    /// <summary>按方言分隔符切分脚本。分号分隔符仅按分号切分，GO 分隔符按整行切分。</summary>
-    private static List<string> SplitScript(string script, string delimiter)
+    /// <summary>
+    /// 按方言分隔符词法切分脚本：忽略字符串、带引号标识符与注释中的分隔符；GO 分隔符在行首匹配。
+    /// </summary>
+    internal static List<string> SplitScript(string script, string delimiter)
     {
         var result = new List<string>();
         bool isSemicolon = string.IsNullOrWhiteSpace(delimiter) || delimiter.Trim() == ";";
+        var current = new StringBuilder();
+        char quote = '\0';
+        bool lineComment = false;
+        bool blockComment = false;
+        bool atLineStart = true;
+        string pendingPrologue = string.Empty;
 
-        string[] parts = isSemicolon
-            ? script.Split(';')
-            : script.Split(new[] { delimiter, "\r\n", "\n" }, StringSplitOptions.None);
-
-        foreach (string part in parts)
+        for (int i = 0; i < script.Length; i++)
         {
-            string sql = part.Trim();
-            if (sql.Length == 0)
+            char c = script[i];
+            char next = i + 1 < script.Length ? script[i + 1] : '\0';
+
+            if (lineComment)
+            {
+                current.Append(c);
+                if (c is '\r' or '\n')
+                {
+                    lineComment = false;
+                    atLineStart = true;
+                }
                 continue;
-            result.Add(isSemicolon ? sql.TrimEnd(';') : sql);
+            }
+            if (blockComment)
+            {
+                current.Append(c);
+                atLineStart = false;
+                if (c == '*' && next == '/')
+                {
+                    current.Append(next);
+                    i++;
+                    blockComment = false;
+                }
+                continue;
+            }
+            if (quote != '\0')
+            {
+                current.Append(c);
+                atLineStart = false;
+                if (c == quote)
+                {
+                    if (next == quote) { current.Append(next); i++; }
+                    else quote = '\0';
+                }
+                else if (quote == '[' && c == ']')
+                {
+                    if (next == ']') { current.Append(next); i++; }
+                    else quote = '\0';
+                }
+                continue;
+            }
+
+            if (c == '-' && next == '-')
+            {
+                lineComment = true;
+                current.Append(c);
+                continue;
+            }
+            if (c == '/' && next == '*')
+            {
+                blockComment = true;
+                current.Append(c);
+                continue;
+            }
+            if (c is '\'' or '"' or '`' or '[')
+            {
+                quote = c;
+                current.Append(c);
+                continue;
+            }
+
+            if (isSemicolon && c == ';')
+            {
+                AddPart(current.ToString());
+                current.Clear();
+                atLineStart = true;
+                continue;
+            }
+            if (!isSemicolon && atLineStart
+                && script.AsSpan(i).StartsWith(delimiter.AsSpan(), StringComparison.OrdinalIgnoreCase))
+            {
+                AddPart(current.ToString());
+                current.Clear();
+                i += delimiter.Length - 1;
+                atLineStart = true;
+                continue;
+            }
+
+            current.Append(c);
+            atLineStart = c is '\r' or '\n';
         }
+        AddPart(current.ToString());
         return result;
+
+        void AddPart(string raw)
+        {
+            string sql = raw.Trim();
+            if (sql.Length == 0) return;
+            if (isSemicolon) sql = sql.TrimEnd(';');
+
+            // 仅含注释/空白的片段不是可执行语句，作为下一条语句的前导注释保留。
+            if (!HasSqlCode(sql))
+            {
+                pendingPrologue = pendingPrologue.Length == 0 ? sql : pendingPrologue + Environment.NewLine + sql;
+                return;
+            }
+            if (pendingPrologue.Length > 0)
+            {
+                sql = pendingPrologue + Environment.NewLine + sql;
+                pendingPrologue = string.Empty;
+            }
+            result.Add(sql);
+        }
+    }
+
+    private static bool HasSqlCode(string sql)
+    {
+        bool lineComment = false;
+        bool blockComment = false;
+        char quote = '\0';
+        for (int i = 0; i < sql.Length; i++)
+        {
+            char c = sql[i];
+            char next = i + 1 < sql.Length ? sql[i + 1] : '\0';
+            if (lineComment)
+            {
+                if (c is '\r' or '\n') lineComment = false;
+                continue;
+            }
+            if (blockComment)
+            {
+                if (c == '*' && next == '/') { i++; blockComment = false; }
+                continue;
+            }
+            if (quote != '\0') return true;
+            if (c == '-' && next == '-') { lineComment = true; continue; }
+            if (c == '/' && next == '*') { blockComment = true; continue; }
+            if (!char.IsWhiteSpace(c)) return true;
+        }
+        return false;
     }
 
     private const string DriftMessage = "表结构或连接已变化，或缺少原始结构。未执行任何变更；请重新打开表设计器后再修改。";
