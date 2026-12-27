@@ -61,9 +61,9 @@ PostgreSQL 预览会只读检查目标表、视图和序列重名，并在日志
 | --- | --- |
 | 带 `IN` 参数的例程 | 支持。参数与返回类型走类型映射，正文中的参数引用改写为目标变量写法（`@p_name` / `p_name`），不会退化成带引用符的列名。 |
 | 正文为 `[DECLARE ...] BEGIN ... END`，语句是 DML / 赋值 / `RETURN` | 支持。字符串字面量里的 `;`、`CASE` 表达式与注释按原文保留。 |
-| 正文为 `LANGUAGE sql` 的**单列且不读表** `SELECT` | 支持，等价改写为 `RETURN <表达式>`。读取表的查询（带 `FROM`/`WHERE`）不在此子集内，需改写为 `RETURN (SELECT ...)` 或 PL/pgSQL 正文。 |
-| 参数默认值 | 目标为 SQL Server / Oracle 时保留；目标为 MySQL 时拒绝，因为生成器不输出参数默认值，静默丢弃会改变调用方的可选参数契约。 |
-| `SELECT ... INTO <变量>` | 拒绝重新生成。生成器无法保留首行赋值与无结果时置空的行为。可按查询的行数契约改写为标量子查询赋值。 |
+| 正文为 `LANGUAGE sql` 的 `SELECT` | 末条为单列 `SELECT` 时支持：不读表改写为 `RETURN <表达式>`；读取表时生成 `RETURN (SELECT ...)` 标量子查询（无行返回 NULL、多行报错，与 PostgreSQL 一致）。多列、通配符列、CTE / 集合运算与 `SELECT ... INTO` 拒绝。 |
+| 参数默认值 | 目标为 SQL Server / Oracle / PostgreSQL 时保留；目标为 MySQL 时拒绝，因为 MySQL 不支持参数默认值语法，静默丢弃会改变调用方的可选参数契约。 |
+| `SELECT ... INTO <变量>` | 支持。改写为「目标变量先置 NULL + 单行查询赋值」（Oracle `FETCH NEXT 1 ROWS ONLY` / MySQL `LIMIT 0,1` / SQL Server `TOP 1`），保留首行赋值与无结果时置空；带 OFFSET、CTE / 集合运算、通配符列或非正整数字面量 LIMIT 的写法拒绝。 |
 | 标量函数正文含 DML / 查询 | 目标为 SQL Server 时拒绝（T-SQL 标量函数不允许），请把逻辑拆到过程。 |
 | `RETURNS SETOF` / `RETURNS TABLE` / `OUT` `INOUT` `VARIADIC` / 带引号的参数名 | 拒绝：签名契约无法在各目标间保持一致。 |
 | `IF ... THEN ... [ELSIF ...] [ELSE ...] END IF` | 支持。按块结构翻译，条件里的参数改写为目标变量；`ELSIF` 在 T-SQL 目标输出为 `ELSE IF`，Oracle / MySQL / PostgreSQL 输出 `ELSIF`。分支内可继续嵌套 `IF` 或 `BEGIN ... END` 块。 |
@@ -71,7 +71,7 @@ PostgreSQL 预览会只读检查目标表、视图和序列重名，并在日志
 | `WHILE <条件> LOOP ... END LOOP` | 支持。条件按目标变量改写；T-SQL 输出 `WHILE ... BEGIN ... END`，MySQL 输出 `WHILE ... DO ... END WHILE`，Oracle / PostgreSQL 输出 `WHILE ... LOOP ... END LOOP`。 |
 | `FOR <变量> IN [REVERSE] a..b LOOP` | PostgreSQL 和 Oracle 使用原生循环。`REVERSE` 在 PostgreSQL 中写上界到下界，在 Oracle 中写下界到上界。T-SQL / MySQL 展开成 `WHILE`，进入循环前计算边界，最后一次迭代结束后直接退出。SQL Server 标量函数不能抛出空边界所需的错误，需手动改写。转换为 T-SQL / MySQL 时各循环的迭代变量需使用不同名字。 |
 | `FOR <记录> IN SELECT ... LOOP`（隐式游标） | 仅目标为 Oracle / PostgreSQL 时转换：Oracle 输出 `FOR r IN (SELECT ...) LOOP`，PostgreSQL 输出 `FOR r IN SELECT ... LOOP`，正文 `r.col` 里的记录名保持裸名字（加引用符会找不到隐式记录），字段名按目标加引用符。目标为 T-SQL / MySQL 时拒绝：它们没有隐式记录循环，必须按结果列逐个声明带类型的变量，而列类型不在例程定义里。`SELECT *`、没有别名的表达式列、`FOR ... IN EXECUTE` 一律拒绝（记录字段无从对应）。 |
-| `SELECT` 的 `ORDER BY` | 保留。PostgreSQL 源以前被解析器静默丢弃（行序变成未定义），现在按排序项保留 `ASC`/`DESC`/`NULLS FIRST\|LAST`/`USING`；只给列名加引用符，限定符（表别名）与方向关键字保持裸文本，避免生成 `ORDER BY "id DESC"` 这种非法写法。表达式型排序键（函数调用、算术）原样输出。 |
+| `SELECT` 的 `ORDER BY` | 保留。PostgreSQL 源以前被解析器静默丢弃（行序变成未定义），现在按排序项保留 `ASC`/`DESC`/`NULLS FIRST\|LAST`/`USING`；只给列名加引用符，限定符（表别名）与方向关键字保持裸文本，避免生成 `ORDER BY "id DESC"` 这种非法写法。表达式型排序键逐词扫描：函数名、关键字与字面量保持原样，列引用逐段加引用符。 |
 | 裸 `LOOP ... END LOOP` + `EXIT` / `EXIT WHEN <条件>` | 支持。T-SQL 生成 `WHILE 1=1` + `BREAK`，MySQL 给循环加标签并生成 `LEAVE <标签>`，Oracle / PostgreSQL 生成 `EXIT WHEN`。带标签的 `EXIT <label>`（跳到外层循环）拒绝。 |
 | `CASE <操作数> WHEN <值> THEN ... [ELSE ...] END CASE`（简单式） | 支持。Oracle / MySQL / PostgreSQL 输出原生 `CASE`，T-SQL 没有该语句形态，展开成 `IF <操作数>=<值> ... ELSE IF ... ELSE`。一个 `WHEN` 带多个值（`WHEN 1, 2 THEN`）拒绝，需拆成分支。 |
 | `CASE WHEN <条件> THEN ... END CASE`（搜索式） | 支持。搜索式的 `WHEN` 后面直接是条件。SQL Server 将简单式和搜索式展开成 `IF` 时要求有显式 `ELSE`，以免无匹配分支时丢失 PostgreSQL 的 `CASE_NOT_FOUND` 错误。 |
@@ -79,14 +79,15 @@ PostgreSQL 预览会只读检查目标表、视图和序列重名，并在日志
 | 函数体最后一条是 `IF` / `CASE`（分支里返回） | 目标为 SQL Server 时补一条不可达的 `RETURN NULL`：T-SQL 要求标量函数最后一条语句字面上是 `RETURN`（Msg 455），不做控制流分析。 |
 | `RAISE EXCEPTION '<字面量>'` | 支持。PostgreSQL 保留 `RAISE EXCEPTION`，Oracle 输出 `RAISE_APPLICATION_ERROR`，MySQL 输出 `SIGNAL`，SQL Server 输出 `THROW`。字面量中的参数名按原文保留。 |
 | `RAISE EXCEPTION USING MESSAGE = <表达式>` | 支持。SQL Server 和 MySQL 先把表达式求值到局部变量，再将变量传给 `THROW` 或 `SIGNAL`。其它 `USING` 选项（`ERRCODE` / `DETAIL` / `HINT` / `COLUMN`）没有跨方言对应物，拒绝。 |
+| `RAISE EXCEPTION '<格式>', 参数...` | 支持。格式串与参数拼成二元嵌套的 `CONCAT(...)` 消息表达式（Oracle `CONCAT` 只接受两个参数），`%%` 还原为字面量 `%`；占位符数量必须与参数数量一致，否则拒绝。参数里的 `::` 先归一化为 `CAST` 再映射目标类型。 |
 | 目标为 SQL Server 的**标量函数**里 `RAISE` | 拒绝。需把校验移到调用方或过程。Oracle / MySQL / PostgreSQL 的函数里正常转换。 |
-| `RAISE NOTICE` / `WARNING` / `INFO` / `LOG` / `DEBUG`、裸 `RAISE`、`RAISE EXCEPTION '<格式>', 参数`、`RAISE ... SQLSTATE` | 拒绝。前三类不中断且各目标呈现方式不同（PRINT / DBMS_OUTPUT / notice），格式参数（`%`）与错误码没有可移植语义；裸 `RAISE` 重抛当前异常，语句里没有消息，暂不转换。 |
-| `BEGIN ... EXCEPTION WHEN OTHERS THEN ... END`（例程最外层） | PostgreSQL 目标支持，保留该块的自动回滚。空处理器生成 `NULL;`。 |
+| `RAISE NOTICE` / `WARNING` / `INFO` / `LOG` / `DEBUG`、裸 `RAISE`、`RAISE ... SQLSTATE` | 拒绝。非致命 level 不中断且各目标呈现方式不同（PRINT / DBMS_OUTPUT / notice），错误码没有可移植语义；裸 `RAISE` 重抛当前异常，语句里没有消息，暂不转换。 |
+| `BEGIN ... EXCEPTION WHEN OTHERS THEN ... END`（例程最外层） | PostgreSQL 目标支持，保留该块的自动回滚。空处理器按目标补 `NULL;` / `DO 0;` / `DECLARE @__dbm_noop bit;`。 |
 | 目标为 Oracle / SQL Server / MySQL 的异常块 | 拒绝。Oracle 和 SQL Server 的处理器不会自动回滚整个受保护块。MySQL 的 `DECLARE ... HANDLER` 必须声明在块首，当前生成器无法保持其位置和回滚语义。 |
-| 嵌套的异常块、具名条件（`WHEN unique_violation` / `SQLSTATE 'xxxxx'`）、多个处理器 | 拒绝。嵌套块会改变处理器包住哪些语句；具名条件需要跨方言错误码映射（PG `unique_violation` ↔ Oracle `DUP_VAL_ON_INDEX`），PostgreSQL 还要求 `WHEN OTHERS` 是最后一个处理器。 |
+| 嵌套的异常块、PostgreSQL 源的具名条件（`WHEN unique_violation` / `SQLSTATE 'xxxxx'`）、多个处理器 | 拒绝。嵌套块会改变处理器包住哪些语句；PostgreSQL 要求 `WHEN OTHERS` 是最后一个处理器。Oracle 源的具名条件按 `ExceptionCompatibility` 映射（`DUP_VAL_ON_INDEX` 等 → PostgreSQL 条件名 / MySQL 错误码），`WHEN OTHERS` → MySQL `SQLEXCEPTION` / SQL Server `TRY/CATCH`；无映射条件与 SQL Server 目标的具名条件拒绝。 |
 | 函数在 `EXCEPTION` 块里 `RETURN` | 仅当被保护语句与处理器两条路径都以 `RETURN`（或 `RAISE`）结束时才转换，否则拒绝。 |
 | 正文表达式里的 `a \|\| b`（拼接） | 支持。目标为 SQL Server 时换成 `+`（`\|\|` 在 T-SQL 里是语法错误）；目标为 MySQL 时改写成 `CONCAT(a, b, …)`（MySQL 里 `\|\|` 是逻辑或，会静默改变语义）；目标是 Oracle / PostgreSQL 时原样保留。字符串字面量里的 `\|\|` 是普通文本，不改写。 |
-| 正文表达式里的 `::` 后置转换 | 拒绝并提示改写为 `CAST(<表达式> AS <类型>)`。目标为 PostgreSQL 时保留原生写法。各目标的 `CAST` 目标类型表不同（MySQL 只接受 `SIGNED`/`CHAR`/`DECIMAL` 等，Oracle 的 `VARCHAR2` 需要长度），自动改写无法保证可执行。 |
+| 正文表达式里的 `::` 后置转换 | 支持。解析前按 PostgreSQL 语法改写为 `CAST(<表达式> AS <类型>)`，再按目标映射类型（Oracle `TO_CHAR` / MySQL `CONVERT` / SQL Server `CONVERT`），tokens 坐标同步平移；残留 `::` 仍由 `SourceSyntaxGuard` 拒绝。 |
 | `RETURN QUERY` / `PERFORM` / 游标变量（`DECLARE ... CURSOR` + `FETCH`） / 动态 SQL（`EXECUTE`） / `GET DIAGNOSTICS` | 拒绝并给出具体语句位置，需人工改写。 |
 | `IMMUTABLE` / `STABLE` / `STRICT` / `SECURITY DEFINER` / `PARALLEL` / `COST` / `ROWS` 等属性 | 拒绝：目标库没有对应声明，静默丢弃会改变函数的可用范围。 |
 

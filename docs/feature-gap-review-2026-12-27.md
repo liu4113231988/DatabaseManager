@@ -67,7 +67,7 @@
 ### 3.1 跨库转换：例程 / 触发器 / 残留语法（backlog §2.6，2026-12-27 清理）
 
 **PL/pgSQL 源（受限子集之外均拒绝）：**
-- 不支持：具名异常条件（`WHEN unique_violation` / `SQLSTATE`）、嵌套异常块、`RAISE` 格式参数与 `ERRCODE/DETAIL/HINT`、非致命 `RAISE NOTICE/WARNING`、裸 `RAISE`、`RETURN QUERY` / `RETURN NEXT`（以及 `SETOF` 返回类型）、游标变量、动态 SQL。
+- 不支持：具名异常条件（`WHEN unique_violation` / `SQLSTATE`）、嵌套异常块、`RAISE` 的 `ERRCODE/DETAIL/HINT` 选项、非致命 `RAISE NOTICE/WARNING`、裸 `RAISE`、`RETURN QUERY` / `RETURN NEXT`（以及 `SETOF` 返回类型）、游标变量、动态 SQL。
 - 含 `EXCEPTION` 的块仅转 PostgreSQL：Oracle / SQL Server 的处理器不会自动回滚受保护块，MySQL 要求 `DECLARE ... HANDLER` 声明在块首，因此这三个目标显式拒绝。
 - PostgreSQL 触发器正文存于独立函数，触发器本身依赖函数转换结果手工改写，当前显式拒绝。
 
@@ -181,7 +181,7 @@
 
 1. **P0 · 验收闭环**：执行 AUDIT-23 端到端验收矩阵；优先补齐 SQL Server / MySQL / Oracle 真实实例回归（使用面最广），随后 DuckDB / DM8（解除转换拦截的前置条件）；关闭 AUDIT-03 的非默认 Schema 跨库验证。
 2. **P0 · 外部服务联调**：SSH 真实服务端、SMTP 真实投递、AI 真实模型效果——三者均为已宣传能力但未验证。
-3. **P1 · 转换缺口收敛**：本轮已完成 MySQL 触发器行记录引用、`ORDER BY` 表达式键、`SELECT ... INTO`、`::` → `CAST`、`LANGUAGE sql` 查表正文、参数默认值与 Oracle 具名异常条件映射；剩余高频项为 `RAISE` 格式参数，PostgreSQL 源具名异常条件与动态 SQL 可后置。
+3. **P1 · 转换缺口收敛**：本轮已完成 MySQL 触发器行记录引用、`ORDER BY` 表达式键、`SELECT ... INTO`、`::` → `CAST`、`LANGUAGE sql` 查表正文、参数默认值、`RAISE` 格式参数与 Oracle 具名异常条件映射；剩余的 PostgreSQL 源具名异常条件、`RAISE` 其它选项与动态 SQL 可后置。
 4. **P1 · 表设计器补全**：已完成分区脚本编辑与事务内执行、SQLite 重建表式约束修改（均有回归）；剩余计算列 / 自增属性切换等通用限制按需评估。
 5. **P2 · 调度增强**：独立调度服务 / 秒级或 Quartz 扩展表达式按需评估（Cron 五段表达式已支持，计划校验已于 2026-12-27 补齐）。
 6. **P2 · 发布与 AOT**：完成 M7 三平台发布验证；建立其余驱动的 AOT 支持矩阵或明确永久排除清单。

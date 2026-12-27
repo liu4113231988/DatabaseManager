@@ -110,25 +110,14 @@ namespace DatabaseConverter.Core
 
             public int NormalizeExpression(int originalStart, string expression, out string normalized)
             {
-                normalized = expression;
-
-                if (expression.Contains("::", StringComparison.Ordinal))
-                {
-                    try
-                    {
-                        string wrapped = ExpressionPrefix + expression;
-                        string result = new PostgreSqlRuleAnalyser(wrapped).NormalizePostfixCasts();
-
-                        if (result.StartsWith(ExpressionPrefix, StringComparison.Ordinal))
-                            normalized = result.Substring(ExpressionPrefix.Length);
-                    }
-                    catch (FormatException)
-                    {
-                        normalized = expression;
-                    }
-                }
+                normalized = NormalizePostfixCastText(expression);
 
                 return this.Register(originalStart, expression, normalized);
+            }
+
+            public int RewriteStatement(int originalStart, string originalText, string replacement)
+            {
+                return this.Register(originalStart, originalText, replacement);
             }
 
             private int Register(int originalStart, string originalText, string normalized)
@@ -1315,6 +1304,42 @@ namespace DatabaseConverter.Core
             return true;
         }
 
+        private static List<(string Text, int Start)> SplitTopLevelCommas(string text)
+        {
+            var parts = new List<(string Text, int Start)>();
+            int depth = 0;
+            int start = 0;
+
+            for (int i = 0; i < text.Length; i++)
+            {
+                char c = text[i];
+
+                if (c == '\'' || c == '"')
+                {
+                    i = SkipQuoted(text, i) - 1;
+                    continue;
+                }
+
+                if (c == '(' || c == '[')
+                {
+                    depth++;
+                }
+                else if (c == ')' || c == ']')
+                {
+                    depth--;
+                }
+                else if (depth == 0 && c == ',')
+                {
+                    parts.Add((text.Substring(start, i - start), start));
+                    start = i + 1;
+                }
+            }
+
+            parts.Add((text.Substring(start), start));
+
+            return parts;
+        }
+
         private static bool HasTopLevelComma(string text)
         {
             int depth = 0;
@@ -1533,7 +1558,10 @@ namespace DatabaseConverter.Core
             }
 
             if (HasTopLevelComma(message))
-                throw Unsupported("RAISE EXCEPTION with format arguments ('message %', value) needs per-dialect message formatting; concatenate the value into the message instead.");
+            {
+                AddFormattedRaise(routine, statement, offset, message, messageOffset, target);
+                return;
+            }
 
             // 格式占位符只对字符串字面量有影响：'id=%' 在四个目标里会被解释成不同的格式串。
             if (message.StartsWith('\'') && message.Substring(0, SkipQuoted(message, 0)).Contains('%'))
@@ -1545,6 +1573,101 @@ namespace DatabaseConverter.Core
             {
                 Content = TranslateExpression(routine, text,
                     messageOffset + (message.Length - message.TrimStart().Length))
+            });
+        }
+
+        /// <summary>
+        /// <c>RAISE EXCEPTION 'id=% lost', p_id, p_name</c>：把格式串与参数拼成一个
+        /// <c>CONCAT(CONCAT('id=', p_id), ' lost')</c> 消息表达式（Oracle CONCAT 只接受两个参数，
+        /// 统一按二元嵌套生成），并把语句改写成 <c>USING MESSAGE = &lt;表达式&gt;</c>，
+        /// 让其它目标复用现有的消息生成路径；改写同时登记到定义文本，保证 token 坐标可回读。
+        /// </summary>
+        private static void AddFormattedRaise(RoutineScript routine, string statement, int offset,
+            string message, int messageOffset, List<Statement> target)
+        {
+            List<(string Text, int Start)> arguments = SplitTopLevelCommas(message);
+            string format = arguments[0].Text.Trim();
+
+            if (format.Length < 2 || format[0] != '\'' || SkipQuoted(format, 0) != format.Length)
+                throw Unsupported("RAISE EXCEPTION format arguments require a plain single-quoted format string; use USING MESSAGE = <expression> for a computed message.");
+
+            var parts = new List<string>();
+            var buffer = new StringBuilder();
+            int placeholders = 0;
+            string content = format.Substring(1, format.Length - 2);
+
+            for (int i = 0; i < content.Length;)
+            {
+                char c = content[i];
+
+                if (c == '\'' && i + 1 < content.Length && content[i + 1] == '\'')
+                {
+                    buffer.Append("''");
+                    i += 2;
+                    continue;
+                }
+
+                if (c == '%')
+                {
+                    if (i + 1 < content.Length && content[i + 1] == '%')
+                    {
+                        buffer.Append('%');
+                        i += 2;
+                        continue;
+                    }
+
+                    if (buffer.Length > 0)
+                    {
+                        parts.Add("'" + buffer + "'");
+                        buffer.Clear();
+                    }
+
+                    int argumentIndex = placeholders + 1;
+
+                    if (argumentIndex >= arguments.Count)
+                        throw Unsupported("The RAISE EXCEPTION format string has fewer arguments than '%' placeholders; supply one expression per placeholder or escape a literal percent sign as '%%'.");
+
+                    string argument = arguments[argumentIndex].Text.Trim();
+
+                    if (argument.Length == 0)
+                        throw Unsupported("RAISE EXCEPTION format arguments cannot be empty.");
+
+                    parts.Add(NormalizePostfixCastText(argument));
+                    placeholders++;
+                    i++;
+                    continue;
+                }
+
+                buffer.Append(c);
+                i++;
+            }
+
+            if (placeholders != arguments.Count - 1)
+                throw Unsupported($"The RAISE EXCEPTION format string has {placeholders} '%' placeholder(s) but {arguments.Count - 1} argument(s) were supplied; PostgreSQL requires them to match.");
+
+            if (buffer.Length > 0)
+                parts.Add("'" + buffer + "'");
+
+            if (parts.Count == 0)
+                throw Unsupported("The RAISE EXCEPTION message is empty.");
+
+            string expression = parts[0];
+
+            for (int i = 1; i < parts.Count; i++)
+                expression = $"CONCAT({expression}, {parts[i]})";
+
+            RoutineDefinitionBuilder builder = GetDefinitionBuilder(routine);
+
+            if (builder == null)
+                throw Unsupported("The RAISE EXCEPTION format arguments could only be rewritten inside a PostgreSQL routine body.");
+
+            string rewritten = statement.Substring(0, messageOffset - offset) + "USING MESSAGE = " + expression;
+            int rewrittenStart = builder.RewriteStatement(offset, statement, rewritten);
+            int expressionPosition = rewrittenStart + rewritten.Length - expression.Length;
+
+            target.Add(new RaiseErrorStatement
+            {
+                Content = TranslateRewrittenExpression(routine, expression, expressionPosition)
             });
         }
 
@@ -1647,6 +1770,46 @@ namespace DatabaseConverter.Core
             analyser.RuleAnalyser.Option.ExtractFunctionChildren = false;
 
             return analyser.AnalyseCommon();
+        }
+
+        private static TokenInfo TranslateRewrittenExpression(RoutineScript routine, string expression, int position)
+        {
+            AnalyseResult result = AnalyseCommon(ExpressionPrefix + expression);
+
+            if (result.HasError || result.Script == null)
+                throw Unsupported($"The expression '{Shorten(expression)}' could not be parsed.");
+
+            SelectStatement select = result.Script.Statements.OfType<SelectStatement>().FirstOrDefault();
+            ColumnName column = select?.Columns.FirstOrDefault();
+
+            if (column == null || select.Columns.Count != 1)
+                throw Unsupported($"The expression '{Shorten(expression)}' is not a scalar expression.");
+
+            int shift = position - ExpressionPrefix.Length;
+
+            ShiftToken(column, shift);
+            AddFunctions(routine, result.Script.Functions, shift);
+
+            return column;
+        }
+
+        private static string NormalizePostfixCastText(string expression)
+        {
+            if (!expression.Contains("::", StringComparison.Ordinal))
+                return expression;
+
+            try
+            {
+                string wrapped = ExpressionPrefix + expression;
+                string result = new PostgreSqlRuleAnalyser(wrapped).NormalizePostfixCasts();
+
+                return result.StartsWith(ExpressionPrefix, StringComparison.Ordinal)
+                    ? result.Substring(ExpressionPrefix.Length) : expression;
+            }
+            catch (FormatException)
+            {
+                return expression;
+            }
         }
 
         private static TokenInfo TranslateExpression(RoutineScript routine, string expression, int offset)

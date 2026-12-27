@@ -450,7 +450,7 @@ internal static class PostgresRoutineChecks
             "赋值里的 CASE 表达式要保持表达式形态：" + expression);
     }
 
-    /// <summary>RAISE EXCEPTION：四个目标都有「中断并抛错」的等价写法；非致命 level 与格式参数拒绝。</summary>
+    /// <summary>RAISE EXCEPTION：四个目标都有「中断并抛错」的等价写法；格式参数按目标拼成消息表达式，非致命 level 拒绝。</summary>
     private static void CheckRaiseStatements()
     {
         const string raising = """
@@ -514,14 +514,59 @@ internal static class PostgresRoutineChecks
             $body$ LANGUAGE plpgsql;
             """, "non-fatal message");
 
-        // 格式参数：'%' 占位符在各目标里含义不同（RAISERROR 的 %s/%d、SIGNAL 不解析占位符）。
-        AssertRejected<Procedure>(DatabaseType.Postgres, DatabaseType.SqlServer, """
-            CREATE OR REPLACE PROCEDURE public.p_fmt(p_id integer) AS $body$
+        // 格式参数：按目标拼成 CONCAT 消息表达式，%% 还原为字面量 %，后续语句坐标保持正确。
+        const string formatted = """
+            CREATE OR REPLACE PROCEDURE public.p_fmt(p_id integer, p_name varchar(50)) AS $body$
             BEGIN
-              RAISE EXCEPTION 'bad id: %', p_id;
+              RAISE EXCEPTION 'it''s id=% (done %%) for %', p_id, p_name;
+              UPDATE acc SET name = 'after' WHERE id = p_id;
             END;
             $body$ LANGUAGE plpgsql;
-            """, "format arguments");
+            """;
+        string fmtSqlServer = Translate<Procedure>(DatabaseType.Postgres, DatabaseType.SqlServer, formatted);
+        Assert(fmtSqlServer.Contains("CONCAT(CONCAT(CONCAT('it''s id=', @p_id), ' (done %) for '), @p_name)", StringComparison.OrdinalIgnoreCase)
+               && fmtSqlServer.Contains("THROW 50000, @__dbm_raise_1, 1;", StringComparison.OrdinalIgnoreCase)
+               && fmtSqlServer.Contains("WHERE [id] = @p_id", StringComparison.OrdinalIgnoreCase),
+            "T-SQL 应把格式参数拼成 CONCAT 并保留后续语句：" + fmtSqlServer);
+
+        string fmtOracle = Translate<Procedure>(DatabaseType.Postgres, DatabaseType.Oracle, formatted);
+        Assert(fmtOracle.Contains("RAISE_APPLICATION_ERROR(-20000,CONCAT(CONCAT(CONCAT('it''s id=', p_id), ' (done %) for '), p_name));", StringComparison.OrdinalIgnoreCase)
+               && fmtOracle.Contains("WHERE \"id\" = p_id", StringComparison.OrdinalIgnoreCase),
+            "Oracle 应用二元嵌套 CONCAT 生成消息并保留后续语句：" + fmtOracle);
+
+        string fmtMySql = Translate<Procedure>(DatabaseType.Postgres, DatabaseType.MySql, formatted);
+        Assert(fmtMySql.Contains("SET __dbm_raise_1 = CONCAT(CONCAT(CONCAT('it''s id=', p_id), ' (done %) for '), p_name);", StringComparison.OrdinalIgnoreCase)
+               && fmtMySql.Contains("SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT=__dbm_raise_1;", StringComparison.OrdinalIgnoreCase)
+               && fmtMySql.Contains("WHERE `id` = p_id", StringComparison.OrdinalIgnoreCase),
+            "MySQL 应生成 CONCAT 消息并保留后续语句：" + fmtMySql);
+
+        // 格式参数里的 :: 先归一化为 CAST，再随消息表达式一起映射到目标类型。
+        string fmtCast = Translate<Procedure>(DatabaseType.Postgres, DatabaseType.SqlServer, """
+            CREATE OR REPLACE PROCEDURE public.p_fmt_cast(p_id integer) AS $body$
+            BEGIN
+              RAISE EXCEPTION '100%% done: id=%', p_id::varchar(20);
+            END;
+            $body$ LANGUAGE plpgsql;
+            """);
+        Assert(fmtCast.Contains("CONCAT('100% done: id=', CONVERT(varchar(20),@p_id))", StringComparison.OrdinalIgnoreCase),
+            "格式参数里的后置转换应映射为目标类型：" + fmtCast);
+
+        // 占位符数量必须与参数数量一致，否则 PostgreSQL 运行期也会报错。
+        AssertRejected<Procedure>(DatabaseType.Postgres, DatabaseType.SqlServer, """
+            CREATE OR REPLACE PROCEDURE public.p_fmt_few(p_id integer) AS $body$
+            BEGIN
+              RAISE EXCEPTION 'id=% and %', p_id;
+            END;
+            $body$ LANGUAGE plpgsql;
+            """, "fewer arguments");
+
+        AssertRejected<Procedure>(DatabaseType.Postgres, DatabaseType.SqlServer, """
+            CREATE OR REPLACE PROCEDURE public.p_fmt_many(p_id integer, p_name varchar(50)) AS $body$
+            BEGIN
+              RAISE EXCEPTION 'id=%', p_id, p_name;
+            END;
+            $body$ LANGUAGE plpgsql;
+            """, "placeholder(s)");
 
         // 裸 RAISE 重抛当前异常，语句本身没有消息，暂时不转换。
         AssertRejected<Procedure>(DatabaseType.Postgres, DatabaseType.SqlServer, """
