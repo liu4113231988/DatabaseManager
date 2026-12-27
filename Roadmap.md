@@ -2,7 +2,7 @@
 
 本文汇总当前 Avalonia 主线与 Navicat Premium 的功能对比结果，作为后续功能取舍清单。
 
-状态说明：`[ ]` 待决定，`[x]` 已实施，`[-]` 暂不实施，`[~]` 已评估并给出分期方案。2026-09-12 按本轮确认将原 P1 提升为 P0；ER 图与多数据库完整实例验收暂不实施。2026-09-17 明确不做数据库建模、存储过程调试、团队协作、企业认证、达梦支持、完整可拖拽停靠布局六类；新增 DuckDB；查询结果增强（收藏查询、专注模式、应用内 URI）与模板外部化已完成评估。2026-09-18 确认达梦官方包 `DM.DmProvider` 已上架 NuGet（发布者 dameng），达梦（DM8）按 Oracle 兼容方言接入（未经真实实例验收）。2026-09-19 将各批次已完成交付记录合并入 [README 已完成能力](DatabaseManager.Avalonia/README.md)，**未完成与待验收事项**集中登记到 [docs/backlog.md](DatabaseManager.Avalonia/docs/backlog.md)，各历史交付/评估记录文档移除。
+状态说明：`[ ]` 待决定，`[x]` 已实施，`[-]` 暂不实施，`[~]` 已评估并给出分期方案。2026-09-12 按本轮确认将原 P1 提升为 P0；ER 图与多数据库完整实例验收暂不实施。2026-09-17 明确不做数据库建模、存储过程调试、团队协作、企业认证、达梦支持、完整可拖拽停靠布局六类；新增 DuckDB；查询结果增强（收藏查询、专注模式、应用内 URI）与模板外部化已完成评估。2026-09-18 确认达梦官方包 `DM.DmProvider` 已上架 NuGet（发布者 dameng），达梦（DM8）按 Oracle 兼容方言接入（未经真实实例验收）。2026-09-19 将各批次已完成交付记录合并入 [README 已完成能力](DatabaseManager.Avalonia/README.md)，**未完成与待验收事项**集中登记到 [docs/backlog.md](DatabaseManager.Avalonia/docs/backlog.md)，各历史交付/评估记录文档移除。2026-12-27 确认 KingbaseES V8（PG 兼容模式）已完成真实实例验收，发布标注改为「真实 V8 实例已验证」。
 
 > 文档分工：本文只记录**功能取舍与优先级决策**；已经交付的能力见 [README.md](DatabaseManager.Avalonia/README.md)「已完成能力」；尚未闭环的事项见 [docs/backlog.md](DatabaseManager.Avalonia/docs/backlog.md)。
 
@@ -18,7 +18,7 @@
 | [-] | ER 图 / 数据库关系图 | 按本轮要求暂不实施。 | 后续再决定范围。 |
 | [x] | 可视化执行计划 | 已实现树形展示、节点详情、成本/耗时和热点标记，保留原始计划。 | PostgreSQL JSON 计划已实测；SQL Server/SQLite 父子节点和 Oracle/MySQL 文本计划解析；按对象名定位 SQL，无法提供精确源码范围时明确提示。 |
 | [x] | 自动化作业完善 | 已增加导入、迁移、表结构/数据同步、顺序批处理、停止/继续失败策略及持久化日志、TLS SMTP 通知。 | PostgreSQL 导入导出、迁移、结构/数据同步已实测；客户端仍需运行；独立调度服务未纳入本轮。真实邮件投递尚未执行。 |
-| [-] | 多数据库真实实例验收 | 按本轮要求跳过完整跨数据库矩阵；仅使用 SQLite 和本地 PostgreSQL 完成本轮功能回归。 | SQL Server、MySQL、Oracle、KingbaseES 的真实实例矩阵留待具备环境后验收。 |
+| [-] | 多数据库真实实例验收 | 按本轮要求跳过完整跨数据库矩阵；仅使用 SQLite 和本地 PostgreSQL 完成本轮功能回归。KingbaseES V8 已于 2026-12-27 完成真实实例验收。 | SQL Server、MySQL、Oracle 的真实实例矩阵留待具备环境后验收。 |
 
 P0 各项的实现要点与限制见 [README 已完成能力](DatabaseManager.Avalonia/README.md)；对应功能与数据库实例的验收边界见 [docs/backlog.md](DatabaseManager.Avalonia/docs/backlog.md)。
 

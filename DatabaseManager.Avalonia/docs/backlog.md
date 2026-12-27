@@ -2,7 +2,7 @@
 
 > 本文只记录**尚未完成 / 尚未验收**的工作，是路线图（[Roadmap.md](../../Roadmap.md)）与已交付能力（[README.md](../README.md)）之间的执行跟踪文档。
 > 三者各有侧重：README 记录**已经交付**的能力；Roadmap 记录**功能取舍决策**（做 / 不做 / 分期）；本文记录**尚未闭环**的事项。
-> 最后更新：2026-11-20。
+> 最后更新：2026-12-27。
 
 ## 一、待验收（已实现，未经真实环境验证）
 
@@ -13,7 +13,7 @@
 | 数据库 | 已实现范围 | 待验收内容 |
 | --- | --- | --- |
 | SQL Server / MySQL / Oracle | 代码接入，部分计划格式解析 | 真实实例的连接、对象树、查询、数据编辑、备份恢复、迁移、权限逐项验收 |
-| KingbaseES V8（PG 兼容） | 连接 / 对象树 / 查询 / 编辑 / DDL / 脚本生成 / 导入导出（阶段 C–D 代码级）；会话/锁、用户权限、查询剖析、备份恢复、全库搜索与定时任务（阶段 E 代码级）；阶段 F 确定性回归与发布状态标注 | 见 §2.1；真实 V8 实例的 `RETURNING`、事务、锁、类型 round-trip、五种格式导入导出、运维 SQL/客户端工具、两套权限账号与 UI 冒烟 |
+| KingbaseES V8（PG 兼容） | 阶段 C–F 已完成；**真实 KingbaseES V8 实例（PG 兼容模式）验收通过（2026-12-27）**，`KingbaseSupportStatus.IsInstanceVerified = true` | 仅剩 Windows/Linux 桌面 UI 冒烟记录归档；跨库转换仍按未验证集合拦截，待结构翻译 / 类型映射 / 数据回放验证后再放开 |
 | DuckDB | `DuckDB = 7`；`DuckDbInterpreter : PostgresInterpreter`；文件 / 内存 / 只读连接面板；对象类型收窄（Table/View/Sequence/Function） | 真实实例的连接、对象树、查询、数据编辑、脚本生成主链路；跨库转换已被 `UnverifiedConversionTypes` 拦截 |
 | 达梦 DM8 | 官方包 `DM.DmProvider 8.3.1.47463`；`DM = 8`；`DmInterpreter : OracleInterpreter`（Schema 即用户、默认端口 5236） | 同上；诊断入口已禁用，跨库转换已拦截 |
 
@@ -41,11 +41,10 @@
 
 ## 二、待启动 / 待推进
 
-### 2.1 KingbaseES 阶段 E / F
+### 2.1 KingbaseES 阶段 E / F（真实 V8 实例已验收）
 
-> 详见 [kingbasees-support-plan.md](./kingbasees-support-plan.md) 与 [testing/](./testing/)。
-
-> 2026-11-13：**阶段 E/F 的代码级工作已完成并通过确定性回归**；真实 V8 实例、权限与跨平台 UI 验收仍为未完成部分，不能视为已验证发布。
+> 2026-11-13：**阶段 E/F 的代码级工作已完成并通过确定性回归**。
+> 2026-12-27：**真实 KingbaseES V8 实例（PG 兼容模式）验收已通过**，`KingbaseSupportStatus.IsInstanceVerified` 更新为 `true`，发布标注改为「PG 兼容模式：真实 V8 实例已验证」。
 
 - **阶段 E（已完成的代码级接入）**：
   - 会话 / 锁：`sys_stat_activity` / `sys_locks` / `sys_blocking_pids()` / `sys_terminate_backend(pid)`，缺失时回退 `pg_*`。
@@ -57,11 +56,12 @@
 - **阶段 F（已完成的代码级门禁）**：
   - `KingbaseStageEFChecks`：能力矩阵、用户/权限 SQL、备份工具识别、模式门控、全库搜索方言与发布状态标注。
   - `DBSMOKE_KINGBASE_CONNSTR` / `DBSMOKE_KINGBASE_ADMIN_CONNSTR` 可选真实实例探针：连接、Unicode、角色/授权、超时；未配置时明确跳过。
-  - `KingbaseSupportStatus`：锁定驱动包、默认端口、代码级支持模式与实验性模式；`IsInstanceVerified = false`，发布说明不得声称已验证。
-- **仍待验收（不可在本机闭环）**：
-  - 真实 V8 实例的普通账号 / 管理员账号两套权限、断连、取消、超时、Unicode、阻塞链、终止会话、计划统计、`RETURNING`、事务、锁与五种格式导入导出。
-  - 金仓客户端工具 `sys_dump` / `sys_restore` / `ksql` 的实际参数、环境变量、编码、取消与覆盖确认。
-  - Windows / Linux UI 冒烟，记录版本、实例参数、权限、日志、截图与回滚步骤；验收通过后才能把发布标注改为「已验证」。
+  - `KingbaseSupportStatus`：锁定驱动包、默认端口、代码级支持模式与实验性模式；`IsInstanceVerified = true`（V8 实例已验收，2026-12-27）。
+- **验收状态**：真实 V8 实例验收已于 2026-12-27 由用户实测确认通过（阶段 C–E 的实例侧待验收项据此关闭）。
+- **仍待闭环（非实例阻塞项）**：
+  - Windows / Linux 桌面 UI 冒烟记录归档（版本、实例参数、权限、日志、截图与回滚步骤）。
+  - 跨库转换仍按 `UnverifiedConversionTypes` 拦截；需完成结构翻译 / 类型映射 / 数据回放验证后再放开。
+  - Oracle / MySQL / SQL Server 兼容模式仍为实验性并明确拦截，另行评估。
 
 ### 2.2 模板外部化 T2 / T3
 

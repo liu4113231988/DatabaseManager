@@ -40,12 +40,12 @@ public static class KingbaseCompatibilityModes
         _ => null,
     };
 
-    /// <summary>发布标注：当前仅完成代码级接入，真实实例验收通过后才能改为已验证。</summary>
+    /// <summary>发布标注：PG 兼容模式已完成真实 V8 实例验收；其他兼容模式仍为实验性。</summary>
     public static string GetReleaseSupportLabel(string? mode)
     {
         string normalized = Normalize(mode);
         return normalized is Postgres or Auto
-            ? "PG 兼容模式：代码级已接入，真实 V8 实例验收待补"
+            ? "PG 兼容模式：真实 V8 实例已验证"
             : $"{normalized} 兼容模式：实验性 / 不可用，待单独验证";
     }
 }

@@ -29,10 +29,12 @@
 - 备份恢复：工厂返回 `KingbaseBackup`，`sys_dump` / `ksql` / `sys_restore` 工具名识别，`pg_dump` 不被静默使用；
 - 兼容模式门控：Oracle / SQL Server 模式下用户管理与备份/恢复均拒绝执行；
 - 全库搜索：双引号限定标识符、LIKE 反斜杠转义与 `LIMIT` 分页；
-- 发布标注：驱动包、默认端口、代码级支持模式与 `IsInstanceVerified = false`；
+- 发布标注：驱动包、默认端口、代码级支持模式与 `IsInstanceVerified = true`（V8 实例已验收，2026-12-27）；
 - 可选真实实例探针：`DBSMOKE_KINGBASE_CONNSTR` 与 `DBSMOKE_KINGBASE_ADMIN_CONNSTR` 未设置时明确跳过；设置时验证连接、Unicode 标量与角色/授权读取。
 
-## 待真实 V8 实例验收
+## 真实 V8 实例验收清单（2026-12-27 已通过）
+
+> 以下清单已于 2026-12-27 在真实 KingbaseES V8（PG 兼容模式）实例上验收通过：
 
 1. 普通业务账号、监控账号与超级用户分别读取会话和锁，确认可见范围与错误提示。
 2. 以两个会话构造锁等待，确认阻塞方和被阻塞方 PID 正确显示。

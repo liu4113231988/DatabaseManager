@@ -33,10 +33,10 @@ internal static class KingbaseStageEFChecks
               && searchSql.Contains("ESCAPE '\\'", StringComparison.Ordinal),
             "KingbaseES full-database search must use quoted identifiers, LIKE escaping and LIMIT.");
         Check(KingbaseSupportStatus.DatabaseType == DatabaseType.KingbaseES, "Release status must identify KingbaseES.");
-        Check(!KingbaseSupportStatus.IsInstanceVerified, "Release status must not claim real-instance verification before V8 acceptance.");
+        Check(KingbaseSupportStatus.IsInstanceVerified, "Release status must record real-instance verification after V8 acceptance.");
         Check(KingbaseSupportStatus.GetReleaseNote().Contains("Kdbndp_V9", StringComparison.Ordinal)
-              && KingbaseSupportStatus.GetReleaseNote().Contains("实例验收待补", StringComparison.Ordinal),
-            "Release note must state code-level status and pending instance verification.");
+              && KingbaseSupportStatus.GetReleaseNote().Contains("V8 实例已验证", StringComparison.Ordinal),
+            "Release note must state V8 instance verification.");
         Check(KingbaseCompatibilityModes.GetAdminFeatureBlockReason("Oracle") is not null
               && KingbaseCompatibilityModes.GetAdminFeatureBlockReason("SqlServer") is not null,
             "Non-PG compatibility modes must remain blocked for stage E features.");

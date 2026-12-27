@@ -32,7 +32,7 @@
 - Oracle
 - PostgreSQL
 - SQLite
-- 人大金仓 KingbaseES（当前以 PG 兼容模式为支持边界；会话、锁监控和终止会话已接入）
+- 人大金仓 KingbaseES（当前以 PG 兼容模式为支持边界，**V8 真实实例已验证**；会话、锁监控和终止会话已接入）
 - DuckDB（文件/内存连接，对象类型收窄：表/视图/序列/函数；未经真实实例回归验收）
 - 达梦 DM8（官方驱动 `DM.DmProvider`，Oracle 兼容方言；未经真实实例回归验收，跨库转换已拦截）
 
@@ -127,7 +127,7 @@
 - 按方言生成新建模板：对象树新建视图/过程/函数按当前数据库类型生成可编辑 SQL；SQLite / DuckDB 的例程模板给出明确不支持提示。
 - 新方言：DuckDB（`DuckDB.NET.Data`，文件/内存/只读）、达梦 DM8（官方 `DM.DmProvider`，默认端口 5236）；未经真实实例验收，跨库转换明确拦截。
 - SQLite 批量导入：`SqliteInterpreter.BulkCopyAsync` 使用参数化多值 INSERT，支持事务、取消、超时、计算列排除、SQLCipher 加密文件与变量上限分块。
-- KingbaseES 阶段 E/F 代码级能力：用户/权限、备份恢复、全库搜索、定时任务门控、确定性回归与发布状态标注；真实 V8 实例与跨平台 UI 验收仍待补。
+- KingbaseES 阶段 E/F 能力：用户/权限、备份恢复、全库搜索、定时任务门控、确定性回归与发布状态标注；**真实 V8 实例验收已通过（2026-12-27）**；Windows/Linux 桌面 UI 冒烟记录待归档；跨库转换仍保持拦截。
 - 表设计器：分区只读元数据/DDL 回放 Tab，主键、索引、外键列选择器与内联编辑。
 
 > WinForms 原版额外提供：**数据库关系图（frmDatabaseDiagram）**，该功能已列入 Avalonia 版待实现清单。
@@ -204,7 +204,7 @@
 | 9 | **NoSQL 支持** | MongoDB / Redis 的连接与文档浏览、查询（作为独立产品线评估） | DBeaver / Navicat / DbGate |
 | 10 | **数据 Notebook** | 交互式 SQL + Markdown + 结果混排的笔记本（类 Jupyter / Azure Data Studio） | Azure Data Studio |
 | 11 | **团队协作与云同步（已决策不做）** | 需服务端、账号体系与审计存储，超出单机桌面产品范围 | Beekeeper / Navicat Cloud |
-| 12 | **更多数据库类型（DuckDB / 达梦已实现）** | DuckDB 与达梦 DM8 已接入（未经真实实例验收，转换拦截）；ClickHouse 等其余类型按需求评估；KingbaseES 的其余兼容模式和真实实例验收另行推进 | DBeaver |
+| 12 | **更多数据库类型（DuckDB / 达梦已实现）** | DuckDB 与达梦 DM8 已接入（未经真实实例验收，转换拦截）；KingbaseES V8 已通过真实实例验收（PG 兼容模式）；ClickHouse 等其余类型与 KingbaseES 其余兼容模式按需求评估 | DBeaver |
 | 13 | **完整 Dock 拖拽布局（已决策不做）** | 评估结论为回归面过大、投入产出比不足；保留现有结果区浮动/停靠 | DBeaver / DataGrip |
 | 14 | **对象树右键菜单图标补全（已实现）** | 菜单项图标按动作关键词统一自动分配（删除/刷新/连接/复制/导入导出/新建/编辑/过滤/对比/统计/SQL 生成等），PNG 显式图标优先 | — |
 | 15 | **代码模板外部化（T1 已落地）** | 模板契约/引擎/目录已实现（`Profiles/Templates/`），T2 管理与导入导出、T3 内置模板分批迁移待推进 | — |
