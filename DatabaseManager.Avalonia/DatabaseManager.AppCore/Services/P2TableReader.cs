@@ -1,3 +1,4 @@
+using System.Collections;
 using System.Globalization;
 using DatabaseInterpreter.Core;
 using DatabaseInterpreter.Model;
@@ -7,7 +8,32 @@ namespace DatabaseManager.AppCore.Services;
 
 public sealed record TableSample(IReadOnlyList<string> Columns, IReadOnlyList<IReadOnlyList<string?>> Rows, bool IsSample)
 {
-    public QueryResult ToResult() => new() { Columns = Columns, Rows = Rows.Select(r => (IReadOnlyList<string>)r.Select(v => v!).ToArray()).ToArray(), RowCount = Rows.Count, IsTruncated = IsSample, WarningMessage = IsSample ? "仅包含限定行数的样本。" : null };
+    public QueryResult ToResult()
+    {
+        var rows = new List<IReadOnlyList<string>>(Rows.Count);
+        var nullsByRow = new List<BitArray?>(Rows.Count);
+        foreach (var row in Rows)
+        {
+            var values = new string[row.Count];
+            BitArray? nulls = null;
+            for (int i = 0; i < row.Count; i++)
+            {
+                if (row[i] is null) (nulls ??= new BitArray(row.Count))[i] = true;
+                values[i] = row[i] ?? string.Empty;
+            }
+            rows.Add(values);
+            nullsByRow.Add(nulls);
+        }
+        return new QueryResult
+        {
+            Columns = Columns,
+            Rows = rows,
+            NullCellsByRow = nullsByRow,
+            RowCount = rows.Count,
+            IsTruncated = IsSample,
+            WarningMessage = IsSample ? "仅包含限定行数的样本。" : null,
+        };
+    }
 }
 public static class P2TableReader
 {

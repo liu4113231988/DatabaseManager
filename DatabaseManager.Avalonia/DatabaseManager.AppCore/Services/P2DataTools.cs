@@ -157,6 +157,20 @@ public static class DataMasker
         if (rules.GroupBy(r => r.Column, StringComparer.OrdinalIgnoreCase).Any(g => g.Count() > 1)) throw new ArgumentException("同一列不能配置多条脱敏规则。");
         foreach (var rule in rules) if (!result.Columns.Contains(rule.Column, StringComparer.OrdinalIgnoreCase)) throw new ArgumentException($"结果中没有列：{rule.Column}");
         var mapped = result.Columns.Select(c => rules.FirstOrDefault(r => r.Column.Equals(c, StringComparison.OrdinalIgnoreCase))).ToArray();
-        return new QueryResult { Columns = result.Columns.ToArray(), Rows = result.Rows.Select(row => (IReadOnlyList<string>)row.Select((v, i) => mapped[i] is null ? v : Mask(v, mapped[i]!)!).ToArray()).ToArray(), RowCount = result.RowCount, IsTruncated = result.IsTruncated, WarningMessage = result.WarningMessage };
+        return new QueryResult
+        {
+            Columns = result.Columns.ToArray(),
+            Rows = result.Rows.Select(row => (IReadOnlyList<string>)row.Select((v, i) => mapped[i] is null ? v : Mask(v, mapped[i]!) ?? string.Empty).ToArray()).ToArray(),
+            NullCellsByRow = result.NullCellsByRow,
+            ResultSets = result.ResultSets,
+            RowCount = result.RowCount,
+            IsTruncated = result.IsTruncated,
+            WarningMessage = result.WarningMessage,
+            IsNonQuery = result.IsNonQuery,
+            IsCancelled = result.IsCancelled,
+            ErrorMessage = result.ErrorMessage,
+            ErrorLine = result.ErrorLine,
+            ElapsedMilliseconds = result.ElapsedMilliseconds,
+        };
     }
 }

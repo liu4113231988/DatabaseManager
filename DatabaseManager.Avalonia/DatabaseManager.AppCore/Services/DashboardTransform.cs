@@ -1,3 +1,4 @@
+using System.Collections;
 using System.Globalization;
 using DatabaseManager.AppCore.Models;
 
@@ -20,9 +21,10 @@ public static class DashboardTransform
             columns.Add(field.Name);
         }
         var rows = new List<IReadOnlyList<string>>();
-        foreach (var sourceRow in source.Rows)
+        var nullsByRow = new List<BitArray?>();
+        for (int rowIndex = 0; rowIndex < source.Rows.Count; rowIndex++)
         {
-            var values = sourceRow.ToList();
+            var values = source.Rows[rowIndex].ToList();
             foreach (var field in fields)
             {
                 decimal Read(string name)
@@ -36,8 +38,31 @@ public static class DashboardTransform
             int filter = string.IsNullOrEmpty(filterColumn) ? -1 : columns.FindIndex(c => c.Equals(filterColumn, StringComparison.OrdinalIgnoreCase));
             if (filter >= 0 && !string.IsNullOrEmpty(filterValue) && !string.Equals(values[filter], filterValue, StringComparison.Ordinal)) continue;
             rows.Add(values);
+            var sourceNulls = source.NullCellsByRow?[rowIndex];
+            BitArray? nulls = null;
+            if (sourceNulls is not null)
+            {
+                nulls = new BitArray(columns.Count);
+                for (int c = 0; c < source.Columns.Count && c < sourceNulls.Length; c++)
+                    nulls[c] = sourceNulls[c];
+            }
+            nullsByRow.Add(nulls);
         }
-        return new QueryResult { Columns = columns, Rows = rows, RowCount = rows.Count, IsTruncated = source.IsTruncated, WarningMessage = source.WarningMessage };
+        return new QueryResult
+        {
+            Columns = columns,
+            Rows = rows,
+            NullCellsByRow = nullsByRow,
+            ResultSets = source.ResultSets,
+            RowCount = rows.Count,
+            IsTruncated = source.IsTruncated,
+            WarningMessage = source.WarningMessage,
+            IsNonQuery = source.IsNonQuery,
+            IsCancelled = source.IsCancelled,
+            ErrorMessage = source.ErrorMessage,
+            ErrorLine = source.ErrorLine,
+            ElapsedMilliseconds = source.ElapsedMilliseconds,
+        };
     }
     public static decimal Evaluate(string expression, Func<string, decimal> read)
     {
