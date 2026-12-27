@@ -16,8 +16,43 @@ internal static class TriggerConversionChecks
         CheckStatementLevelPseudoTablesAreRejected();
         CheckBeforeTriggerIsRejected();
         CheckOracleRowAssignment();
+        CheckMySqlRowRecordReferences();
 
         Console.WriteLine("Trigger conversion checks passed: faithful trigger emitted, unsafe semantics rejected with diagnostics.");
+    }
+
+    /// <summary>MySQL 语法包不认 NEW.col / OLD.col：解析前包成反引号标识符，生成时记录名必须还原成不带引用符的 NEW/OLD。</summary>
+    private static void CheckMySqlRowRecordReferences()
+    {
+        const string definition = """
+            CREATE TRIGGER tr_acc BEFORE UPDATE ON acc FOR EACH ROW
+            BEGIN
+              SET NEW.updated = CURRENT_TIMESTAMP;
+              INSERT INTO log(msg) VALUES (CONCAT('old=', OLD.name, ' new=', NEW.name));
+            END
+            """;
+
+        string postgres = Translate(DatabaseType.MySql, DatabaseType.Postgres, definition);
+        Assert(postgres.Contains("NEW.\"updated\" := CURRENT_TIMESTAMP", StringComparison.Ordinal),
+            "MySQL 的 SET NEW.col 应转换为 PostgreSQL 的 NEW.\"col\" := 赋值：" + postgres);
+        Assert(postgres.Contains("OLD.\"name\"", StringComparison.Ordinal)
+               && postgres.Contains("NEW.\"name\"", StringComparison.Ordinal),
+            "OLD.col / NEW.col 读取应保留记录名并只引用列名：" + postgres);
+        Assert(!postgres.Contains("\"NEW\"", StringComparison.Ordinal)
+               && !postgres.Contains("\"OLD\"", StringComparison.Ordinal),
+            "触发器记录名不能被当作表名加引用符：" + postgres);
+        Assert(postgres.Contains("'old='", StringComparison.Ordinal) && postgres.Contains("' new='", StringComparison.Ordinal),
+            "变量替换不能改写字符串字面量里的 old/new 文本：" + postgres);
+
+        string oracle = Translate(DatabaseType.MySql, DatabaseType.Oracle, definition);
+        Assert(oracle.Contains(":NEW.\"updated\"", StringComparison.Ordinal),
+            "Oracle 目标应把 NEW 记录映射成 :NEW 并只引用列名：" + oracle);
+        Assert(oracle.Contains("'old='", StringComparison.Ordinal)
+               && !oracle.Contains("':OLD='", StringComparison.Ordinal),
+            "Oracle 目标的字符串字面量不能被替换成 :OLD：" + oracle);
+
+        AssertRejected(DatabaseType.MySql, DatabaseType.SqlServer, definition, "row-level NEW/OLD");
+        AssertRejected(DatabaseType.MySql, DatabaseType.Sqlite, definition, "SQLite triggers cannot assign");
     }
 
     /// <summary>可安全表达的触发器必须真的生成"函数 + CREATE TRIGGER"，且不能出现双重引用（""func_x""）。</summary>

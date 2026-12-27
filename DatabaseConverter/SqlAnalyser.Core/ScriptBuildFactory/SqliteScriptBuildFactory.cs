@@ -19,8 +19,9 @@ namespace SqlAnalyser.Core
 
             string time = (script.Time == TriggerTime.INSTEAD_OF) ? "INSTEAD OF" : script.Time.ToString();
             TriggerEvent @event =  script.Events.FirstOrDefault();
-            string columnNames = @event == TriggerEvent.UPDATE ? $" {string.Join(",", script.ColumnNames)}" : "";
-            string strEvent = @event == TriggerEvent.UPDATE ? "UPDATE OF" : @event.ToString();           
+            // SQLite 只有列级 UPDATE OF col1, col2 语法；源触发器未限定列时不能拼出 UPDATE OF  ON。
+            string columnNames = @event == TriggerEvent.UPDATE && script.ColumnNames?.Count > 0 ? $" {string.Join(",", script.ColumnNames)}" : "";
+            string strEvent = @event == TriggerEvent.UPDATE && columnNames.Length > 0 ? "UPDATE OF" : @event.ToString();
 
             sb.AppendLine($"CREATE TRIGGER {script.Name}");
             sb.AppendLine($"{time} {strEvent}{columnNames} ON {script.TableName} FOR EACH ROW");

@@ -103,6 +103,8 @@ namespace DatabaseConverter.Core
                 // not from any literals or table references in the query.
                 if (this.sourceDbType == DatabaseType.MySql && typeof(T) == typeof(View))
                     definition = this.RemoveMySqlViewHeaderQualifier(definition);
+                if (this.sourceDbType == DatabaseType.MySql && typeof(T) == typeof(TableTrigger))
+                    definition = TriggerCompatibility.PreprocessMySqlTriggerDefinition(definition);
                 if (this.sourceDbType == DatabaseType.Postgres && definition.Contains("::"))
                     definition = new PostgreSqlRuleAnalyser(definition).NormalizePostfixCasts();
 
@@ -161,7 +163,10 @@ namespace DatabaseConverter.Core
                     dbObj.Definition = this.RemoveResidualSqlServerVariables(dbObj.Definition);
                 dbObj.Definition = this.ReplaceVariables(dbObj.Definition, this.variableMappings);
                 if (script is TriggerScript)
-                    dbObj.Definition = this.ReplaceVariables(dbObj.Definition, TriggerVariableMappingManager.GetVariableMappings());
+                {
+                    dbObj.Definition = TriggerCompatibility.ReplaceRecordVariables(dbObj.Definition,
+                        TriggerVariableMappingManager.GetVariableMappings(), this.sourceDbType.ToString(), this.targetDbType.ToString());
+                }
                 dbObj.Definition = this.RemoveResidualSqlServerVariables(dbObj.Definition);
                 dbObj.Definition = TranslateHelper.TranslateComments(this.sourceDbInterpreter, this.targetDbInterpreter, dbObj.Definition);
                 SourceSyntaxGuard.Validate(dbObj.Definition, this.sourceDbType, this.targetDbType);

@@ -324,6 +324,7 @@ namespace DatabaseConverter.Core
                     token.Symbol = this.ReplaceEmbeddedQuotationChars(token.Symbol);
                     token.Symbol = this.ReplaceBareFunction(token.Symbol);
                     token.Symbol = this.UnquoteCursorRecordQualifier(token.Symbol);
+                    token.Symbol = this.UnquoteTriggerRecordQualifier(token.Symbol);
                 }
             }
 
@@ -766,6 +767,36 @@ namespace DatabaseConverter.Core
 
                 symbol = symbol.Replace($"[{recordName}].", recordName + ".", StringComparison.OrdinalIgnoreCase);
                 symbol = symbol.Replace($"`{recordName}`.", recordName + ".", StringComparison.OrdinalIgnoreCase);
+            }
+
+            return symbol;
+        }
+
+        /// <summary>
+        /// MySQL 触发器的 NEW/OLD 在解析前被包成 `NEW`.`col` 才能通过语法包；引用符换成目标方言后，
+        /// 记录名不能带引用符（"NEW"."col" 会被当成表 NEW 的列），这里把记录限定符还原成裸 NEW/OLD，
+        /// 列名保留目标方言引用符；Oracle 的 :NEW 前缀由后续 TriggerVariableMapping 补上。
+        /// </summary>
+        private string UnquoteTriggerRecordQualifier(string symbol)
+        {
+            if (string.IsNullOrEmpty(symbol) || !(this.Script is TriggerScript) || !symbol.Contains('.'))
+            {
+                return symbol;
+            }
+
+            foreach (IEnumerable<VariableMapping> mapping in this.triggerVariableMappings)
+            {
+                VariableMapping sourceVariable = mapping.FirstOrDefault(t => t.DbType == this.SourceDbInterpreter.DatabaseType.ToString());
+                string name = sourceVariable?.Variable?.TrimStart(':');
+
+                if (string.IsNullOrEmpty(name))
+                {
+                    continue;
+                }
+
+                symbol = symbol.Replace($"\"{name}\".", name + ".", StringComparison.OrdinalIgnoreCase);
+                symbol = symbol.Replace($"`{name}`.", name + ".", StringComparison.OrdinalIgnoreCase);
+                symbol = symbol.Replace($"[{name}].", name + ".", StringComparison.OrdinalIgnoreCase);
             }
 
             return symbol;

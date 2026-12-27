@@ -97,7 +97,7 @@
 
 > 2026-12-07：类型映射、引用符与 PostgreSQL 精度类型已修复并有确定性回归（`DataTypeConversionChecks` / `ScriptFidelityChecks` / `TriggerConversionChecks` / `PostgresRoutineChecks`）。带参数的 PostgreSQL 例程已纳入受限子集。以下为仍存在的缺口。
 
-- MySQL 触发器中 `SET NEW.col = ...` 无法解析（第三方 MySQL 语法包报 `extraneous input '.updated'`）。需要语法包更新或语句级预处理，暂以明确报错终止。
+- ~~MySQL 触发器中 `SET NEW.col = ...` 无法解析（第三方 MySQL 语法包报 `extraneous input '.updated'`）~~（2026-12-27 已修复）：解析前把 `NEW.col` / `OLD.col` 预处理为带引用符标识符，生成后还原记录名并仅引用列名；触发器行记录变量替换改为跳过字符串、注释与引用标识符，避免 `'old='` 被改写成 `':OLD='`；MySQL→SQL Server 因行级记录无法映射到 inserted/deleted 集合被拒绝，MySQL→SQLite 因 SQLite 触发器不能直接改写行记录被拒绝。
 - 带参数的 PL/pgSQL 例程已支持「直筒式子集 + `IF`/`ELSIF`/`ELSE` + `WHILE` / 裸 `LOOP` + `EXIT [WHEN]` / 整数 `FOR ... IN a..b` / 隐式游标 `FOR r IN SELECT ...`（仅 Oracle / PostgreSQL 目标） / 简单式与搜索式 `CASE` 语句 + 嵌套 `BEGIN ... END`」（DML / 赋值 / RETURN / DECLARE / 条件分支 / 三类循环 / 多路分支），`RAISE EXCEPTION`（字面量与 `USING MESSAGE = <表达式>`）已支持，正文表达式里的 `||` 拼接按目标改写（T-SQL `+`、MySQL `CONCAT(...)`、Oracle/PG 保留），例程最外层的 `EXCEPTION WHEN OTHERS THEN` 可在 PostgreSQL 目标保留（空处理器补 `NULL;`）；仍不支持具名异常条件（`WHEN unique_violation` / `SQLSTATE`）、嵌套异常块、`RAISE` 的格式参数与 `ERRCODE/DETAIL/HINT`、非致命 `RAISE NOTICE/WARNING`、裸 `RAISE`、`RETURN QUERY`、游标变量与动态 SQL。具名条件需要跨方言错误码映射（PG `unique_violation` ↔ Oracle `DUP_VAL_ON_INDEX`）；格式参数可先改写为消息表达式。
 - 生成 Oracle / SQL Server / MySQL 的 `EXCEPTION` 等价块仍需实现整块自动回滚。MySQL 还需在块首声明处理器。
 - T-SQL 源的 `BEGIN TRY ... BEGIN CATCH` 解析已修（语法包把 TRY 与 CATCH 两个块都挂在 `sql_clauses()` 上，之前两条语句序列互换并重复）；生成到 Oracle / PostgreSQL 时结构正确，但 `PRINT` 仍映射成 `DBMS_OUTPUT` / `RAISE INFO`，属于"非致命输出"，与 `RAISERROR` 的语义仍需分开评估。
