@@ -58,10 +58,10 @@ namespace DatabaseConverter.Core
 
         public string GetMappedFunction(string value)
         {
-            // Oracle DECODE 是变参结构（expr, search, result, ..., default），
+            // Oracle DECODE（变参 expr/search/result...）与 NVL2（三参空值分支）
             // 无法用 FunctionMapping.xml 的固定函数名映射表达；先展开成 CASE 表达式，
             // 再由下方的通用流程翻译 CASE 内部嵌套的函数。
-            value = this.RewriteOracleDecode(value);
+            value = this.RewriteOracleCaseFunctions(value);
 
             if (this.sourceDbType == DatabaseType.Postgres)
             {
@@ -216,20 +216,158 @@ namespace DatabaseConverter.Core
                 }
             }
 
+            // 日期格式改写放在通用函数映射之后，避免生成的目标函数（如 SQL Server FORMAT）
+            // 被误当作源函数再走一次映射；此时参数里的源方言函数也已完成翻译。
+            value = this.RewriteDateFormats(value);
+
             return value;
-        }   
-        
+        }
+
         /// <summary>
         /// Oracle DECODE(expr, search1, result1, ..., [default]) 展开为 CASE expr WHEN ... THEN ... [ELSE ...] END。
         /// 只展开参数个数合法且括号可配对的调用，其余保持原样交给后续诊断。
         /// </summary>
-        private string RewriteOracleDecode(string value)
+        private string RewriteOracleCaseFunctions(string value)
         {
             if (this.sourceDbType != DatabaseType.Oracle || this.targetDbType == DatabaseType.Oracle
                 || string.IsNullOrEmpty(value))
                 return value;
 
-            const string name = "DECODE";
+            var builder = new System.Text.StringBuilder(value.Length);
+            int index = 0;
+            bool changed = false;
+
+            while (index < value.Length)
+            {
+                char current = value[index];
+
+                if (current == '\'' || current == '"')
+                {
+                    int end = SkipQuoted(value, index);
+                    builder.Append(value, index, end - index);
+                    index = end;
+                    continue;
+                }
+
+                if (current == '-' && index + 1 < value.Length && value[index + 1] == '-')
+                {
+                    int end = value.IndexOf('\n', index);
+                    end = end < 0 ? value.Length : end + 1;
+                    builder.Append(value, index, end - index);
+                    index = end;
+                    continue;
+                }
+
+                if (current == '/' && index + 1 < value.Length && value[index + 1] == '*')
+                {
+                    int end = value.IndexOf("*/", index + 2, StringComparison.Ordinal);
+                    end = end < 0 ? value.Length : end + 2;
+                    builder.Append(value, index, end - index);
+                    index = end;
+                    continue;
+                }
+
+                string name = null;
+
+                if (string.Compare(value, index, "DECODE", 0, "DECODE".Length, StringComparison.OrdinalIgnoreCase) == 0)
+                    name = "DECODE";
+                else if (string.Compare(value, index, "NVL2", 0, "NVL2".Length, StringComparison.OrdinalIgnoreCase) == 0)
+                    name = "NVL2";
+
+                if (name != null
+                    && (index == 0 || !char.IsLetterOrDigit(value[index - 1]) && value[index - 1] != '_'))
+                {
+                    int cursor = index + name.Length;
+                    while (cursor < value.Length && char.IsWhiteSpace(value[cursor])) cursor++;
+
+                    if (cursor < value.Length && value[cursor] == '(')
+                    {
+                        int close = FindMatchingParen(value, cursor);
+
+                        if (close > cursor)
+                        {
+                            string arguments = value.Substring(cursor + 1, close - cursor - 1);
+                            string caseExpression = name == "DECODE"
+                                ? this.BuildDecodeCase(arguments)
+                                : this.BuildNvl2Case(arguments);
+
+                            if (caseExpression != null)
+                            {
+                                builder.Append(caseExpression);
+                                index = close + 1;
+                                changed = true;
+                                continue;
+                            }
+                        }
+                    }
+                }
+
+                builder.Append(current);
+                index++;
+            }
+
+            return changed ? builder.ToString() : value;
+        }
+
+        private string BuildDecodeCase(string arguments)
+        {
+            List<string> items = SplitTopLevelCommas(arguments);
+
+            // expr 之后必须是成对的 search/result，末尾可再多一个 default。
+            if (items.Count < 3)
+                return null;
+
+            // 递归展开参数里嵌套的 DECODE / NVL2（从内到外也会在外层扫描时再次触发，二者幂等）。
+            string expr = this.RewriteOracleCaseFunctions(items[0].Trim());
+            var builder = new System.Text.StringBuilder("CASE ").Append(expr);
+
+            int last = items.Count % 2 == 0 ? items.Count - 1 : items.Count;
+
+            for (int i = 1; i + 1 < last; i += 2)
+            {
+                builder.Append(" WHEN ").Append(this.RewriteOracleCaseFunctions(items[i].Trim()))
+                       .Append(" THEN ").Append(this.RewriteOracleCaseFunctions(items[i + 1].Trim()));
+            }
+
+            if (items.Count % 2 == 0)
+                builder.Append(" ELSE ").Append(this.RewriteOracleCaseFunctions(items[^1].Trim()));
+
+            return builder.Append(" END").ToString();
+        }
+
+        private string BuildNvl2Case(string arguments)
+        {
+            List<string> items = SplitTopLevelCommas(arguments);
+
+            if (items.Count != 3)
+                return null;
+
+            return "(CASE WHEN " + this.RewriteOracleCaseFunctions(items[0].Trim()) + " IS NOT NULL THEN "
+                + this.RewriteOracleCaseFunctions(items[1].Trim()) + " ELSE "
+                + this.RewriteOracleCaseFunctions(items[2].Trim()) + " END)";
+        }
+
+        /// <summary>
+        /// Oracle TO_CHAR(日期, 格式) 与 MySQL DATE_FORMAT(日期, 格式) 的格式串方言不同，
+        /// 原样输出在 SQL Server / MySQL / Oracle / SQLite 目标库会直接报错或格式化出错。
+        /// 这里只转换有明确一一对应关系的日期格式符；不认识的格式符保留原文，交给守卫拒绝。
+        /// </summary>
+        private string RewriteDateFormats(string value)
+        {
+            if (string.IsNullOrEmpty(value))
+                return value;
+
+            // PostgreSQL 的 TO_CHAR 与 Oracle 日期格式基本兼容，不需要改写；
+            // SQL Server / MySQL / SQLite 没有 TO_CHAR，必须换成目标写法或显式拒绝。
+            bool fromOracle = this.sourceDbType == DatabaseType.Oracle
+                && this.targetDbType != DatabaseType.Oracle
+                && this.targetDbType != DatabaseType.Postgres;
+            bool fromMySql = this.sourceDbType == DatabaseType.MySql && this.targetDbType != DatabaseType.MySql;
+
+            if (!fromOracle && !fromMySql)
+                return value;
+
+            string name = fromOracle ? "TO_CHAR" : "DATE_FORMAT";
             var builder = new System.Text.StringBuilder(value.Length);
             int index = 0;
             bool changed = false;
@@ -276,11 +414,24 @@ namespace DatabaseConverter.Core
 
                         if (close > cursor)
                         {
-                            string caseExpression = this.BuildDecodeCase(value.Substring(cursor + 1, close - cursor - 1));
+                            List<string> args = SplitTopLevelCommas(value.Substring(cursor + 1, close - cursor - 1));
 
-                            if (caseExpression != null)
+                            // TO_CHAR 带第三个 NLS 参数时语义另议；DATE_FORMAT 固定两个参数。
+                            if (args.Count == 2 && IsSingleQuoted(args[1]))
                             {
-                                builder.Append(caseExpression);
+                                string format = UnquoteSingleSqlString(args[1]);
+                                List<DateFormatPart> parts = fromOracle
+                                    ? ParseOracleDateFormat(format)
+                                    : ParseMySqlDateFormat(format);
+                                string rendered = parts == null ? null : this.RenderDateFormat(parts, args[0].Trim());
+
+                                // 解析或渲染失败时不能保留源方言函数名：目标库没有 Oracle TO_CHAR
+                                // 或 MySQL DATE_FORMAT，原样输出就是非法 SQL。
+                                if (rendered == null)
+                                    throw new NotSupportedException(
+                                        $"{name}(..., '{format}') has no verified {this.targetDbType} equivalent; rewrite the date format string explicitly.");
+
+                                builder.Append(rendered);
                                 index = close + 1;
                                 changed = true;
                                 continue;
@@ -296,30 +447,306 @@ namespace DatabaseConverter.Core
             return changed ? builder.ToString() : value;
         }
 
-        private string BuildDecodeCase(string arguments)
+        private static bool IsSingleQuoted(string text)
         {
-            List<string> items = SplitTopLevelCommas(arguments);
+            string value = text?.Trim();
+            return value != null && value.Length >= 2 && value[0] == '\'' && value[^1] == '\'';
+        }
 
-            // expr 之后必须是成对的 search/result，末尾可再多一个 default。
-            if (items.Count < 3)
-                return null;
+        private static string UnquoteSingleSqlString(string text)
+            => text.Trim().Substring(1, text.Trim().Length - 2).Replace("''", "'");
 
-            // 递归展开参数里嵌套的 DECODE（从内到外也会在外层扫描时再次触发，二者幂等）。
-            string expr = this.RewriteOracleDecode(items[0].Trim());
-            var builder = new System.Text.StringBuilder("CASE ").Append(expr);
+        private static List<DateFormatPart> ParseMySqlDateFormat(string format)
+        {
+            var parts = new List<DateFormatPart>();
+            var literal = new System.Text.StringBuilder();
 
-            int last = items.Count % 2 == 0 ? items.Count - 1 : items.Count;
-
-            for (int i = 1; i + 1 < last; i += 2)
+            for (int i = 0; i < format.Length; i++)
             {
-                builder.Append(" WHEN ").Append(this.RewriteOracleDecode(items[i].Trim()))
-                       .Append(" THEN ").Append(this.RewriteOracleDecode(items[i + 1].Trim()));
+                if (format[i] != '%')
+                {
+                    literal.Append(format[i]);
+                    continue;
+                }
+
+                if (i + 1 >= format.Length)
+                    return null;
+
+                DateFormatPartKind kind;
+                bool noLeadingZero = false;
+
+                switch (format[++i])
+                {
+                    case 'Y': kind = DateFormatPartKind.Year4; break;
+                    case 'y': kind = DateFormatPartKind.Year2; break;
+                    case 'm': kind = DateFormatPartKind.Month; break;
+                    case 'c': kind = DateFormatPartKind.Month; noLeadingZero = true; break;
+                    case 'd': kind = DateFormatPartKind.Day; break;
+                    case 'e': kind = DateFormatPartKind.Day; noLeadingZero = true; break;
+                    case 'H': kind = DateFormatPartKind.Hour24; break;
+                    case 'h':
+                    case 'I': kind = DateFormatPartKind.Hour12; break;
+                    case 'i': kind = DateFormatPartKind.Minute; break;
+                    case 's':
+                    case 'S': kind = DateFormatPartKind.Second; break;
+                    case 'p': kind = DateFormatPartKind.AmPm; break;
+                    case 'f': kind = DateFormatPartKind.MicroSecond; break;
+                    case '%': literal.Append('%'); continue;
+                    default: return null;
+                }
+
+                if (literal.Length > 0)
+                {
+                    parts.Add(new DateFormatPart { Kind = DateFormatPartKind.Literal, Text = literal.ToString() });
+                    literal.Clear();
+                }
+
+                parts.Add(new DateFormatPart { Kind = kind, NoLeadingZero = noLeadingZero });
             }
 
-            if (items.Count % 2 == 0)
-                builder.Append(" ELSE ").Append(this.RewriteOracleDecode(items[^1].Trim()));
+            if (literal.Length > 0)
+                parts.Add(new DateFormatPart { Kind = DateFormatPartKind.Literal, Text = literal.ToString() });
 
-            return builder.Append(" END").ToString();
+            return parts.Count > 0 ? parts : null;
+        }
+
+        private static List<DateFormatPart> ParseOracleDateFormat(string format)
+        {
+            var parts = new List<DateFormatPart>();
+            var literal = new System.Text.StringBuilder();
+            bool fill = false;
+            int i = 0;
+
+            while (i < format.Length)
+            {
+                char current = format[i];
+
+                if (current == '"')
+                {
+                    int end = format.IndexOf('"', i + 1);
+                    if (end < 0) return null;
+                    literal.Append(format, i + 1, end - i - 1);
+                    i = end + 1;
+                    continue;
+                }
+
+                string four = i + 4 <= format.Length ? format.Substring(i, 4).ToUpperInvariant() : null;
+                int length = 0;
+                DateFormatPartKind kind = DateFormatPartKind.Literal;
+
+                if (four == "YYYY")
+                {
+                    kind = DateFormatPartKind.Year4; length = 4;
+                }
+                else if (four == "HH24")
+                {
+                    kind = DateFormatPartKind.Hour24; length = 4;
+                }
+                else if (four == "HH12")
+                {
+                    kind = DateFormatPartKind.Hour12; length = 4;
+                }
+                else if (i + 2 <= format.Length)
+                {
+                    string two = format.Substring(i, 2).ToUpperInvariant();
+
+                    switch (two)
+                    {
+                        case "YY": kind = DateFormatPartKind.Year2; length = 2; break;
+                        case "MM": kind = DateFormatPartKind.Month; length = 2; break;
+                        case "DD": kind = DateFormatPartKind.Day; length = 2; break;
+                        case "HH": kind = DateFormatPartKind.Hour12; length = 2; break;
+                        case "MI": kind = DateFormatPartKind.Minute; length = 2; break;
+                        case "SS": kind = DateFormatPartKind.Second; length = 2; break;
+                        case "AM":
+                        case "PM": kind = DateFormatPartKind.AmPm; length = 2; break;
+                        case "FM": fill = true; length = 2; break;
+                    }
+                }
+
+                if (length == 0)
+                {
+                    // 数字在 Oracle 日期格式串里是普通文本（如 HH24 余下的部分或固定年份），
+                    // 只有无法识别的字母才是未知格式符。
+                    if (char.IsLetter(current))
+                        return null;
+
+                    literal.Append(current);
+                    i++;
+                    continue;
+                }
+
+                if (kind == DateFormatPartKind.Literal)
+                {
+                    i += length;
+                    continue;
+                }
+
+                if (literal.Length > 0)
+                {
+                    parts.Add(new DateFormatPart { Kind = DateFormatPartKind.Literal, Text = literal.ToString() });
+                    literal.Clear();
+                }
+
+                parts.Add(new DateFormatPart { Kind = kind, NoLeadingZero = fill });
+                fill = false;
+                i += length;
+            }
+
+            if (literal.Length > 0)
+                parts.Add(new DateFormatPart { Kind = DateFormatPartKind.Literal, Text = literal.ToString() });
+
+            return parts.Count > 0 ? parts : null;
+        }
+
+        private string RenderDateFormat(List<DateFormatPart> parts, string expression)
+        {
+            var builder = new System.Text.StringBuilder();
+
+            switch (this.targetDbType)
+            {
+                case DatabaseType.Postgres:
+                case DatabaseType.Oracle:
+                    bool isOracle = this.targetDbType == DatabaseType.Oracle;
+                    builder.Append("TO_CHAR(").Append(expression).Append(", '");
+                    foreach (var part in parts)
+                    {
+                        switch (part.Kind)
+                        {
+                            case DateFormatPartKind.Literal:
+                                builder.Append(part.Text.Replace("'", "''"));
+                                break;
+                            case DateFormatPartKind.Year4: builder.Append("YYYY"); break;
+                            case DateFormatPartKind.Year2: builder.Append("YY"); break;
+                            case DateFormatPartKind.Month: builder.Append(part.NoLeadingZero ? "FMMM" : "MM"); break;
+                            case DateFormatPartKind.Day: builder.Append(part.NoLeadingZero ? "FMDD" : "DD"); break;
+                            case DateFormatPartKind.Hour24: builder.Append("HH24"); break;
+                            case DateFormatPartKind.Hour12: builder.Append("HH12"); break;
+                            case DateFormatPartKind.Minute: builder.Append("MI"); break;
+                            case DateFormatPartKind.Second: builder.Append("SS"); break;
+                            case DateFormatPartKind.AmPm: builder.Append("AM"); break;
+                            case DateFormatPartKind.MicroSecond:
+                                if (isOracle) return null;
+                                builder.Append("US");
+                                break;
+                        }
+                    }
+                    return builder.Append("')").ToString();
+
+                case DatabaseType.MySql:
+                    builder.Append("DATE_FORMAT(").Append(expression).Append(", '");
+                    foreach (var part in parts)
+                    {
+                        switch (part.Kind)
+                        {
+                            case DateFormatPartKind.Literal:
+                                builder.Append(part.Text.Replace("%", "%%").Replace("'", "''"));
+                                break;
+                            case DateFormatPartKind.Year4: builder.Append("%Y"); break;
+                            case DateFormatPartKind.Year2: builder.Append("%y"); break;
+                            case DateFormatPartKind.Month:
+                                if (part.NoLeadingZero) return null;
+                                builder.Append("%m");
+                                break;
+                            case DateFormatPartKind.Day:
+                                if (part.NoLeadingZero) return null;
+                                builder.Append("%d");
+                                break;
+                            case DateFormatPartKind.Hour24: builder.Append("%H"); break;
+                            case DateFormatPartKind.Hour12: builder.Append("%h"); break;
+                            case DateFormatPartKind.Minute: builder.Append("%i"); break;
+                            case DateFormatPartKind.Second: builder.Append("%s"); break;
+                            case DateFormatPartKind.AmPm: builder.Append("%p"); break;
+                            case DateFormatPartKind.MicroSecond: builder.Append("%f"); break;
+                        }
+                    }
+                    return builder.Append("')").ToString();
+
+                case DatabaseType.Sqlite:
+                    builder.Append("STRFTIME('");
+                    foreach (var part in parts)
+                    {
+                        switch (part.Kind)
+                        {
+                            case DateFormatPartKind.Literal:
+                                builder.Append(part.Text.Replace("%", "%%").Replace("'", "''"));
+                                break;
+                            case DateFormatPartKind.Year4: builder.Append("%Y"); break;
+                            case DateFormatPartKind.Year2: builder.Append("%y"); break;
+                            case DateFormatPartKind.Month:
+                                if (part.NoLeadingZero) return null;
+                                builder.Append("%m");
+                                break;
+                            case DateFormatPartKind.Day:
+                                if (part.NoLeadingZero) return null;
+                                builder.Append("%d");
+                                break;
+                            case DateFormatPartKind.Hour24: builder.Append("%H"); break;
+                            case DateFormatPartKind.Hour12: builder.Append("%I"); break;
+                            case DateFormatPartKind.Minute: builder.Append("%M"); break;
+                            case DateFormatPartKind.Second: builder.Append("%S"); break;
+                            case DateFormatPartKind.AmPm: builder.Append("%p"); break;
+                            case DateFormatPartKind.MicroSecond: builder.Append("%f"); break;
+                        }
+                    }
+                    return builder.Append("', ").Append(expression).Append(")").ToString();
+
+                case DatabaseType.SqlServer:
+                    builder.Append("FORMAT(").Append(expression).Append(", '");
+                    foreach (var part in parts)
+                    {
+                        switch (part.Kind)
+                        {
+                            case DateFormatPartKind.Literal:
+                                foreach (char ch in part.Text)
+                                {
+                                    if (ch == '\'')
+                                        builder.Append("''");
+                                    else if ("yYmMdDhHsSfF".IndexOf(ch) >= 0)
+                                        builder.Append("''").Append(ch).Append("''");
+                                    else
+                                        builder.Append(ch);
+                                }
+                                break;
+                            case DateFormatPartKind.Year4: builder.Append("yyyy"); break;
+                            case DateFormatPartKind.Year2: builder.Append("yy"); break;
+                            case DateFormatPartKind.Month: builder.Append(part.NoLeadingZero ? "M" : "MM"); break;
+                            case DateFormatPartKind.Day: builder.Append(part.NoLeadingZero ? "d" : "dd"); break;
+                            case DateFormatPartKind.Hour24: builder.Append(part.NoLeadingZero ? "H" : "HH"); break;
+                            case DateFormatPartKind.Hour12: builder.Append(part.NoLeadingZero ? "h" : "hh"); break;
+                            case DateFormatPartKind.Minute: builder.Append(part.NoLeadingZero ? "m" : "mm"); break;
+                            case DateFormatPartKind.Second: builder.Append(part.NoLeadingZero ? "s" : "ss"); break;
+                            case DateFormatPartKind.AmPm: builder.Append("tt"); break;
+                            case DateFormatPartKind.MicroSecond: builder.Append("ffffff"); break;
+                        }
+                    }
+                    return builder.Append("')").ToString();
+
+                default:
+                    return null;
+            }
+        }
+
+        private enum DateFormatPartKind
+        {
+            Literal,
+            Year4,
+            Year2,
+            Month,
+            Day,
+            Hour24,
+            Hour12,
+            Minute,
+            Second,
+            AmPm,
+            MicroSecond,
+        }
+
+        private sealed class DateFormatPart
+        {
+            public DateFormatPartKind Kind { get; set; }
+            public bool NoLeadingZero { get; set; }
+            public string Text { get; set; }
         }
 
         private static int SkipQuoted(string text, int index)

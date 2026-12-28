@@ -20,8 +20,9 @@ internal static class ScriptFidelityChecks
         CheckJoinDerivedTablesAndNestedSetOperations();
         CheckTopParenthesesDecodeAndUnsupportedConstructs();
         CheckPostgresCteAndRowLimits();
+        CheckNvl2AndDateFormatTranslation();
 
-        Console.WriteLine("Script fidelity checks passed: no leaked quotation chars, MySQL qualified columns and aliases preserved, PostgreSQL precision types resolve, Oracle bare functions map, CTE and row limits translate, residual (+) is rejected and unsafe constructs are blocked.");
+        Console.WriteLine("Script fidelity checks passed: no leaked quotation chars, MySQL qualified columns and aliases preserved, PostgreSQL precision types resolve, Oracle bare functions map, CTE/row limits and date formats translate, residual (+) is rejected and unsafe constructs are blocked.");
     }
 
     /// <summary>MySQL 源的表达式列必须换成目标方言引用符（或按目标方言去引号），否则目标库直接语法错误。</summary>
@@ -415,6 +416,68 @@ internal static class ScriptFidelityChecks
             "CREATE VIEW v AS SELECT id FROM acc WHERE name = 'ILIKE'");
         Assert(literal.Contains("'ILIKE'", StringComparison.Ordinal),
             "字面量里的 ILIKE 不应触发守卫：" + literal);
+    }
+
+    /// <summary>Oracle NVL2 与 Oracle/MySQL 日期格式串必须按目标方言转换；无等价格式符时显式拒绝。</summary>
+    private static void CheckNvl2AndDateFormatTranslation()
+    {
+        const string nvl2 = "CREATE OR REPLACE VIEW v AS SELECT NVL2(a, NVL(b, 0), c) AS x FROM acc";
+        Assert(Translate(DatabaseType.Oracle, DatabaseType.SqlServer, nvl2)
+                .Contains("(CASE WHEN [a] IS NOT NULL THEN ISNULL([b],0) ELSE [c] END)", StringComparison.Ordinal),
+            "Oracle NVL2 → SQL Server 应展开为 CASE：" + nvl2);
+        Assert(Translate(DatabaseType.Oracle, DatabaseType.MySql, nvl2)
+                .Contains("(CASE WHEN `a` IS NOT NULL THEN IFNULL(`b`,0) ELSE `c` END)", StringComparison.Ordinal),
+            "Oracle NVL2 → MySQL 应展开为 CASE：" + nvl2);
+        Assert(Translate(DatabaseType.Oracle, DatabaseType.Postgres, nvl2)
+                .Contains("(CASE WHEN \"a\" IS NOT NULL THEN COALESCE(\"b\",0) ELSE \"c\" END)", StringComparison.Ordinal),
+            "Oracle NVL2 → PostgreSQL 应展开为 CASE：" + nvl2);
+        Assert(Translate(DatabaseType.Oracle, DatabaseType.Sqlite, nvl2)
+                .Contains("(CASE WHEN a IS NOT NULL THEN IFNULL(b,0) ELSE c END)", StringComparison.Ordinal),
+            "Oracle NVL2 → SQLite 应展开为 CASE：" + nvl2);
+        Assert(Translate(DatabaseType.Oracle, DatabaseType.Oracle, nvl2).Contains("NVL2(a, NVL(b, 0), c)", StringComparison.Ordinal),
+            "Oracle→Oracle 应保留 NVL2 原文。");
+        Assert(Translate(DatabaseType.Oracle, DatabaseType.MySql,
+                "CREATE OR REPLACE VIEW v AS SELECT 'NVL2(a, b, c)' AS txt FROM acc").Contains("'NVL2(a, b, c)'", StringComparison.Ordinal),
+            "字符串字面量里的 NVL2 不应被展开。");
+
+        const string mySqlFormat = "CREATE VIEW v AS SELECT DATE_FORMAT(dt, '%Y-%m-%d %H:%i:%s') AS x FROM acc";
+        Assert(Translate(DatabaseType.MySql, DatabaseType.SqlServer, mySqlFormat)
+                .Contains("FORMAT([dt], 'yyyy-MM-dd HH:mm:ss')", StringComparison.Ordinal),
+            "MySQL DATE_FORMAT → SQL Server 应转成 FORMAT：" + mySqlFormat);
+        Assert(Translate(DatabaseType.MySql, DatabaseType.Postgres, mySqlFormat)
+                .Contains("TO_CHAR(\"dt\", 'YYYY-MM-DD HH24:MI:SS')", StringComparison.Ordinal),
+            "MySQL DATE_FORMAT → PostgreSQL 应转成 TO_CHAR：" + mySqlFormat);
+        Assert(Translate(DatabaseType.MySql, DatabaseType.Oracle, mySqlFormat)
+                .Contains("TO_CHAR(\"dt\", 'YYYY-MM-DD HH24:MI:SS')", StringComparison.Ordinal),
+            "MySQL DATE_FORMAT → Oracle 应转成 TO_CHAR：" + mySqlFormat);
+        Assert(Translate(DatabaseType.MySql, DatabaseType.Sqlite, mySqlFormat)
+                .Contains("STRFTIME('%Y-%m-%d %H:%M:%S', dt)", StringComparison.Ordinal),
+            "MySQL DATE_FORMAT → SQLite 应转成 STRFTIME：" + mySqlFormat);
+
+        string escapedLiteral = Translate(DatabaseType.MySql, DatabaseType.SqlServer,
+            "CREATE VIEW v AS SELECT DATE_FORMAT(dt, '%Y/%m/%d day %H:%i') AS x FROM acc");
+        Assert(escapedLiteral.Contains("'yyyy/MM/dd ''d''a''y'' HH:mm'", StringComparison.Ordinal),
+            "SQL Server FORMAT 格式串里的字面量字母必须转义：" + escapedLiteral);
+
+        const string oracleFormat = "CREATE OR REPLACE VIEW v AS SELECT TO_CHAR(dt, 'YYYY-MM-DD HH24:MI:SS') AS x FROM acc";
+        Assert(Translate(DatabaseType.Oracle, DatabaseType.MySql, oracleFormat)
+                .Contains("DATE_FORMAT(dt, '%Y-%m-%d %H:%i:%s')", StringComparison.Ordinal),
+            "Oracle TO_CHAR → MySQL 应转成 DATE_FORMAT：" + oracleFormat);
+        Assert(Translate(DatabaseType.Oracle, DatabaseType.SqlServer, oracleFormat)
+                .Contains("FORMAT(dt, 'yyyy-MM-dd HH:mm:ss')", StringComparison.Ordinal),
+            "Oracle TO_CHAR → SQL Server 应转成 FORMAT：" + oracleFormat);
+        Assert(Translate(DatabaseType.Oracle, DatabaseType.Sqlite, oracleFormat)
+                .Contains("STRFTIME('%Y-%m-%d %H:%M:%S', dt)", StringComparison.Ordinal),
+            "Oracle TO_CHAR → SQLite 应转成 STRFTIME：" + oracleFormat);
+        Assert(Translate(DatabaseType.Oracle, DatabaseType.Postgres, oracleFormat).Contains("TO_CHAR(dt,'YYYY-MM-DD HH24:MI:SS')", StringComparison.Ordinal),
+            "Oracle TO_CHAR → PostgreSQL 保持兼容写法。");
+
+        AssertRejected(DatabaseType.Oracle, DatabaseType.MySql,
+            "CREATE OR REPLACE VIEW v AS SELECT TO_CHAR(dt, 'YYYY-FMMM-FMDD') AS x FROM acc",
+            "no verified MySql equivalent");
+        AssertRejected(DatabaseType.MySql, DatabaseType.Sqlite,
+            "CREATE VIEW v AS SELECT DATE_FORMAT(dt, '%Y-%c-%e') AS x FROM acc",
+            "no verified Sqlite equivalent");
     }
 
     private static void AssertRejected(DatabaseType sourceType, DatabaseType targetType, string definition, string reason)

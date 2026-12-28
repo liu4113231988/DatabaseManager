@@ -71,6 +71,12 @@ PostgreSQL 预览会只读检查目标表、视图和序列重名，并在日志
 - `FROM acc AS t` 与 `FROM (SELECT ...) AS x` 的表别名只取标识符本身，不再把 `AS` 一起加引用符（此前输出 `"AS x"`）；PostgreSQL 源的 `AS` 表别名同样修正。
 - Oracle 源 `EXISTS (SELECT ... FROM log WHERE log.id = ...)` 里作为非保留关键字的表限定符（如 `log`）不再被误判为函数调用，避免输出 `"log"()`。
 
+### Oracle / MySQL 空值与日期格式函数
+
+- Oracle `NVL2(expr, not_null, is_null)` 展开为 `(CASE WHEN expr IS NOT NULL THEN not_null ELSE is_null END)`，并与 `DECODE` 一样递归展开嵌套调用，内层函数继续走目标映射；字面量与 Oracle→Oracle 保持原样。
+- Oracle `TO_CHAR(date, 'YYYY-MM-DD HH24:MI:SS')` 与 MySQL `DATE_FORMAT(date, '%Y-%m-%d %H:%i:%s')` 的常见日期格式符按目标转换：SQL Server `FORMAT`（字面量中的格式字母会转义）、PostgreSQL / Oracle `TO_CHAR`、MySQL `DATE_FORMAT`、SQLite `STRFTIME`。Oracle→PostgreSQL 的 `TO_CHAR` 保持兼容写法。
+- 没有等价格式符时（如 Oracle `FM` 填模式转 MySQL/SQLite、MySQL `%c`/`%e` 转 SQLite、Oracle `TO_CHAR` 数字格式、微秒转 Oracle）显式拒绝并提示重写格式串，不再把源方言函数原样输出到目标库。
+
 ## PostgreSQL 例程（PL/pgSQL / LANGUAGE sql）
 
 | 场景 | 处理方式 |

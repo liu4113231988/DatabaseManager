@@ -95,7 +95,7 @@
 
 ### 2.6 跨库转换已识别缺口
 
-> 2026-12-27：已修复项已从本文移除（本文只登记尚未闭环的缺口）；近期修复（MySQL 触发器行记录引用、`ORDER BY` 表达式键、`::` 后置转换、`SELECT ... INTO`、`LANGUAGE sql` 查表正文、参数默认值、Oracle 具名异常条件映射、表设计器分区脚本与 SQLite 重建表、集合运算分支与 `ORDER BY`/`LIMIT` 位置、Oracle 裸时间函数映射与子查询残留语法守卫、Oracle `FROM` 派生表递归转换、MySQL 未加引号限定列/表达式列/星号与 `AS` 表别名、PostgreSQL `JOIN` 派生表与 `AS` 别名、Oracle 嵌套 `MINUS` 与 `EXISTS` 限定列、Oracle `DECODE`、SQL Server `TOP (n)`、PostgreSQL CTE/行限制与不安全构造守卫）见提交历史。
+> 2026-12-27：已修复项已从本文移除（本文只登记尚未闭环的缺口）；近期修复（MySQL 触发器行记录引用、`ORDER BY` 表达式键、`::` 后置转换、`SELECT ... INTO`、`LANGUAGE sql` 查表正文、参数默认值、Oracle 具名异常条件映射、表设计器分区脚本与 SQLite 重建表、集合运算分支与 `ORDER BY`/`LIMIT` 位置、Oracle 裸时间函数映射与子查询残留语法守卫、Oracle `FROM` 派生表递归转换、MySQL 未加引号限定列/表达式列/星号与 `AS` 表别名、PostgreSQL `JOIN` 派生表与 `AS` 别名、Oracle 嵌套 `MINUS` 与 `EXISTS` 限定列、Oracle `DECODE`、SQL Server `TOP (n)`、PostgreSQL CTE/行限制、Oracle `NVL2` 与 Oracle/MySQL 日期格式转换、不安全构造守卫）见提交历史。
 > 2026-12-07：类型映射、引用符与 PostgreSQL 精度类型已修复并有确定性回归（`DataTypeConversionChecks` / `ScriptFidelityChecks` / `TriggerConversionChecks` / `PostgresRoutineChecks`）。带参数的 PostgreSQL 例程已纳入受限子集。以下为仍存在的缺口。
 
 - 带参数的 PL/pgSQL 例程已支持「直筒式子集 + `IF`/`ELSIF`/`ELSE` + `WHILE` / 裸 `LOOP` + `EXIT [WHEN]` / 整数 `FOR ... IN a..b` / 隐式游标 `FOR r IN SELECT ...`（仅 Oracle / PostgreSQL 目标） / 简单式与搜索式 `CASE` 语句 + 嵌套 `BEGIN ... END`」（DML / 赋值 / RETURN / DECLARE / 条件分支 / 三类循环 / 多路分支），`RAISE EXCEPTION`（字面量、`USING MESSAGE = <表达式>` 与 `'格式串 %', 参数` 已按目标拼成 `CONCAT` 消息表达式）已支持，正文表达式里的 `||` 拼接按目标改写（T-SQL `+`、MySQL `CONCAT(...)`、Oracle/PG 保留）。以下写法仍显式拒绝：具名异常条件（`WHEN unique_violation` / `SQLSTATE`）、嵌套异常块、`RAISE` 的 `ERRCODE/DETAIL/HINT` 选项、非致命 `RAISE NOTICE/WARNING`、裸 `RAISE`、`RETURN QUERY` / `RETURN NEXT`（以及 `SETOF` 返回类型）、游标变量与动态 SQL。
