@@ -104,7 +104,7 @@
 - T-SQL 源的 `BEGIN TRY ... BEGIN CATCH` 转 Oracle / PostgreSQL 结构正确，但 `PRINT` 仍映射成 `DBMS_OUTPUT` / `RAISE INFO`（属非致命输出），与 `RAISERROR` 的语义区分仍需评估。
 - 隐式游标 `FOR r IN SELECT ...` 只支持 Oracle / PostgreSQL 目标：T-SQL 与 MySQL 必须按结果列声明带类型的变量，而列类型不在例程定义里（要读源库元数据），因此拒绝。
 - PostgreSQL 触发器的正文存放在独立函数中，触发器本身必须依赖函数转换结果手工改写（显式拒绝）。
-- Oracle `FROM` 派生表已递归转换；`JOIN (SELECT ...)` 与 `WHERE`/`IN` 子查询里的集合运算按子 token 转换，嵌套 `MINUS` 改写为 `EXCEPT`，`DECODE` 展开为 `CASE`，PostgreSQL 源 `JOIN (SELECT ...)`、`AS` 表别名、CTE 正文与 `OFFSET`/`FETCH FIRST` 行限制、Oracle `EXISTS` 表限定列、SQL Server `TOP (n)` 括号均已修正。仍拒绝 Oracle 外连接 `(+)`、PostgreSQL `DISTINCT ON` / `ILIKE` / `LIMIT ALL` / `WITH TIES`、SQL Server `CROSS/OUTER APPLY` / `TOP ... WITH TIES`；MySQL 源因语法包限制不识别 `INTERSECT` / `EXCEPT`（以语法错误失败）。
+- Oracle `FROM` 派生表已递归转换；`JOIN (SELECT ...)` 与 `WHERE`/`IN` 子查询里的集合运算按子 token 转换，嵌套 `MINUS` 改写为 `EXCEPT`，`DECODE` 展开为 `CASE`，PostgreSQL 源 `JOIN (SELECT ...)`、`AS` 表别名、CTE 正文与 `OFFSET`/`FETCH FIRST` 行限制、Oracle `EXISTS` 表限定列、SQL Server `TOP (n)` 括号均已修正。Oracle 旧式外连接 `(+)` 已改写为 ANSI `LEFT/RIGHT JOIN ... ON (...)`（可空侧过滤进入 `ON`、未标记条件留在 `WHERE`、未参与表 `CROSS JOIN`；`OR` 组合、双侧 `(+)`、未限定列、无连接条件、混合 ANSI JOIN、子查询里的 `(+)` 等显式拒绝）；Oracle 非保留关键字列名（`a.id`、`b.pid`）不再被误判为函数导致子串替换损坏。仍拒绝 PostgreSQL `DISTINCT ON` / `ILIKE` / `LIMIT ALL` / `WITH TIES`、SQL Server `CROSS/OUTER APPLY` / `TOP ... WITH TIES`；MySQL 源因语法包限制不识别 `INTERSECT` / `EXCEPT`（以语法错误失败）。
 
 ## 三、待评估 / 待决定
 

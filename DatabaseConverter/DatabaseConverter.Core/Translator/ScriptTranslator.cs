@@ -114,6 +114,8 @@ namespace DatabaseConverter.Core
                     definition = TriggerCompatibility.PreprocessMySqlTriggerDefinition(definition);
                 if (this.sourceDbType == DatabaseType.Postgres && definition.Contains("::"))
                     definition = new PostgreSqlRuleAnalyser(definition).NormalizePostfixCasts();
+                if (this.sourceDbType == DatabaseType.Oracle && this.targetDbType != DatabaseType.Oracle)
+                    definition = new PlSqlRuleAnalyser(definition).NormalizeOuterJoins();
 
                 dbObj.Definition = definition;
                 var analysed = this.GetSqlAnalyser(this.sourceDbType, definition).Analyse<T>();

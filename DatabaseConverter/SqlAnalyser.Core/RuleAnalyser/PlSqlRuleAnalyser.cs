@@ -18,6 +18,28 @@ namespace SqlAnalyser.Core
         {
         }
 
+        /// <summary>
+        /// 把 Oracle 旧式外连接 <c>col(+)</c> 改写成 ANSI <c>LEFT/RIGHT JOIN ... ON (...)</c>。
+        /// 改写发生在分析前，之后的解析、函数翻译与引用符处理都走正常流程。
+        /// </summary>
+        public string NormalizeOuterJoins()
+        {
+            if (string.IsNullOrEmpty(this.Content) || !Regex.IsMatch(this.Content, @"\(\s*\+\s*\)"))
+            {
+                return this.Content;
+            }
+
+            var root = this.GetRootContext(out var error);
+
+            if (error != null || root == null)
+            {
+                // 保留原文本，让正常分析流程报告语法错误。
+                return this.Content;
+            }
+
+            return OracleOuterJoinRewriter.Rewrite(this.Content, root, node => this.ParseTableAndColumnNames(node, true));
+        }
+
         public override IEnumerable<Type> ParseTableTypes => new List<Type>() { typeof(Tableview_nameContext) };
 
         public override IEnumerable<Type> ParseColumnTypes => new List<Type>() { typeof(Variable_nameContext), typeof(Column_nameContext) };
@@ -2454,26 +2476,11 @@ namespace SqlAnalyser.Core
                     return true;
                 }
             }
-            else if (node is Non_reserved_keywords_pre12cContext n)
-            {
-                var parent = node.Parent?.Parent?.Parent;
 
-                if (parent is Variable_nameContext v)
-                {
-                    var ids = v.id_expression();
-
-                    // 只有限定名的最后一段才可能是被调用的函数名：log.id 里的 log
-                    // 是表名/别名，若当成函数会被 FunctionTranslator 改写成 log().id。
-                    if (ids.Length > 0
-                        && ids[^1].Start.StartIndex == n.Start.StartIndex
-                        && ids[^1].Stop.StopIndex == n.Stop.StopIndex
-                        && !(n.Start.StartIndex == v.Start.StartIndex && n.Stop.StopIndex == v.Stop.StopIndex))
-                    {
-                        return true;
-                    }
-                }
-            }
-
+            // 不把 Non_reserved_keywords 当成函数：Oracle 里 id / name / user / level / current_date
+            // 这类非保留关键字作列名时（a.id、a.name）也会走这个上下文；误判成函数后
+            // FunctionTranslator 会把函数名加引号并当作函数整体替换，父表达式里同名的子串
+            // 会被一起改掉（b.pid 变成 b.p"id"）。真实函数调用走 Standard_function / Function_argument 分支。
             return false;
         }
 

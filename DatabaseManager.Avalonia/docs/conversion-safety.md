@@ -63,7 +63,14 @@ PostgreSQL 预览会只读检查目标表、视图和序列重名，并在日志
 - PostgreSQL 的 `DISTINCT ON (keys)`、`ILIKE`、`LIMIT ALL`、`WITH TIES`，以及 SQL Server 的 `CROSS` / `OUTER APPLY`、`TOP ... WITH TIES` 在非同方言转换时显式拒绝（分别需要 `ROW_NUMBER()`、`LOWER(...)` 比较、目标特有上限、`RANK()` 或 `LATERAL` 改写），避免静默丢失语义或生成非法 SQL。
 - SQLite 源语句列表之后若还有多余文本（如 `CREATE VIEW ...; garbage`）会被拒绝，不再静默吞掉尾随内容。
 - Oracle `FROM` 列表里的派生表 `(SELECT ...) t` 已递归转换（集合运算、排序、列引用符按目标方言生成）；`JOIN (SELECT ...)` 与 `WHERE` / `IN` 子查询里的集合运算按子 token 转换，嵌套子查询中残留的 `MINUS` 会在字面量/注释之外改写为 `EXCEPT`（Oracle 目标保持 `MINUS`）。PostgreSQL 源 `JOIN (SELECT ...) [AS] b` 与 `FROM acc AS a` 的别名不再把 `AS` 或整个子查询包进引用符。
-- 仍存在的限制：Oracle 外连接 `(+)` 由残留语法检查显式拒绝；MySQL 源因语法包限制不识别 `INTERSECT` / `EXCEPT`（转换以语法错误失败，不会静默改写）。
+- Oracle 外连接 `(+)` 会在分析前改写为 ANSI `LEFT/RIGHT JOIN ... ON (...)`（细则见下节）；MySQL 源因语法包限制不识别 `INTERSECT` / `EXCEPT`（转换以语法错误失败，不会静默改写）。
+
+### Oracle 旧式外连接 `(+)`
+
+- 改写发生在分析前的 SQL 文本层，之后仍走正常解析、函数翻译与引用符处理；`(+)` 条件里的函数（如 `NVL(b.flag(+), 'N')`）会继续按目标方言转换。
+- 归属规则：`a.id = b.id(+)` 改写为 `LEFT JOIN b ON a.id = b.id`；`a.id(+) = b.id` 改写为 `RIGHT JOIN b ON ...`（保留 `FROM` 原顺序，不改变 `SELECT *` 的列顺序）。同一可空表的多个条件合并进同一个 `ON`；链式（`a → b → c`）与星型（`a` 连接多个 `(+)` 表）生成连续的 `LEFT JOIN`。
+- 语义规则：带 `(+)` 的可空侧过滤条件（如 `b.flag(+) = 'Y'`）进入 `ON`，避免被 `WHERE` 过滤成内连接；未标记 `(+)` 的条件原样留在 `WHERE`（含 `OR` 分组）；未参与外连接的表生成 `CROSS JOIN`，条件仍留在 `WHERE`；字符串字面量里的 `(+)` 不改写。Oracle→Oracle 保留原写法。
+- 以下形态无法可靠等价改写，显式拒绝并提示改写为 ANSI `LEFT/RIGHT JOIN ... ON (...)`：`(+)` 条件与 `OR` 组合；同一条件对两张表加 `(+)`；加 `(+)` 的列未带表限定；只有 `(+)` 过滤条件而没有连接条件；与既有 ANSI `JOIN` / `PIVOT` 混用；`(+)` 位于子查询中；可空表位于前置表且需与多张后置表外连接。`UPDATE` / `DELETE` 的 `WHERE` 等其他位置的 `(+)` 仍由残留语法检查拒绝。
 
 ### MySQL 源查询的限定列与别名
 
@@ -133,7 +140,8 @@ PostgreSQL 预览会只读检查目标表、视图和序列重名，并在日志
 
 - `DECODE(expr, search, result, ..., [default])` 展开为目标方言的 `CASE expr WHEN ... THEN ... [ELSE ...] END`，支持嵌套调用与内部函数（如 `NVL` → `IFNULL` / `COALESCE`），字符串字面量保持原样，Oracle→Oracle 保留原文。
 - `SYSDATE` / `SYSTIMESTAMP` / `CURRENT_DATE` 这类无括号函数不再被当成列名加引号：列、条件与表达式里都按词替换为目标写法——`SYSDATE` → `GETDATE()` / `CURRENT_TIMESTAMP` / `CURRENT_TIMESTAMP` / `DATETIME('NOW', 'LOCALTIME')`（SQL Server / MySQL / PostgreSQL / SQLite），`SYSTIMESTAMP` → `SYSDATETIMEOFFSET()` / `CURRENT_TIMESTAMP(6)` / `CURRENT_TIMESTAMP` / `DATETIME('NOW', 'LOCALTIME')`，`CURRENT_DATE` → `CAST(GETDATE() AS DATE)` / `CURRENT_DATE`（其余目标同名）。SQLite 无时区与小数秒类型（精度到秒），MySQL 的 `CURRENT_TIMESTAMP(6)` 无时区偏移，需要严格保留时区语义时应改用目标库的原生类型并手工核对。字符串字面量与注释里的同名文本保持原样。
-- `ROWNUM`、`CONNECT BY`、外连接 `(+)` 在目标库没有等价语义或尚未转换，由残留语法检查显式拒绝并提示改写为 `LIMIT/OFFSET`、`ROW_NUMBER()`、递归 CTE 或 `LEFT/RIGHT JOIN ... ON`。顶层、`FROM` 派生表与嵌套子查询里的 `MINUS` 均转换为 `EXCEPT`（Oracle 目标保留原写法）。
+- 旧式外连接 `(+)` 改写为 ANSI `LEFT/RIGHT JOIN ... ON (...)`（可空侧过滤进入 `ON`，未标记条件留在 `WHERE`；`OR` 组合、双侧 `(+)`、未限定列、无连接条件、混合 ANSI JOIN、子查询里的 `(+)` 等显式拒绝，见「Oracle 旧式外连接」）。`ROWNUM`、`CONNECT BY` 在目标库没有等价语义，仍由残留语法检查显式拒绝并提示改写为 `LIMIT/OFFSET`、`ROW_NUMBER()` 或递归 CTE。顶层、`FROM` 派生表与嵌套子查询里的 `MINUS` 均转换为 `EXCEPT`（Oracle 目标保留原写法）。
+- 以非保留关键字命名的限定列（`a.id`、`a.name`、`b.pid`、`a.user_id`）不再被误判为函数调用：此前 `id` 被当成函数并在父表达式里做子串替换，导致 `b.pid` 被改坏成 `b.p"id"`。未知函数名仍按普通标识符加目标引用符。
 - 触发器中对 `:NEW` / `:OLD` 的赋值可正常解析（此前会抛出 `Sequence contains no elements`）。
 - 仅数据转换到已有表时，先核对目标列的实际类型；宽度、精度等不一致时，应先对齐目标结构。对较复杂的目标结构，请用隔离数据库重新回放，也不要以 DDL 创建成功代替对象行为验收。
 

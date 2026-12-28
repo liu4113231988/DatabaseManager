@@ -22,8 +22,10 @@ internal static class ScriptFidelityChecks
         CheckPostgresCteAndRowLimits();
         CheckNvl2AndDateFormatTranslation();
         CheckStringAggregates();
+        CheckOracleOuterJoinRewrite();
+        CheckOracleQualifiedKeywordColumns();
 
-        Console.WriteLine("Script fidelity checks passed: no leaked quotation chars, MySQL qualified columns and aliases preserved, PostgreSQL precision types resolve, Oracle bare functions map, CTE/row limits, date formats and string aggregates translate, residual (+) is rejected and unsafe constructs are blocked.");
+        Console.WriteLine("Script fidelity checks passed: no leaked quotation chars, MySQL qualified columns and aliases preserved, PostgreSQL precision types resolve, Oracle bare functions map, CTE/row limits, date formats and string aggregates translate, Oracle (+) outer joins rewrite to ANSI joins, unsafe constructs are blocked.");
     }
 
     /// <summary>MySQL 源的表达式列必须换成目标方言引用符（或按目标方言去引号），否则目标库直接语法错误。</summary>
@@ -131,7 +133,7 @@ internal static class ScriptFidelityChecks
             "MySQL 派生表星号、别名与连接谓词应正确转换：" + derivedSql);
     }
 
-    /// <summary>Oracle 裸时间函数在列、条件与表达式里都必须换成目标写法；残留的 MINUS / (+) 必须显式拒绝。</summary>
+    /// <summary>Oracle 裸时间函数在列、条件与表达式里都必须换成目标写法；与 OR 组合的 (+) 必须显式拒绝。</summary>
     private static void CheckOracleBareFunctionsAndResidualSyntax()
     {
         const string bareFunctions = """
@@ -242,8 +244,8 @@ internal static class ScriptFidelityChecks
             "FROM 派生表里的集合运算应按目标方言递归转换：" + derivedSql);
 
         AssertRejected(DatabaseType.Oracle, DatabaseType.Postgres,
-            "CREATE OR REPLACE VIEW v_outer AS SELECT a.id FROM acc a, log b WHERE a.id = b.id(+)",
-            "outer join");
+            "CREATE OR REPLACE VIEW v_outer AS SELECT a.id FROM acc a, log b WHERE a.id = b.id(+) OR a.x = 1",
+            "cannot be combined with OR");
     }
 
     /// <summary>
@@ -544,6 +546,156 @@ internal static class ScriptFidelityChecks
         Assert(Translate(DatabaseType.MySql, DatabaseType.Postgres,
                 "CREATE VIEW v AS SELECT 'GROUP_CONCAT(name)' AS txt FROM acc").Contains("'GROUP_CONCAT(name)'", StringComparison.Ordinal),
             "字符串字面量里的 GROUP_CONCAT 不应被改写。");
+    }
+
+    /// <summary>
+    /// Oracle 旧式外连接 col(+) 必须改写为 ANSI LEFT/RIGHT JOIN ... ON (...)：
+    /// (+) 侧的空值过滤进入 ON，未标记的条件留在 WHERE；无法等价改写的组合显式拒绝。
+    /// </summary>
+    private static void CheckOracleOuterJoinRewrite()
+    {
+        const string basic = "CREATE OR REPLACE VIEW v_outer AS SELECT a.id FROM acc a, log b WHERE a.id = b.id(+)";
+
+        string toPostgres = Translate(DatabaseType.Oracle, DatabaseType.Postgres, basic);
+
+        Assert(toPostgres.Contains("LEFT JOIN \"log\" b ON a.\"id\" = b.\"id\"", StringComparison.Ordinal)
+            && !toPostgres.Contains("(+)", StringComparison.Ordinal),
+            "Oracle (+) 应改写为 PostgreSQL LEFT JOIN：" + toPostgres);
+
+        Assert(Translate(DatabaseType.Oracle, DatabaseType.SqlServer, basic)
+                .Contains("LEFT JOIN [log] b ON a.[id] = b.[id]", StringComparison.Ordinal),
+            "Oracle (+) 应改写为 SQL Server LEFT JOIN。");
+        Assert(Translate(DatabaseType.Oracle, DatabaseType.MySql, basic)
+                .Contains("LEFT JOIN `log` b ON a.`id` = b.`id`", StringComparison.Ordinal),
+            "Oracle (+) 应改写为 MySQL LEFT JOIN。");
+        Assert(Translate(DatabaseType.Oracle, DatabaseType.Sqlite, basic)
+                .Contains("LEFT JOIN log b ON a.id = b.id", StringComparison.Ordinal),
+            "Oracle (+) 应改写为 SQLite LEFT JOIN。");
+
+        string sameOracle = Translate(DatabaseType.Oracle, DatabaseType.Oracle, basic);
+        Assert(sameOracle.Contains("b.id(+)", StringComparison.Ordinal)
+            && !sameOracle.Contains("LEFT JOIN", StringComparison.OrdinalIgnoreCase),
+            "Oracle→Oracle 应保留原 (+) 写法：" + sameOracle);
+
+        const string filtered =
+            "CREATE OR REPLACE VIEW v AS SELECT a.id FROM acc a, log b WHERE a.id = b.id(+) AND b.flag(+) = 'Y' AND a.k > 0";
+        string filteredSql = Translate(DatabaseType.Oracle, DatabaseType.Postgres, filtered);
+        Assert(filteredSql.Contains("LEFT JOIN \"log\" b ON a.\"id\" = b.\"id\" AND b.\"flag\" = 'Y'", StringComparison.Ordinal)
+            && filteredSql.Contains("WHERE a.\"k\" > 0", StringComparison.Ordinal),
+            "Nullable 侧过滤条件应进入 ON，未标记的条件留在 WHERE：" + filteredSql);
+
+        string functionOn = Translate(DatabaseType.Oracle, DatabaseType.MySql,
+            "CREATE OR REPLACE VIEW v AS SELECT a.id FROM acc a, log b WHERE a.id = b.id(+) AND NVL(b.flag(+), 'N') = 'N'");
+        Assert(functionOn.Contains("LEFT JOIN `log` b ON a.`id` = b.`id` AND IFNULL(b.`flag`,'N') = 'N'", StringComparison.Ordinal),
+            "(+) 条件里的函数仍应按目标方言翻译：" + functionOn);
+
+        string reversed = Translate(DatabaseType.Oracle, DatabaseType.Postgres,
+            "CREATE OR REPLACE VIEW v AS SELECT a.id FROM acc a, log b WHERE a.id(+) = b.id");
+        Assert(reversed.Contains("RIGHT JOIN \"log\" b ON a.\"id\" = b.\"id\"", StringComparison.Ordinal),
+            "(+) 在左侧时应改写成 RIGHT JOIN：" + reversed);
+
+        string chain = Translate(DatabaseType.Oracle, DatabaseType.Postgres,
+            "CREATE OR REPLACE VIEW v AS SELECT a.id, b.pid FROM acc a, log b, tmp c WHERE a.id = b.id(+) AND b.pid = c.id(+)");
+        Assert(chain.Contains("LEFT JOIN \"log\" b ON a.\"id\" = b.\"id\"", StringComparison.Ordinal)
+            && chain.Contains("LEFT JOIN \"tmp\" c ON b.\"pid\" = c.\"id\"", StringComparison.Ordinal)
+            && !chain.Contains("p\"id\"", StringComparison.Ordinal),
+            "链式 (+) 外连接应按原顺序生成连续的 LEFT JOIN：" + chain);
+
+        string star = Translate(DatabaseType.Oracle, DatabaseType.Postgres,
+            "CREATE OR REPLACE VIEW v AS SELECT a.id FROM acc a, log b, tmp c WHERE a.id = b.id(+) AND a.k = c.id(+)");
+        Assert(star.Contains("LEFT JOIN \"log\" b ON a.\"id\" = b.\"id\"", StringComparison.Ordinal)
+            && star.Contains("LEFT JOIN \"tmp\" c ON a.\"k\" = c.\"id\"", StringComparison.Ordinal)
+            && !star.Contains("CROSS JOIN", StringComparison.OrdinalIgnoreCase),
+            "多个表均 (+) 连接同一保留表时应生成并列的 LEFT JOIN：" + star);
+
+        string crossLeft = Translate(DatabaseType.Oracle, DatabaseType.Postgres,
+            "CREATE OR REPLACE VIEW v AS SELECT a.id FROM acc a, log b, tmp c WHERE a.id = b.id(+) AND a.k = c.k");
+        Assert(crossLeft.Contains("LEFT JOIN \"log\" b ON a.\"id\" = b.\"id\"", StringComparison.Ordinal)
+            && crossLeft.Contains("CROSS JOIN \"tmp\" c", StringComparison.Ordinal)
+            && crossLeft.Contains("WHERE a.\"k\" = c.\"k\"", StringComparison.Ordinal),
+            "未参与外连接的表应保留为 CROSS JOIN 且条件留在 WHERE：" + crossLeft);
+
+        string filteredStar = Translate(DatabaseType.Oracle, DatabaseType.Postgres,
+            "CREATE OR REPLACE VIEW v AS SELECT a.id FROM acc a, log b, tmp c WHERE c.k(+) = a.k AND c.j(+) = b.j");
+        Assert(filteredStar.Contains("CROSS JOIN \"log\" b", StringComparison.Ordinal)
+            && filteredStar.Contains("LEFT JOIN \"tmp\" c ON c.\"k\" = a.\"k\" AND c.\"j\" = b.\"j\"", StringComparison.Ordinal),
+            "最后一张表被多张前置表 (+) 连接时应合并到同一 ON：" + filteredStar);
+
+        string orRemain = Translate(DatabaseType.Oracle, DatabaseType.Postgres,
+            "CREATE OR REPLACE VIEW v AS SELECT a.id FROM acc a, log b WHERE a.id = b.id(+) AND (a.x = 1 OR a.y = 2)");
+        Assert(orRemain.Contains("LEFT JOIN \"log\" b ON a.\"id\" = b.\"id\"", StringComparison.Ordinal)
+            && orRemain.Contains("WHERE (a.\"x\" = 1 OR a.\"y\" = 2)", StringComparison.Ordinal),
+            "未标记的 OR 条件应原样保留在 WHERE：" + orRemain);
+
+        string literal = Translate(DatabaseType.Oracle, DatabaseType.Postgres,
+            "CREATE OR REPLACE VIEW v AS SELECT a.id FROM acc a, log b WHERE a.id = b.id(+) AND a.note = '(+)'");
+        Assert(literal.Contains("LEFT JOIN \"log\" b ON a.\"id\" = b.\"id\"", StringComparison.Ordinal)
+            && literal.Contains("a.\"note\" = '(+)'", StringComparison.Ordinal),
+            "字符串字面量里的 (+) 不应被改写：" + literal);
+
+        AssertRejected(DatabaseType.Oracle, DatabaseType.Postgres,
+            "CREATE OR REPLACE VIEW v AS SELECT a.id FROM acc a, log b WHERE a.id(+) = b.id(+)",
+            "more than one outer-joined table");
+        AssertRejected(DatabaseType.Oracle, DatabaseType.Postgres,
+            "CREATE OR REPLACE VIEW v AS SELECT a.id FROM acc a, log b WHERE id(+) = b.id",
+            "must be qualified");
+        AssertRejected(DatabaseType.Oracle, DatabaseType.Postgres,
+            "CREATE OR REPLACE VIEW v AS SELECT a.id FROM acc a, log b WHERE b.flag(+) = 'Y'",
+            "no join predicate");
+        AssertRejected(DatabaseType.Oracle, DatabaseType.Postgres,
+            "CREATE OR REPLACE VIEW v AS SELECT a.id FROM acc a JOIN log b ON a.id = b.id, tmp c WHERE a.id = c.id(+)",
+            "cannot be combined with ANSI JOIN");
+
+        // 在真实 SQLite 上执行转换后的视图，验证 NULL 扩展行与可空侧过滤语义。
+        using var db = new Microsoft.Data.Sqlite.SqliteConnection("Data Source=:memory:");
+        db.Open();
+        using var command = db.CreateCommand();
+        command.CommandText = """
+            CREATE TABLE acc (id INTEGER);
+            CREATE TABLE log (id INTEGER, flag TEXT);
+            INSERT INTO acc VALUES (1), (2), (3);
+            INSERT INTO log VALUES (1, 'A'), (2, 'B');
+            """;
+        command.ExecuteNonQuery();
+
+        command.CommandText = Translate(DatabaseType.Oracle, DatabaseType.Sqlite,
+            "CREATE OR REPLACE VIEW v AS SELECT a.id AS acc_id, b.flag AS log_flag FROM acc a, log b WHERE a.id = b.id(+) AND b.flag(+) = 'B'");
+        command.ExecuteNonQuery();
+
+        command.CommandText = "SELECT acc_id, log_flag FROM v_acc ORDER BY acc_id";
+        using var reader = command.ExecuteReader();
+        var rows = new List<(long Id, string? Flag)>();
+        while (reader.Read())
+            rows.Add((reader.GetInt64(0), reader.IsDBNull(1) ? null : reader.GetString(1)));
+
+        Assert(rows.Count == 3
+            && rows[0] == (1, null)
+            && rows[1] == (2, "B")
+            && rows[2] == (3, null),
+            "转换后的 (+) 外连接视图应保留左侧未匹配行，且可空侧过滤条件进入 ON：" +
+            string.Join(";", rows.Select(row => $"{row.Id}:{row.Flag ?? "NULL"}")));
+    }
+
+    /// <summary>
+    /// Oracle 非保留关键字作列名（a.id / b.pid / a.user_id / a.name）曾被误判为函数：
+    /// 函数名加引号后的整体替换会改掉同级表达式里的同名子串（b.pid → b.p"id"）。
+    /// </summary>
+    private static void CheckOracleQualifiedKeywordColumns()
+    {
+        string sql = Translate(DatabaseType.Oracle, DatabaseType.Postgres,
+            "CREATE OR REPLACE VIEW v AS SELECT a.id, b.pid, a.user_id, a.name, c.id2 FROM acc a, log b, tmp c WHERE a.id = b.id AND b.pid = c.id AND a.name = 'x'");
+
+        Assert(sql.Contains("a.\"id\"", StringComparison.Ordinal)
+            && sql.Contains("b.\"pid\"", StringComparison.Ordinal)
+            && sql.Contains("a.\"user_id\"", StringComparison.Ordinal)
+            && sql.Contains("a.\"name\"", StringComparison.Ordinal)
+            && sql.Contains("c.\"id2\"", StringComparison.Ordinal)
+            && sql.Contains("WHERE a.\"id\" = b.\"id\" AND b.\"pid\" = c.\"id\"", StringComparison.Ordinal),
+            "Oracle 限定关键字列名应只引用列本身，不应改坏同表达式里的其他子串：" + sql);
+        Assert(!sql.Contains("p\"id\"", StringComparison.Ordinal)
+            && !sql.Contains("user_\"id\"", StringComparison.Ordinal)
+            && !sql.Contains("\"id\"2", StringComparison.Ordinal),
+            "关键字列名不应被当成函数做子串替换：" + sql);
     }
 
     private static void AssertRejected(DatabaseType sourceType, DatabaseType targetType, string definition, string reason)
