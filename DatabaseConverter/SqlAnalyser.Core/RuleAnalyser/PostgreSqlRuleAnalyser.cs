@@ -503,9 +503,9 @@ namespace SqlAnalyser.Core
                     // 直接抛 ArgumentNullException。递归复用同一条 SELECT 解析链路让 CTE 内的
                     // 集合运算、排序、列引用符与分页都能按目标方言生成。
                     var cteSelect = cte.preparablestmt()?.selectstmt();
-                    withStatement.SelectStatements = cteSelect == null
-                        ? new List<SelectStatement>()
-                        : new List<SelectStatement> { this.ParseSelectStatement(cteSelect) };
+                    if (cteSelect == null)
+                        throw new NotSupportedException("A PostgreSQL CTE with a non-SELECT body requires an explicit target-specific rewrite.");
+                    withStatement.SelectStatements = new List<SelectStatement> { this.ParseSelectStatement(cteSelect) };
 
                     statement.WithStatements.Add(withStatement);
                 }
@@ -534,6 +534,8 @@ namespace SqlAnalyser.Core
                 rowCount = new TokenInfo(limit.select_limit_value());
             else if (limit?.select_fetch_first_value() != null)
                 rowCount = new TokenInfo(limit.select_fetch_first_value());
+            else if (limit != null && limit.GetText().Contains("FETCH", StringComparison.OrdinalIgnoreCase))
+                rowCount = new TokenInfo("1"); // SQL standard default for FETCH FIRST ROW ONLY.
 
             if (limit != null || offset != null)
             {
@@ -554,6 +556,8 @@ namespace SqlAnalyser.Core
 
                 foreach (var sortItem in sortItems)
                 {
+                    if (sortItem.children.Any(item => item.GetText().Equals("USING", StringComparison.OrdinalIgnoreCase)))
+                        throw new NotSupportedException("PostgreSQL ORDER BY USING requires a target-specific ordering expression.");
                     // 索引必须覆盖整个排序项（含 ASC/DESC、NULLS FIRST/LAST、USING <op>）：
                     // 处理器会按 StartIndex..StopIndex 从原始定义里还原文本，只覆盖表达式会把
                     // 方向关键字还原丢掉。
@@ -1244,6 +1248,8 @@ namespace SqlAnalyser.Core
 
             if (alias != null && alias.alias_clause()?.colid() is ColidContext aliasName)
             {
+                if (alias.alias_clause().children.Any(child => child.GetText() == "("))
+                    throw new NotSupportedException("A PostgreSQL table or derived-table alias column list requires an explicit target-specific rewrite.");
                 var aliasToken = new TokenInfo(aliasName);
                 fromItem.Alias = aliasToken;
                 fromItem.TableName.Alias = aliasToken;
@@ -1407,6 +1413,8 @@ namespace SqlAnalyser.Core
 
                 if (tableName != null && clause?.colid() is ColidContext aliasName)
                 {
+                    if (clause.children.Any(child => child.GetText() == "("))
+                        throw new NotSupportedException("A PostgreSQL table or derived-table alias column list requires an explicit target-specific rewrite.");
                     tableName.Alias = new TokenInfo(aliasName);
                     tableName.HasAs = clause.AS() != null;
                 }

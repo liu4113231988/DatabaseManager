@@ -230,6 +230,14 @@ namespace DatabaseConverter.Core
                         // 排序键带着 ASC/DESC（甚至 NULLS FIRST）后缀，整体加引用符会变成
                         // ORDER BY "id DESC"。这里只给排序键里的标识符加引用符，方向关键字原样保留。
                         token.Symbol = this.QuoteOrderByKey(token.Symbol);
+                        // PostgreSQL (and Oracle) default NULLS LAST for ASC and
+                        // NULLS FIRST for DESC; SQLite defaults to the opposite.
+                        // Preserve the source order, particularly before LIMIT/OFFSET.
+                        if (this.sourceDbType is DatabaseType.Postgres or DatabaseType.Oracle
+                            && this.targetDbType == DatabaseType.Sqlite
+                            && !Regex.IsMatch(token.Symbol, @"\s+NULLS\s+(?:FIRST|LAST)\s*\z", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
+                            token.Symbol += Regex.IsMatch(token.Symbol, @"\s+DESC\s*\z", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)
+                                ? " NULLS FIRST" : " NULLS LAST";
 
                         continue;
                     }

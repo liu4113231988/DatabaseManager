@@ -9,7 +9,7 @@ using DatabaseInterpreter.Model;
 /// 1. 表达式型列（函数调用、算术运算）漏转引用符，生成 `concat(`a`.`name`, 'x')` 这类目标库执行不了的 SQL；
 /// 2. PostgreSQL 把精度写在多词类型中间（timestamp(3) without time zone），被整体当作类型名而找不到映射。
 /// </summary>
-internal static class ScriptFidelityChecks
+internal static partial class ScriptFidelityChecks
 {
     public static void Run()
     {
@@ -22,6 +22,7 @@ internal static class ScriptFidelityChecks
         CheckPostgresCteAndRowLimits();
         CheckNvl2AndDateFormatTranslation();
         CheckStringAggregates();
+        CheckFunctionSemanticEdges();
         CheckOracleOuterJoinRewrite();
         CheckOracleQualifiedKeywordColumns();
 
@@ -323,12 +324,12 @@ internal static class ScriptFidelityChecks
         string toPostgres = Translate(DatabaseType.SqlServer, DatabaseType.Postgres, top);
         string toOracle = Translate(DatabaseType.SqlServer, DatabaseType.Oracle, top);
 
-        Assert(toMySql.Contains("LIMIT 0,5;", StringComparison.Ordinal) && !toMySql.Contains("(5)", StringComparison.Ordinal),
+        Assert(System.Text.RegularExpressions.Regex.IsMatch(toMySql, @"LIMIT 0,5\s*;") && !toMySql.Contains("(5)", StringComparison.Ordinal),
             "SQL Server TOP (5) → MySQL 不应输出 LIMIT 0,(5)：" + toMySql);
-        Assert(toSqlite.Contains("LIMIT 0,5;", StringComparison.Ordinal) && !toSqlite.Contains("(5)", StringComparison.Ordinal),
+        Assert(System.Text.RegularExpressions.Regex.IsMatch(toSqlite, @"LIMIT 0,5\s*;") && !toSqlite.Contains("(5)", StringComparison.Ordinal),
             "SQL Server TOP (5) → SQLite 不应输出 LIMIT 0,(5)：" + toSqlite);
-        Assert(toPostgres.Contains("LIMIT 5;", StringComparison.Ordinal), "SQL Server TOP (5) → Postgres 应输出 LIMIT 5：" + toPostgres);
-        Assert(toOracle.Contains("FETCH NEXT 5 ROWS ONLY;", StringComparison.Ordinal), "SQL Server TOP (5) → Oracle 应输出 FETCH NEXT 5：" + toOracle);
+        Assert(System.Text.RegularExpressions.Regex.IsMatch(toPostgres, @"LIMIT 5\s*;"), "SQL Server TOP (5) → Postgres 应输出 LIMIT 5：" + toPostgres);
+        Assert(System.Text.RegularExpressions.Regex.IsMatch(toOracle, @"FETCH NEXT 5 ROWS ONLY\s*;"), "SQL Server TOP (5) → Oracle 应输出 FETCH NEXT 5：" + toOracle);
 
         string decode = Translate(DatabaseType.Oracle, DatabaseType.Postgres,
             "CREATE OR REPLACE VIEW v AS SELECT DECODE(status, 1, 'a', 2, 'b', 'c') AS s FROM acc");
@@ -445,7 +446,7 @@ internal static class ScriptFidelityChecks
 
         const string mySqlFormat = "CREATE VIEW v AS SELECT DATE_FORMAT(dt, '%Y-%m-%d %H:%i:%s') AS x FROM acc";
         Assert(Translate(DatabaseType.MySql, DatabaseType.SqlServer, mySqlFormat)
-                .Contains("FORMAT([dt], 'yyyy-MM-dd HH:mm:ss')", StringComparison.Ordinal),
+                .Contains("FORMAT([dt], N'yyyy-MM-dd HH\\:mm\\:ss', 'en-US')", StringComparison.Ordinal),
             "MySQL DATE_FORMAT → SQL Server 应转成 FORMAT：" + mySqlFormat);
         Assert(Translate(DatabaseType.MySql, DatabaseType.Postgres, mySqlFormat)
                 .Contains("TO_CHAR(\"dt\", 'YYYY-MM-DD HH24:MI:SS')", StringComparison.Ordinal),
@@ -459,7 +460,7 @@ internal static class ScriptFidelityChecks
 
         string escapedLiteral = Translate(DatabaseType.MySql, DatabaseType.SqlServer,
             "CREATE VIEW v AS SELECT DATE_FORMAT(dt, '%Y/%m/%d day %H:%i') AS x FROM acc");
-        Assert(escapedLiteral.Contains("'yyyy/MM/dd ''d''a''y'' HH:mm'", StringComparison.Ordinal),
+        Assert(escapedLiteral.Contains("N'yyyy\\/MM\\/dd \\d\\a\\y HH\\:mm'", StringComparison.Ordinal),
             "SQL Server FORMAT 格式串里的字面量字母必须转义：" + escapedLiteral);
 
         const string oracleFormat = "CREATE OR REPLACE VIEW v AS SELECT TO_CHAR(dt, 'YYYY-MM-DD HH24:MI:SS') AS x FROM acc";
@@ -467,7 +468,7 @@ internal static class ScriptFidelityChecks
                 .Contains("DATE_FORMAT(dt, '%Y-%m-%d %H:%i:%s')", StringComparison.Ordinal),
             "Oracle TO_CHAR → MySQL 应转成 DATE_FORMAT：" + oracleFormat);
         Assert(Translate(DatabaseType.Oracle, DatabaseType.SqlServer, oracleFormat)
-                .Contains("FORMAT(dt, 'yyyy-MM-dd HH:mm:ss')", StringComparison.Ordinal),
+                .Contains("FORMAT(dt, N'yyyy-MM-dd HH\\:mm\\:ss', 'en-US')", StringComparison.Ordinal),
             "Oracle TO_CHAR → SQL Server 应转成 FORMAT：" + oracleFormat);
         Assert(Translate(DatabaseType.Oracle, DatabaseType.Sqlite, oracleFormat)
                 .Contains("STRFTIME('%Y-%m-%d %H:%M:%S', dt)", StringComparison.Ordinal),
@@ -502,21 +503,21 @@ internal static class ScriptFidelityChecks
 
         const string pgOrdered = "CREATE VIEW v AS SELECT grp, STRING_AGG(name, ',' ORDER BY id) AS names FROM acc GROUP BY grp";
         Assert(Translate(DatabaseType.Postgres, DatabaseType.SqlServer, pgOrdered)
-                .Contains("STRING_AGG([name], ',') WITHIN GROUP (ORDER BY [id])", StringComparison.Ordinal),
+                .Contains("STRING_AGG([name], ',') WITHIN GROUP (ORDER BY CASE WHEN [id] IS NULL THEN 1 ELSE 0 END, [id])", StringComparison.Ordinal),
             "带 ORDER BY 的 STRING_AGG → SQL Server 应改用 WITHIN GROUP：" + pgOrdered);
         Assert(Translate(DatabaseType.Postgres, DatabaseType.MySql, pgOrdered)
-                .Contains("GROUP_CONCAT(`name` ORDER BY `id` SEPARATOR ',')", StringComparison.Ordinal),
+                .Contains("GROUP_CONCAT(`name` ORDER BY CASE WHEN `id` IS NULL THEN 1 ELSE 0 END, `id` SEPARATOR ',')", StringComparison.Ordinal),
             "带 ORDER BY 的 STRING_AGG → MySQL 应调整参数顺序：" + pgOrdered);
 
         const string mySqlAgg = "CREATE VIEW v AS SELECT grp, GROUP_CONCAT(name ORDER BY id SEPARATOR ',') AS names FROM acc GROUP BY grp";
         Assert(Translate(DatabaseType.MySql, DatabaseType.Postgres, mySqlAgg)
-                .Contains("STRING_AGG(\"name\", ',') ORDER BY \"id\"", StringComparison.Ordinal),
+                .Contains("STRING_AGG(\"name\", ',' ORDER BY \"id\" NULLS FIRST)", StringComparison.Ordinal),
             "MySQL GROUP_CONCAT → PostgreSQL 应转成 STRING_AGG：" + mySqlAgg);
         Assert(Translate(DatabaseType.MySql, DatabaseType.SqlServer, mySqlAgg)
                 .Contains("STRING_AGG([name], ',') WITHIN GROUP (ORDER BY [id])", StringComparison.Ordinal),
             "MySQL GROUP_CONCAT → SQL Server 应转成 STRING_AGG：" + mySqlAgg);
         Assert(Translate(DatabaseType.MySql, DatabaseType.Oracle, mySqlAgg)
-                .Contains("LISTAGG(\"name\", ',') WITHIN GROUP (ORDER BY \"id\")", StringComparison.Ordinal),
+                .Contains("LISTAGG(\"name\", ',') WITHIN GROUP (ORDER BY \"id\" NULLS FIRST)", StringComparison.Ordinal),
             "MySQL GROUP_CONCAT → Oracle 应转成 LISTAGG：" + mySqlAgg);
 
         const string mySqlDistinct = "CREATE VIEW v AS SELECT grp, GROUP_CONCAT(DISTINCT name SEPARATOR '|') AS names FROM acc GROUP BY grp";
@@ -529,13 +530,13 @@ internal static class ScriptFidelityChecks
 
         const string oracleAgg = "CREATE OR REPLACE VIEW v AS SELECT grp, LISTAGG(name, ',') WITHIN GROUP (ORDER BY id) AS names FROM acc GROUP BY grp";
         Assert(Translate(DatabaseType.Oracle, DatabaseType.Postgres, oracleAgg)
-                .Contains("STRING_AGG(\"name\", ',') ORDER BY \"id\"", StringComparison.Ordinal),
+                .Contains("STRING_AGG(\"name\", ',' ORDER BY \"id\")", StringComparison.Ordinal),
             "Oracle LISTAGG → PostgreSQL 应转成 STRING_AGG：" + oracleAgg);
         Assert(Translate(DatabaseType.Oracle, DatabaseType.MySql, oracleAgg)
-                .Contains("GROUP_CONCAT(`name` ORDER BY `id` SEPARATOR ',')", StringComparison.Ordinal),
+                .Contains("GROUP_CONCAT(`name` ORDER BY CASE WHEN `id` IS NULL THEN 1 ELSE 0 END, `id` SEPARATOR ',')", StringComparison.Ordinal),
             "Oracle LISTAGG → MySQL 应转成 GROUP_CONCAT：" + oracleAgg);
         Assert(Translate(DatabaseType.Oracle, DatabaseType.SqlServer, oracleAgg)
-                .Contains("STRING_AGG([name], ',') WITHIN GROUP (ORDER BY [id])", StringComparison.Ordinal),
+                .Contains("STRING_AGG([name], ',') WITHIN GROUP (ORDER BY CASE WHEN [id] IS NULL THEN 1 ELSE 0 END, [id])", StringComparison.Ordinal),
             "Oracle LISTAGG → SQL Server 应转成 STRING_AGG：" + oracleAgg);
         Assert(Translate(DatabaseType.Oracle, DatabaseType.Oracle, oracleAgg).Contains("LISTAGG(name, ',') WITHIN GROUP (ORDER BY id)", StringComparison.Ordinal),
             "Oracle→Oracle 应保留 LISTAGG 原文。");
@@ -646,6 +647,8 @@ internal static class ScriptFidelityChecks
             "CREATE OR REPLACE VIEW v AS SELECT a.id FROM acc a JOIN log b ON a.id = b.id, tmp c WHERE a.id = c.id(+)",
             "cannot be combined with ANSI JOIN");
 
+        CheckMultiTableOuterJoinRows();
+
         // 在真实 SQLite 上执行转换后的视图，验证 NULL 扩展行与可空侧过滤语义。
         using var db = new Microsoft.Data.Sqlite.SqliteConnection("Data Source=:memory:");
         db.Open();
@@ -674,6 +677,79 @@ internal static class ScriptFidelityChecks
             && rows[2] == (3, null),
             "转换后的 (+) 外连接视图应保留左侧未匹配行，且可空侧过滤条件进入 ON：" +
             string.Join(";", rows.Select(row => $"{row.Id}:{row.Flag ?? "NULL"}")));
+    }
+
+    private static void CheckMultiTableOuterJoinRows()
+    {
+        using var db = new Microsoft.Data.Sqlite.SqliteConnection("Data Source=:memory:");
+        db.Open();
+        using var command = db.CreateCommand();
+        command.CommandText = """
+            CREATE TABLE acc(id INTEGER);
+            CREATE TABLE log(id INTEGER);
+            CREATE TABLE tmp(id INTEGER);
+            INSERT INTO acc VALUES (1),(2);
+            INSERT INTO log VALUES (1),(3);
+            INSERT INTO tmp VALUES (41),(42);
+            """;
+        command.ExecuteNonQuery();
+
+        void ExpectRows(string sourceQuery, params string[] expected)
+        {
+            command.CommandText = "DROP VIEW IF EXISTS v_acc";
+            command.ExecuteNonQuery();
+            command.CommandText = Translate(DatabaseType.Oracle, DatabaseType.Sqlite, "CREATE OR REPLACE VIEW v AS " + sourceQuery);
+            command.ExecuteNonQuery();
+            command.CommandText = "SELECT * FROM v_acc";
+            using var read = command.ExecuteReader();
+            var rows = new List<string>();
+            while (read.Read())
+                rows.Add(string.Join("|", Enumerable.Range(0, read.FieldCount)
+                    .Select(i => read.IsDBNull(i) ? "NULL" : read.GetValue(i).ToString())));
+            Assert(rows.Order(StringComparer.Ordinal).SequenceEqual(expected.Order(StringComparer.Ordinal)),
+                $"Unexpected converted outer join rows for {sourceQuery}: {string.Join(";", rows)}");
+        }
+
+        const string separate = " FROM tmp c, acc a, log b WHERE a.id(+) = b.id";
+        ExpectRows("SELECT c.id AS tmp_id, a.id AS a_id, b.id AS b_id" + separate,
+            "41|1|1", "42|1|1", "41|NULL|3", "42|NULL|3");
+        command.CommandText = "DELETE FROM tmp";
+        command.ExecuteNonQuery();
+        ExpectRows("SELECT c.id AS tmp_id, a.id AS a_id, b.id AS b_id" + separate);
+        command.CommandText = "INSERT INTO tmp VALUES (1),(2),(3),(4)";
+        command.ExecuteNonQuery();
+        ExpectRows("SELECT c.id AS cid, a.id AS aid, b.id AS bid FROM acc a, log b, tmp c WHERE a.id(+) = c.id AND b.id(+) = c.id",
+            "1|1|1", "2|2|NULL", "3|NULL|3", "4|NULL|NULL");
+        ExpectRows("SELECT '𠀀😀' AS txt, a.id AS aid, b.id AS bid FROM acc a, log b WHERE a.id = b.id(+) AND '😀' = '😀'",
+            "𠀀😀|1|1", "𠀀😀|2|NULL");
+
+        ExpectRows("SELECT a.id AS aid, b.id AS bid FROM acc a, log b WHERE a.id=b.id(+) AND b.id(+)IS NULL",
+            "1|NULL", "2|NULL");
+
+        // All grammars share the UTF-16 source-span contract, including the PG
+        // postfix-cast normalization that rewrites the original source text.
+        foreach (var (sourceType, definition) in new[]
+        {
+            (DatabaseType.Postgres, "CREATE VIEW v AS SELECT '😀'::text AS txt, a.id FROM acc a WHERE a.id = 2"),
+            (DatabaseType.MySql, "CREATE VIEW v AS SELECT '😀' AS txt, a.id * 2 AS id FROM acc a WHERE a.id = 1"),
+            (DatabaseType.SqlServer, "CREATE VIEW v AS SELECT '😀' AS txt, a.id FROM acc a WHERE a.id = 2")
+        })
+        {
+            command.CommandText = "DROP VIEW IF EXISTS v_acc";
+            command.ExecuteNonQuery();
+            command.CommandText = Translate(sourceType, DatabaseType.Sqlite, definition);
+            command.ExecuteNonQuery();
+            command.CommandText = "SELECT txt, id FROM v_acc";
+            using var read = command.ExecuteReader();
+            Assert(read.Read() && read.GetString(0) == "😀" && read.GetInt64(1) == 2 && !read.Read(),
+                $"{sourceType} → SQLite should preserve supplementary text and subsequent token offsets.");
+        }
+
+        AssertRejected(DatabaseType.Oracle, DatabaseType.Sqlite, "CREATE VIEW v AS SELECT *" + separate,
+            "explicit column list");
+        AssertRejected(DatabaseType.Oracle, DatabaseType.Postgres,
+            "CREATE VIEW v AS SELECT a.id FROM acc a, log b WHERE a.id(+) = b.id AND a.id = b.id(+)",
+            "cyclic");
     }
 
     /// <summary>
@@ -714,7 +790,7 @@ internal static class ScriptFidelityChecks
         throw new InvalidOperationException($"应拒绝：{reason}");
     }
 
-    private static string Translate(DatabaseType sourceType, DatabaseType targetType, string definition)
+    private static string Translate(DatabaseType sourceType, DatabaseType targetType, string definition, string schema = "public")
     {
         var source = DbInterpreterHelper.GetDbInterpreter(sourceType, new ConnectionInfo(), new DbInterpreterOption());
         var target = DbInterpreterHelper.GetDbInterpreter(targetType, new ConnectionInfo(), new DbInterpreterOption
@@ -723,7 +799,7 @@ internal static class ScriptFidelityChecks
         });
         var option = new DbConverterOption { OutputRemindInformation = false, ContinueWhenErrorOccurs = true };
 
-        var view = new View { Definition = definition, Name = "v_acc", Schema = "public" };
+        var view = new View { Definition = definition, Name = "v_acc", Schema = schema };
 
         new ScriptTranslator<View>(source, target, new[] { view }) { Option = option, AutoMakeupSchemaName = false }.Translate();
 

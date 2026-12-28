@@ -45,6 +45,42 @@ namespace SqlAnalyser.Core
 
             CommonTokenStream tokens = new CommonTokenStream(lexer);
 
+            // ANTLR lexes Unicode scalar values; downstream source slices use .NET UTF-16
+            // offsets. Preserve scalar-aware lexing and token text, then map the token spans
+            // only when the input contains a supplementary character. EOF has an empty span.
+            if (lexer.InputStream.Size != this.Content.Length)
+            {
+                tokens.Fill();
+                int scalar = 0, utf16 = 0;
+                int Offset(int target)
+                {
+                    // Lexer tokens (including hidden tokens) are in source order.
+                    // Ignore synthetic/non-source spans below. A custom lexer with
+                    // overlapping spans can still be mapped by restarting the cursor.
+                    if (target < scalar)
+                        scalar = utf16 = 0;
+                    while (scalar < target)
+                    {
+                        utf16 += char.IsSurrogatePair(this.Content, utf16) ? 2 : 1;
+                        scalar++;
+                    }
+                    return utf16;
+                }
+                foreach (CommonToken token in tokens.GetTokens())
+                {
+                    if (token.StartIndex < 0 || token.StopIndex < token.StartIndex - 1)
+                        continue;
+                    int start = Offset(token.StartIndex);
+                    int stop = Offset(token.StopIndex + 1) - 1;
+                    if (start == token.StartIndex && stop == token.StopIndex)
+                        continue;
+                    string originalText = token.Text; // Read while the stream offsets are still scalar indices.
+                    token.Text = originalText;
+                    token.StartIndex = start;
+                    token.StopIndex = stop;
+                }
+            }
+
             Parser parser = this.GetParser(tokens);
 
             return parser;

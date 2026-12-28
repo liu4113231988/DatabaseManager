@@ -438,8 +438,19 @@ namespace SqlAnalyser.Core
             }
             else if (statement is PrintStatement print)
             {
-                if (print.FormatParts != null)
-                    this.PrintMessage(GetPrintMessage(print, arg => $"IFNULL(CAST({arg} AS CHAR), '<NULL>')"));
+                if (print.MessageVariableName != null)
+                {
+                    string msg = print.MessageVariableName;
+                    this.AppendLine("BEGIN");
+                    this.AppendLine($"    DECLARE {msg} VARCHAR(128) CHARACTER SET utf8mb4;");
+                    if (GetNullMessageCondition(print) is string missing)
+                        this.AppendLine($"    IF {missing} THEN SIGNAL SQLSTATE '22004' SET MESSAGE_TEXT='RAISE statement option cannot be null'; END IF;");
+                    string expression = GetPrintMessage(print, arg => $"IFNULL(CAST({arg} AS CHAR), '<NULL>')", renderLiteral: literal =>
+                        literal.Contains('\\') ? $"CONVERT(X'{Convert.ToHexString(Encoding.UTF8.GetBytes(literal[1..^1].Replace("''", "'")))}' USING utf8mb4)" : literal);
+                    this.AppendLine($"    SET {msg} = {expression};");
+                    this.AppendLine($"    SIGNAL SQLSTATE '01000' SET MESSAGE_TEXT={msg};");
+                    this.AppendLine("END;");
+                }
                 else
                     this.PrintMessage(print.Content?.Symbol);
             }
@@ -740,16 +751,16 @@ namespace SqlAnalyser.Core
                     {
                         this.AppendLine($"WITH {withStatement.Name}");
 
-                        if (withStatement.Columns != null && withStatement.Columns.Count > 0)
-                        {
-                            this.AppendLine($"({string.Join(",", withStatement.Columns.Select(item => item))})");
-                        }
                     }
                     else
                     {
                         this.AppendLine($",{withStatement.Name}");
                     }
 
+                    if (withStatement.Columns != null && withStatement.Columns.Count > 0)
+                    {
+                        this.AppendLine($"({string.Join(",", withStatement.Columns.Select(item => item))})");
+                    }
                     this.AppendLine("AS(");
 
                     this.AppendChildStatements(withStatement.SelectStatements, false);
@@ -814,12 +825,14 @@ namespace SqlAnalyser.Core
 
             if (select.TopInfo != null)
             {
+                if (select.TopInfo.IsPercent)
+                    throw new NotSupportedException("SQL Server TOP PERCENT cannot be translated to an absolute row limit; rewrite the percentage selection explicitly.");
                 this.AppendLine($"LIMIT 0,{select.TopInfo.TopCount}");
             }
 
             if (select.LimitInfo != null)
             {
-                this.AppendLine($"LIMIT {select.LimitInfo.StartRowIndex?.Symbol ?? "0"},{select.LimitInfo.RowCount}");
+                this.AppendLine($"LIMIT {select.LimitInfo.StartRowIndex?.Symbol ?? "0"},{select.LimitInfo.RowCount?.Symbol ?? "18446744073709551615"}");
             }
 
             if (isCreateTemporaryTable)

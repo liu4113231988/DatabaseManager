@@ -58,11 +58,6 @@ namespace DatabaseConverter.Core
 
         public string GetMappedFunction(string value)
         {
-            // Oracle DECODE（变参 expr/search/result...）与 NVL2（三参空值分支）
-            // 无法用 FunctionMapping.xml 的固定函数名映射表达；先展开成 CASE 表达式，
-            // 再由下方的通用流程翻译 CASE 内部嵌套的函数。
-            value = this.RewriteOracleCaseFunctions(value);
-
             if (this.sourceDbType == DatabaseType.Postgres)
             {
                 value = value.Replace(@"""substring""", "substring", System.StringComparison.OrdinalIgnoreCase);
@@ -218,6 +213,9 @@ namespace DatabaseConverter.Core
 
             // 日期格式改写放在通用函数映射之后，避免生成的目标函数（如 SQL Server FORMAT）
             // 被误当作源函数再走一次映射；此时参数里的源方言函数也已完成翻译。
+            // Build dialect-specific CASE predicates only after source function analysis;
+            // otherwise the Oracle grammar tries to parse PostgreSQL/MySQL null-safe operators.
+            value = this.RewriteOracleCaseFunctions(value);
             value = this.RewriteDateFormats(value);
             value = this.RewriteStringAggregates(value);
 
@@ -318,22 +316,53 @@ namespace DatabaseConverter.Core
             if (items.Count < 3)
                 return null;
 
-            // 递归展开参数里嵌套的 DECODE / NVL2（从内到外也会在外层扫描时再次触发，二者幂等）。
-            string expr = this.RewriteOracleCaseFunctions(items[0].Trim());
-            var builder = new System.Text.StringBuilder("CASE ").Append(expr);
-
+            // DECODE treats two NULLs as equal. Keep a simple CASE when every search
+            // is a non-null literal (evaluates the selector once); otherwise emit
+            // null-safe tests, never duplicate a possibly volatile selector.
+            string expr = OracleCaseArg(items[0]);
             int last = items.Count % 2 == 0 ? items.Count - 1 : items.Count;
+            var searches = new List<string>();
+            for (int i = 1; i + 1 < last; i += 2) searches.Add(OracleCaseArg(items[i]));
+            bool simple = searches.All(NonNullLiteral);
+            if (!simple && searches.Count > 1 && !RepeatableOperand(expr))
+                throw new NotSupportedException("Oracle DECODE with nullable searches cannot safely repeat this selector; evaluate it once in a derived table.");
 
-            for (int i = 1; i + 1 < last; i += 2)
+            var builder = new System.Text.StringBuilder(simple ? "CASE " + expr : "CASE");
+            for (int i = 0; i < searches.Count; i++)
             {
-                builder.Append(" WHEN ").Append(this.RewriteOracleCaseFunctions(items[i].Trim()))
-                       .Append(" THEN ").Append(this.RewriteOracleCaseFunctions(items[i + 1].Trim()));
+                string search = searches[i];
+                string condition;
+                if (simple) condition = search;
+                else if (search.Equals("NULL", StringComparison.OrdinalIgnoreCase)) condition = $"({expr}) IS NULL";
+                else if (NonNullLiteral(search)) condition = $"({expr}) = ({search})";
+                else condition = this.targetDbType switch
+                {
+                    DatabaseType.Postgres => $"({expr}) IS NOT DISTINCT FROM ({search})",
+                    DatabaseType.MySql => $"({expr}) <=> ({search})",
+                    DatabaseType.Sqlite => $"({expr}) IS ({search})",
+                    DatabaseType.SqlServer when RepeatableOperand(expr) && RepeatableOperand(search)
+                        => $"(({expr}) = ({search}) OR (({expr}) IS NULL AND ({search}) IS NULL))",
+                    _ => throw new NotSupportedException("Oracle DECODE nullable operands need a verified single-evaluation null-safe comparison."),
+                };
+                builder.Append(" WHEN ").Append(condition).Append(" THEN ").Append(OracleCaseArg(items[2 + 2 * i]));
             }
-
-            if (items.Count % 2 == 0)
-                builder.Append(" ELSE ").Append(this.RewriteOracleCaseFunctions(items[^1].Trim()));
+            if (items.Count % 2 == 0) builder.Append(" ELSE ").Append(OracleCaseArg(items[^1]));
 
             return builder.Append(" END").ToString();
+        }
+
+        private string OracleCaseArg(string arg)
+            => arg.Trim() == "''" ? "NULL" : this.RewriteOracleCaseFunctions(arg.Trim());
+
+        private static bool NonNullLiteral(string arg)
+            => (IsSingleQuoted(arg) && arg != "''") || Regex.IsMatch(arg, @"^[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?$");
+
+        private static bool RepeatableOperand(string arg)
+        {
+            const string id = @"(?:[a-zA-Z_][a-zA-Z0-9_$#]*|""(?:[^""]|"""")+""|\[(?:[^\]]|\]\])+\]|\x60(?:[^\x60]|\x60\x60)+\x60)";
+            // Oracle sequence pseudocolumns look like qualified identifiers but are not stable.
+            return NonNullLiteral(arg) || (Regex.IsMatch(arg, "^" + id + @"(?:\s*\.\s*" + id + ")*$")
+                && !Regex.IsMatch(arg, @"(?:^|\.)\s*(?:NEXTVAL|CURRVAL)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant));
         }
 
         private string BuildNvl2Case(string arguments)
@@ -343,9 +372,9 @@ namespace DatabaseConverter.Core
             if (items.Count != 3)
                 return null;
 
-            return "(CASE WHEN " + this.RewriteOracleCaseFunctions(items[0].Trim()) + " IS NOT NULL THEN "
-                + this.RewriteOracleCaseFunctions(items[1].Trim()) + " ELSE "
-                + this.RewriteOracleCaseFunctions(items[2].Trim()) + " END)";
+            return "(CASE WHEN " + OracleCaseArg(items[0]) + " IS NOT NULL THEN "
+                + OracleCaseArg(items[1]) + " ELSE "
+                + OracleCaseArg(items[2]) + " END)";
         }
 
         /// <summary>
@@ -437,6 +466,7 @@ namespace DatabaseConverter.Core
                                 changed = true;
                                 continue;
                             }
+                            throw new NotSupportedException($"{name} requires a single literal format and no locale override for {this.targetDbType}; rewrite explicitly.");
                         }
                     }
                 }
@@ -451,7 +481,8 @@ namespace DatabaseConverter.Core
         private static bool IsSingleQuoted(string text)
         {
             string value = text?.Trim();
-            return value != null && value.Length >= 2 && value[0] == '\'' && value[^1] == '\'';
+            return value != null && value.Length >= 2 && value[0] == '\'' && value[^1] == '\''
+                && SkipQuoted(value, 0) == value.Length;
         }
 
         private static string UnquoteSingleSqlString(string text)
@@ -515,7 +546,7 @@ namespace DatabaseConverter.Core
         {
             var parts = new List<DateFormatPart>();
             var literal = new System.Text.StringBuilder();
-            bool fill = false;
+
             int i = 0;
 
             while (i < format.Length)
@@ -561,7 +592,7 @@ namespace DatabaseConverter.Core
                         case "SS": kind = DateFormatPartKind.Second; length = 2; break;
                         case "AM":
                         case "PM": kind = DateFormatPartKind.AmPm; length = 2; break;
-                        case "FM": fill = true; length = 2; break;
+                        case "FM": return null; // Oracle FM toggles fill mode for all subsequent elements.
                     }
                 }
 
@@ -589,8 +620,7 @@ namespace DatabaseConverter.Core
                     literal.Clear();
                 }
 
-                parts.Add(new DateFormatPart { Kind = kind, NoLeadingZero = fill });
-                fill = false;
+                parts.Add(new DateFormatPart { Kind = kind });
                 i += length;
             }
 
@@ -612,10 +642,16 @@ namespace DatabaseConverter.Core
                     builder.Append("TO_CHAR(").Append(expression).Append(", '");
                     foreach (var part in parts)
                     {
+                        if (isOracle && part.NoLeadingZero) return null; // Oracle FM is stateful, unlike PostgreSQL FM.
                         switch (part.Kind)
                         {
                             case DateFormatPartKind.Literal:
-                                builder.Append(part.Text.Replace("'", "''"));
+                                // In TO_CHAR a source literal such as YYYY is itself a
+                                // formatting instruction unless enclosed in template quotes.
+                                if (part.Text.IndexOfAny(new[] { '"', '\\' }) >= 0) return null;
+                                string literal = part.Text.Replace("'", "''");
+                                if (literal.Any(char.IsLetterOrDigit)) builder.Append('"').Append(literal).Append('"');
+                                else builder.Append(literal);
                                 break;
                             case DateFormatPartKind.Year4: builder.Append("YYYY"); break;
                             case DateFormatPartKind.Year2: builder.Append("YY"); break;
@@ -673,7 +709,7 @@ namespace DatabaseConverter.Core
                                 builder.Append(part.Text.Replace("%", "%%").Replace("'", "''"));
                                 break;
                             case DateFormatPartKind.Year4: builder.Append("%Y"); break;
-                            case DateFormatPartKind.Year2: builder.Append("%y"); break;
+                            case DateFormatPartKind.Year2: return null; // SQLite has no %y; unsupported specifiers yield NULL.
                             case DateFormatPartKind.Month:
                                 if (part.NoLeadingZero) return null;
                                 builder.Append("%m");
@@ -687,13 +723,17 @@ namespace DatabaseConverter.Core
                             case DateFormatPartKind.Minute: builder.Append("%M"); break;
                             case DateFormatPartKind.Second: builder.Append("%S"); break;
                             case DateFormatPartKind.AmPm: builder.Append("%p"); break;
-                            case DateFormatPartKind.MicroSecond: builder.Append("%f"); break;
+                            case DateFormatPartKind.MicroSecond: return null; // SQLite %f means SS.SSS, not six microsecond digits.
                         }
                     }
                     return builder.Append("', ").Append(expression).Append(")").ToString();
 
                 case DatabaseType.SqlServer:
-                    builder.Append("FORMAT(").Append(expression).Append(", '");
+                    // SQL Server FORMAT uses .NET datetime format syntax. Escape all
+                    // literal metacharacters, retain Unicode, and fix culture (calendar
+                    // and date/time separators must not vary with the target session).
+                    builder.Append("FORMAT(").Append(expression).Append(", N'");
+                    int patternStart = builder.Length;
                     foreach (var part in parts)
                     {
                         switch (part.Kind)
@@ -701,12 +741,9 @@ namespace DatabaseConverter.Core
                             case DateFormatPartKind.Literal:
                                 foreach (char ch in part.Text)
                                 {
-                                    if (ch == '\'')
-                                        builder.Append("''");
-                                    else if ("yYmMdDhHsSfF".IndexOf(ch) >= 0)
-                                        builder.Append("''").Append(ch).Append("''");
-                                    else
-                                        builder.Append(ch);
+                                    if (char.IsLetter(ch) || ch is '\'' or '"' or '\\' or '%' or ':' or '/')
+                                        builder.Append('\\');
+                                    builder.Append(ch == '\'' ? "''" : ch.ToString());
                                 }
                                 break;
                             case DateFormatPartKind.Year4: builder.Append("yyyy"); break;
@@ -721,7 +758,10 @@ namespace DatabaseConverter.Core
                             case DateFormatPartKind.MicroSecond: builder.Append("ffffff"); break;
                         }
                     }
-                    return builder.Append("')").ToString();
+                    // A one-letter .NET pattern such as M or d would otherwise be
+                    // interpreted as a standard month/day or short-date format.
+                    if (builder.Length == patternStart + 1 && char.IsLetter(builder[patternStart])) builder.Insert(patternStart, '%');
+                    return builder.Append("', 'en-US')").ToString();
 
                 default:
                     return null;
@@ -861,22 +901,13 @@ namespace DatabaseConverter.Core
 
             if (sourceName == "STRING_AGG")
             {
-                List<string> args = SplitTopLevelCommas(inner);
+                // ORDER BY belongs to the aggregate, not to its argument list: it
+                // can contain commas of its own. Extract it before splitting args.
+                SplitTopLevelKeyword(inner, "ORDER BY", out string arguments, out orderBy);
+                List<string> args = SplitTopLevelCommas(arguments);
                 if (args.Count != 2) return null;
-
                 expression = args[0].Trim();
-                string second = args[1].Trim();
-
-                if (SplitTopLevelKeyword(second, "ORDER BY", out string before, out string after))
-                {
-                    delimiter = before.Trim();
-                    orderBy = after.Trim();
-                }
-                else
-                {
-                    delimiter = second;
-                    orderBy = withinOrder;
-                }
+                delimiter = args[1].Trim();
             }
             else if (sourceName == "GROUP_CONCAT")
             {
@@ -911,25 +942,72 @@ namespace DatabaseConverter.Core
             else
             {
                 List<string> args = SplitTopLevelCommas(inner);
-                if (args.Count != 2) return null;
-
+                if (args.Count < 1 || args.Count > 2) return null;
                 expression = args[0].Trim();
-                delimiter = args[1].Trim();
+                // Oracle LISTAGG's omitted delimiter is NULL (no separator).
+                delimiter = args.Count == 1 ? "''" : args[1].Trim();
                 orderBy = withinOrder;
             }
 
+            if (expression.StartsWith("DISTINCT", StringComparison.OrdinalIgnoreCase)
+                && (expression.Length == 8 || !IsWordChar(expression[8])))
+            {
+                distinct = true;
+                expression = expression.Substring(8).Trim();
+            }
+            if (expression.Length == 0 || SplitTopLevelCommas(expression).Count != 1) return null;
+            if (this.targetDbType == DatabaseType.MySql && !IsSingleQuoted(delimiter)) return null;
+            if (this.targetDbType == DatabaseType.Postgres && distinct && orderBy != null &&
+                SplitTopLevelCommas(orderBy).Any(o => !Regex.Replace(o.Trim(), @"\s+(ASC|DESC)$", "",
+                    RegexOptions.IgnoreCase | RegexOptions.CultureInvariant).Equals(expression, StringComparison.Ordinal)))
+                return null; // PostgreSQL requires DISTINCT ordering keys among the aggregate arguments.
+
+            if (orderBy != null)
+            {
+                orderBy = RewriteAggregateOrder(orderBy, distinct);
+                if (orderBy == null) return null;
+            }
             string orderSuffix = orderBy == null ? "" : " ORDER BY " + orderBy;
             string withinSuffix = orderBy == null ? "" : " WITHIN GROUP (ORDER BY " + orderBy + ")";
 
             return this.targetDbType switch
             {
                 DatabaseType.SqlServer => distinct ? null : $"STRING_AGG({expression}, {delimiter}){withinSuffix}",
-                DatabaseType.Postgres => $"STRING_AGG({(distinct ? "DISTINCT " : "")}{expression}, {delimiter}){orderSuffix}",
+                DatabaseType.Postgres => $"STRING_AGG({(distinct ? "DISTINCT " : "")}{expression}, {delimiter}{orderSuffix})",
                 DatabaseType.MySql => $"GROUP_CONCAT({(distinct ? "DISTINCT " : "")}{expression}{orderSuffix} SEPARATOR {delimiter})",
                 DatabaseType.Oracle => $"LISTAGG({(distinct ? "DISTINCT " : "")}{expression}, {delimiter}){withinSuffix}",
                 DatabaseType.Sqlite => distinct || orderBy != null ? null : $"GROUP_CONCAT({expression}, {delimiter})",
                 _ => null,
             };
+        }
+
+        private string RewriteAggregateOrder(string order, bool distinct)
+        {
+            var rendered = new List<string>();
+            bool sourceNullLow = this.sourceDbType == DatabaseType.MySql;
+            bool targetNullLow = this.targetDbType is DatabaseType.SqlServer or DatabaseType.MySql or DatabaseType.Sqlite;
+            foreach (string raw in SplitTopLevelCommas(order))
+            {
+                string key = raw.Trim();
+                var nulls = Regex.Match(key, @"\s+NULLS\s+(FIRST|LAST)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+                if (nulls.Success) key = key.Substring(0, nulls.Index).TrimEnd();
+                var direction = Regex.Match(key, @"\s+(ASC|DESC)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+                bool desc = direction.Success && direction.Groups[1].Value.Equals("DESC", StringComparison.OrdinalIgnoreCase);
+                string operand = direction.Success ? key.Substring(0, direction.Index).TrimEnd() : key;
+                if (operand.Length == 0 || Regex.IsMatch(operand, @"^[0-9]+$")) return null;
+                bool first = nulls.Success ? nulls.Groups[1].Value.Equals("FIRST", StringComparison.OrdinalIgnoreCase) : sourceNullLow != desc;
+                bool targetFirst = targetNullLow != desc;
+                if (first != targetFirst && targetNullLow)
+                {
+                    // MySQL and SQL Server don't implement NULLS FIRST/LAST. A stable
+                    // sort key may be used twice; don't duplicate a user's function call.
+                    if (!RepeatableOperand(operand) || distinct) return null;
+                    rendered.Add($"CASE WHEN {operand} IS NULL THEN {(first ? 0 : 1)} ELSE {(first ? 1 : 0)} END");
+                }
+                if (first != targetFirst && !targetNullLow) key += first ? " NULLS FIRST" : " NULLS LAST";
+                rendered.Add(key);
+            }
+            return string.Join(", ", rendered);
         }
 
         private static bool SplitTopLevelKeyword(string text, string keyword, out string before, out string after)

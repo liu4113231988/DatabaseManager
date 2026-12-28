@@ -301,16 +301,16 @@ namespace SqlAnalyser.Core
                     {
                         this.AppendLine($"WITH {withStatement.Name}");
 
-                        if (withStatement.Columns != null && withStatement.Columns.Count > 0)
-                        {
-                            this.AppendLine($"({string.Join(",", withStatement.Columns.Select(item => item))})");
-                        }
                     }
                     else
                     {
                         this.AppendLine($",{withStatement.Name}");
                     }
 
+                    if (withStatement.Columns != null && withStatement.Columns.Count > 0)
+                    {
+                        this.AppendLine($"({string.Join(",", withStatement.Columns.Select(item => item))})");
+                    }
                     this.AppendLine("AS(");
 
                     this.AppendChildStatements(withStatement.SelectStatements, false);
@@ -374,12 +374,14 @@ namespace SqlAnalyser.Core
 
             if (select.TopInfo != null)
             {
+                if (select.TopInfo.IsPercent)
+                    throw new NotSupportedException("SQL Server TOP PERCENT cannot be translated to an absolute row limit; rewrite the percentage selection explicitly.");
                 this.AppendLine($"LIMIT 0,{select.TopInfo.TopCount}");
             }
 
             if (select.LimitInfo != null)
             {
-                this.AppendLine($"LIMIT {select.LimitInfo.StartRowIndex?.Symbol ?? "0"},{select.LimitInfo.RowCount}");
+                this.AppendLine($"LIMIT {select.LimitInfo.StartRowIndex?.Symbol ?? "0"},{select.LimitInfo.RowCount?.Symbol ?? "-1"}");
             }
 
             if (isCreateTemporaryTable)

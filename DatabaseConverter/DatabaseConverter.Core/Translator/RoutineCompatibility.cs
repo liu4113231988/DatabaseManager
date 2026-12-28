@@ -333,7 +333,7 @@ namespace DatabaseConverter.Core
                     throw new NotSupportedException("A SQL Server scalar function cannot print messages (PRINT is not allowed inside a user-defined function); move the notice to the caller or to a procedure.");
 
                 if (target == DatabaseType.MySql && routine.Statements.Any(PrintsMessage))
-                    throw new NotSupportedException("A MySQL stored function cannot emit messages (SELECT is not allowed inside a stored function); move the notice to the caller or to a procedure.");
+                    throw new NotSupportedException("A MySQL stored function cannot emit messages reliably (RETURN clears its diagnostics); move the notice to the caller or to a procedure.");
 
                 // SQL Server 要求标量函数的最后一条语句字面上就是 RETURN（Msg 455），
                 // 它不做控制流分析：IF / CASE 分支里的 RETURN 不算数。
@@ -357,6 +357,24 @@ namespace DatabaseConverter.Core
                     if (target == DatabaseType.SqlServer && statement is CaseStatement @case
                         && @case.Items[^1].Type != IfStatementType.ELSE)
                         throw Unsupported("A CASE statement without ELSE raises CASE_NOT_FOUND when no branch matches. Add an explicit ELSE branch before converting to SQL Server.");
+
+                    if (statement is PrintStatement { Level: not null } notice && target == DatabaseType.MySql)
+                    {
+                        // SIGNAL MESSAGE_TEXT is limited to 128 characters. A longer or unbounded
+                        // message must never turn a non-fatal notice into a runtime error.
+                        long width = 0;
+                        foreach (var (literal, argument) in notice.FormatParts)
+                        {
+                            if (literal?.Any(char.IsSurrogate) == true)
+                                throw Unsupported("MySQL diagnostic MESSAGE_TEXT uses utf8mb3; a supplementary Unicode character cannot be represented without changing the message.");
+                            int? bound = argument == null
+                                ? literal[1..^1].Replace("''", "'").Length
+                                : GetIntegralMessageWidth(routine, argument.Symbol);
+                            if (bound == null || (width += bound.Value) > 128)
+                                throw Unsupported("MySQL diagnostic MESSAGE_TEXT has a 128-character limit. The message exceeds it or an argument has no proven length bound; shorten it or explicitly redesign the diagnostic. A SELECT would add a result set.");
+                        }
+                        notice.MessageVariableName = GetGeneratedVariableName(definition, "__dbm_notice_", ref messageIndex);
+                    }
 
                     if (statement is RaiseErrorStatement raise)
                         raise.MessageVariableName = GetGeneratedVariableName(definition, "__dbm_raise_", ref messageIndex);
@@ -1583,7 +1601,7 @@ namespace DatabaseConverter.Core
 
             if (!usingMessageExpression && (HasTopLevelComma(message) || message.Contains('%')))
             {
-                List<(string Literal, TokenInfo Argument)> parts = ParseFormattedRaise(routine, message, messageOffset, raiseName);
+                List<(string Literal, TokenInfo Argument)> parts = ParseFormattedRaise(routine, message, messageOffset, raiseName, isNotice);
 
                 if (isNotice)
                     target.Add(new PrintStatement { Level = word.ToUpperInvariant(), FormatParts = parts });
@@ -1593,25 +1611,89 @@ namespace DatabaseConverter.Core
                 return;
             }
 
+            if (isNotice)
+            {
+                var parts = new List<(string Literal, TokenInfo Argument)>();
+                bool strict = false;
+
+                if (!usingMessageExpression)
+                {
+                    // Even plain messages are target literals (Unicode on SQL Server,
+                    // independent of NO_BACKSLASH_ESCAPES on MySQL).
+                    string literal = message.Trim();
+                    if (!IsPlainMessageLiteral(literal))
+                        throw Unsupported($"{raiseName} requires a plain single-quoted message.");
+                    parts.Add((literal, null));
+                }
+                else
+                {
+                    // Only literal text and named integer parameters have a common, proven
+                    // textual and NULL contract across all targets. Never guess the meaning
+                    // of '+' or accidentally turn a nullable expression into an empty string.
+                    int pos = 0;
+                    while (true)
+                    {
+                        pos = SkipTrivia(message, pos);
+                        if (pos >= message.Length) throw Unsupported("Incomplete USING MESSAGE expression.");
+                        if (message[pos] == '\'')
+                        {
+                            int end = SkipQuoted(message, pos);
+                            string literal = message[pos..end];
+                            if (!IsPlainMessageLiteral(literal)) throw Unsupported("Invalid USING MESSAGE literal.");
+                            parts.Add((literal, null));
+                            pos = end;
+                        }
+                        else
+                        {
+                            int end = pos;
+                            while (end < message.Length && IsWordChar(message[end])) end++;
+                            string operand = message[pos..end];
+                            if (GetIntegralMessageWidth(routine, operand) == null)
+                                throw Unsupported("A computed USING MESSAGE needs explicit target handling of text conversion and NULL. Supported operands are string literals and named integer input parameters joined by ||.");
+                            parts.Add((null, TranslateExpression(routine, operand, messageOffset + pos)));
+                            strict = true;
+                            pos = end;
+                        }
+
+                        pos = SkipTrivia(message, pos);
+                        if (pos == message.Length) break;
+                        if (!message.AsSpan(pos).StartsWith("||", StringComparison.Ordinal))
+                            throw Unsupported("A computed USING MESSAGE needs explicit target handling of text conversion and NULL. Only || between supported operands is portable.");
+                        pos += 2;
+                    }
+                }
+                target.Add(new PrintStatement { Level = word.ToUpperInvariant(), FormatParts = parts, RequireNonNullArguments = strict });
+                return;
+            }
+
             string text = message.Trim();
             TokenInfo content = TranslateExpression(routine, text,
                 messageOffset + (message.Length - message.TrimStart().Length));
 
-            if (isNotice)
+            target.Add(new RaiseErrorStatement { Content = content });
+        }
+
+        private static bool IsPlainMessageLiteral(string value) =>
+            value.Length >= 2 && value[0] == '\'' && value[^1] == '\'' && SkipQuoted(value, 0) == value.Length;
+
+        private static int? GetIntegralMessageWidth(RoutineScript routine, string name)
+        {
+            var parameter = routine.Parameters.FirstOrDefault(p =>
+                string.Equals(p.Name?.Symbol, name, StringComparison.OrdinalIgnoreCase));
+            return parameter?.DataType?.Symbol?.Trim().ToUpperInvariant() switch
             {
-                target.Add(new PrintStatement { Level = word.ToUpperInvariant(), Content = content });
-            }
-            else
-            {
-                target.Add(new RaiseErrorStatement { Content = content });
-            }
+                "SMALLINT" or "INT2" => 6, // -32768 and <NULL> both fit
+                "INTEGER" or "INT" or "INT4" => 11,
+                "BIGINT" or "INT8" => 20,
+                _ => null
+            };
         }
 
         /// <summary>
         /// Keep literals separate from parsed argument tokens until the target writer can
         /// render PostgreSQL's literal &lt;NULL&gt; without losing data or evaluating an argument twice.
         /// </summary>
-        private static List<(string Literal, TokenInfo Argument)> ParseFormattedRaise(RoutineScript routine, string message, int messageOffset, string raiseName)
+        private static List<(string Literal, TokenInfo Argument)> ParseFormattedRaise(RoutineScript routine, string message, int messageOffset, string raiseName, bool isNotice)
         {
             List<(string Text, int Start)> arguments = SplitTopLevelCommas(message);
             string format = arguments[0].Text.Trim();
@@ -1662,7 +1744,14 @@ namespace DatabaseConverter.Core
 
                     var rawArg = arguments[argumentIndex];
                     int argumentOffset = messageOffset + rawArg.Start + rawArg.Text.Length - rawArg.Text.TrimStart().Length;
-                    parts.Add((null, TranslateExpression(routine, argument, argumentOffset)));
+                    // These constant arguments need neither an implicit character-set conversion
+                    // nor a runtime length guess. In particular, an empty string is not <NULL>.
+                    if (isNotice && IsPlainMessageLiteral(argument))
+                        parts.Add((argument, null));
+                    else if (isNotice && argument.Equals("NULL", StringComparison.OrdinalIgnoreCase))
+                        parts.Add(("'<NULL>'", null));
+                    else
+                        parts.Add((null, TranslateExpression(routine, argument, argumentOffset)));
                     placeholders++;
                     i++;
                     continue;

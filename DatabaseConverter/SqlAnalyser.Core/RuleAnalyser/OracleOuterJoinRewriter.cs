@@ -34,6 +34,7 @@ namespace SqlAnalyser.Core
             public string RawText;
             public string Key;
             public string DisplayName;
+            public bool IsSimpleNamedTable;
         }
 
         private sealed class OuterPredicate
@@ -191,7 +192,15 @@ namespace SqlAnalyser.Core
                         "Oracle outer join (+) references a FROM item without a usable table alias; add an alias and rewrite the query with ANSI LEFT/RIGHT JOIN ... ON (...).");
                 }
 
-                var table = new FromTable { Index = i, RawText = rawText, Key = key, DisplayName = key };
+                // Reordering named base tables is safe for explicit projections. Derived/lateral
+                // expressions and special FROM modifiers can depend on the original scope.
+                string nameText = (aux.table_ref_aux_internal() as Table_ref_aux_internal_oneContext)
+                    ?.dml_table_expression_clause()?.tableview_name()?.GetText();
+                var table = new FromTable
+                {
+                    Index = i, RawText = rawText, Key = key, DisplayName = key,
+                    IsSimpleNamedTable = nameText != null && tableRef.GetText() == nameText + aliasText
+                };
 
                 if (tableIndex.TryGetValue(key, out int existing))
                 {
@@ -304,52 +313,70 @@ namespace SqlAnalyser.Core
             for (int i = 0; i < plans.Length; i++)
                 plans[i] = new JoinPlan();
 
-            foreach (var group in outerPredicates.GroupBy(item => item.MarkedTable))
+            var dependencies = new Dictionary<int, HashSet<int>>();
+            var predicatesByTable = outerPredicates.GroupBy(item => item.MarkedTable)
+                .ToDictionary(group => group.Key, group => group.ToList());
+            foreach (var pair in predicatesByTable)
             {
-                int marked = group.Key;
-                var joinPredicates = group.Where(item => item.References.Count > 0).ToList();
-
-                if (joinPredicates.Count == 0)
+                int marked = pair.Key;
+                var references = pair.Value.SelectMany(item => item.References).ToHashSet();
+                if (references.Count == 0)
                 {
                     throw new NotSupportedException(
                         $"Oracle outer join (+) filter on table '{tables[marked].DisplayName}' has no join predicate to a preserved table; add the join condition or rewrite the query with ANSI LEFT/RIGHT JOIN ... ON (...).");
                 }
+                dependencies.Add(marked, references);
+            }
 
-                var references = joinPredicates.SelectMany(item => item.References).Distinct().ToList();
-                bool allBefore = references.All(index => index < marked);
-                bool allAfter = references.All(index => index > marked);
-
-                if (allBefore)
+            // A RIGHT JOIN null-extends its ENTIRE left operand, not just the marked
+            // table. Only the first binary join can safely be reversed in-place.
+            // A(+) = C AND B(+) = C must never become (A CROSS JOIN B) RIGHT JOIN C.
+            bool reverseFirst = dependencies.TryGetValue(0, out var firstDeps)
+                && firstDeps.SetEquals(new[] { 1 }) && !dependencies.ContainsKey(1);
+            bool preserveOrder = dependencies.All(pair =>
+                (reverseFirst && pair.Key == 0) || pair.Value.All(index => index < pair.Key));
+            var order = new List<int>();
+            if (preserveOrder)
+            {
+                order.AddRange(tables.Select(table => table.Index));
+                foreach (var pair in predicatesByTable)
                 {
-                    AssignPlan(plans, marked, JoinKind.Left, group);
+                    if (pair.Key == 0)
+                        AssignPlan(plans, 1, JoinKind.Right, pair.Value);
+                    else
+                        AssignPlan(plans, pair.Key, JoinKind.Left, pair.Value);
                 }
-                else if (allAfter)
-                {
-                    if (references.Count != 1)
-                    {
-                        throw new NotSupportedException(
-                            $"Oracle outer join (+) on table '{tables[marked].DisplayName}' is outer-joined to multiple tables; rewrite the query with explicit ANSI LEFT/RIGHT JOIN ... ON (...) clauses.");
-                    }
-
-                    AssignPlan(plans, references[0], JoinKind.Right, group);
-                }
-                else
-                {
+            }
+            else
+            {
+                // Preserve the SELECT * column order. Without a catalog there is no
+                // safe explicit projection; do not silently reorder wildcard columns.
+                if (block.selected_list()?.GetText() == "*" || tables.Any(table => !table.IsSimpleNamedTable))
                     throw new NotSupportedException(
-                        $"Oracle outer join (+) on table '{tables[marked].DisplayName}' mixes tables declared before and after it; rewrite the query with explicit ANSI LEFT/RIGHT JOIN ... ON (...) clauses.");
+                        "Oracle outer join (+) needs to reorder the FROM tables. Use an explicit column list and simple named tables or rewrite using explicit ANSI JOINs.");
+
+                var emitted = new HashSet<int>();
+                while (order.Count < tables.Count)
+                {
+                    var next = tables.FirstOrDefault(table => !emitted.Contains(table.Index)
+                        && (!dependencies.TryGetValue(table.Index, out var required) || required.IsSubsetOf(emitted)));
+                    if (next == null)
+                        throw new NotSupportedException(
+                            "Oracle outer join (+) has cyclic table dependencies; rewrite the query with explicit ANSI JOINs.");
+
+                    order.Add(next.Index);
+                    emitted.Add(next.Index);
+                    if (predicatesByTable.TryGetValue(next.Index, out var conditions))
+                        AssignPlan(plans, next.Index, JoinKind.Left, conditions);
                 }
             }
 
-            var fromParts = new List<string> { tables[0].RawText };
-
-            for (int i = 1; i < tables.Count; i++)
+            var fromParts = new List<string> { tables[order[0]].RawText };
+            foreach (int i in order.Skip(1))
             {
                 var plan = plans[i];
-
                 if (plan.Kind == JoinKind.None)
-                {
                     fromParts.Add($"CROSS JOIN {tables[i].RawText}");
-                }
                 else
                 {
                     string keyword = plan.Kind == JoinKind.Left ? "LEFT JOIN" : "RIGHT JOIN";
@@ -583,9 +610,11 @@ namespace SqlAnalyser.Core
                 builder.Append(content, start + position, range.Start - position);
                 position = range.End;
 
-                // "b.id (+) = a.id" 去掉 "(+)" 后不要把空格留在列名后面。
-                while (builder.Length > 0 && builder[builder.Length - 1] == ' ')
-                    builder.Length--;
+                // The marker itself is a token separator: b.id(+)IS NULL must not
+                // become b.idIS NULL. Existing whitespace and punctuation stay intact.
+                if (start + position <= stop && char.IsLetterOrDigit(content[start + position])
+                    && builder.Length > 0 && !char.IsWhiteSpace(builder[builder.Length - 1]))
+                    builder.Append(' ');
             }
 
             builder.Append(content, start + position, (stop - start + 1) - position);

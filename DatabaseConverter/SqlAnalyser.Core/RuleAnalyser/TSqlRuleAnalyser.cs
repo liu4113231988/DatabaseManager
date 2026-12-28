@@ -1538,7 +1538,11 @@ namespace SqlAnalyser.Core
                 }
                 else if (child is Top_clauseContext top)
                 {
+                    if (top.top_percent() != null)
+                        throw new NotSupportedException("SQL Server TOP PERCENT cannot be translated to an absolute row limit; rewrite the percentage selection explicitly.");
                     var topCount = top.top_count();
+                    if (topCount == null)
+                        throw new NotSupportedException("The SQL Server TOP expression could not be parsed.");
 
                     statement.TopInfo = new SelectTopInfo();
                     statement.TopInfo.TopCount = new TokenInfo(topCount);
@@ -1557,7 +1561,7 @@ namespace SqlAnalyser.Core
                         statement.TopInfo.TopCount.Type = TokenType.VariableName;
                     }
 
-                    statement.TopInfo.IsPercent = node.select_list().select_list_elem().Any(item => item.children.Any(t => t?.GetText()?.ToUpper() == "PERCENT"));
+                    statement.TopInfo.IsPercent = top.children.Any(item => item.GetText().Equals("PERCENT", StringComparison.OrdinalIgnoreCase));
                 }
             }
 

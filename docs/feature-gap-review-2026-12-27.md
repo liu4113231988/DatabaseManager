@@ -215,3 +215,12 @@
 - 首次发行 Linux 包级 P0 冒烟发现 SQL Server 分区目录模拟数据仍为旧 sys.types 列且 SQLite 无法执行 T-SQL 转换表达式。改用直接读取 sql_variant 的 provider-specific typed mapper（decimal(38) 精度、NULL、100ns 时间、时区、二进制与不受区域设置影响的数值），同步升级 P0 模拟目录，保留实际元数据读取路径与 AOT 行映射校验；使用独立重试标记重新执行正式发布门槛。
 
 以上不意味着所有真实商业数据库、复杂转换或 UI 现场验收均完成；未验收边界依旧保留。
+
+## 2026-12-28 v1.5.3 发布前复审
+
+以 v1.5.2 至 master 46980f2 的 10 个提交、24 个文件为范围。使用三个 GPT-6.2-Astra 原生子代理分工复审函数/聚合/日期格式、Oracle 外连接/Unicode 坐标、例程消息；主验收另覆盖分页、CTE 与残留语法。优先修复会静默改变业务数据或结果集的问题，不把不支持的转换标记为完成。
+
+- SQLite 与 PostgreSQL 17.12 实际回放了多表外连接的行数及 NULL 扩展、字符串聚合与日期格式、DECODE 等价比较；SQLite 真实执行多 CTE 列别名及分页。
+- PostgreSQL 17.12 与 MySQL 8.4.7 隔离实例实际执行并比较例程消息、NULL、Unicode BMP、引号、反斜线和严格 SQL 模式。SQL Server、Oracle 仍为生成/拒绝级验证；KingbaseES、达梦真实实例及生产流程不在本轮测试范围。
+- 上一轮 Linux CI #229 因分号换行断言失败，后续未执行；修复断言并要求完整回归和正式发行门禁通过，不能只依据 Windows 编译成功发布。
+- 集成 AppCore Release 构建成功（0 警告、0 错误），真实 SQLite + PostgreSQL 17.12 全量回归末行 All regression checks passed（包括 P0/P2、迁移守卫、定时迁移/同步等）。此项不等同商业数据库或现场 GUI 的全面验收。

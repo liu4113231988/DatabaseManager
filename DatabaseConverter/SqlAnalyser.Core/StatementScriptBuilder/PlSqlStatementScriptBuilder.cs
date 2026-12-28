@@ -499,7 +499,11 @@ namespace SqlAnalyser.Core
             else if (statement is PrintStatement print)
             {
                 if (print.FormatParts != null)
+                {
+                    if (GetNullMessageCondition(print) is string missing)
+                        this.AppendLine($"IF {missing} THEN RAISE_APPLICATION_ERROR(-20000, 'RAISE statement option cannot be null'); END IF;");
                     this.PrintMessage(GetPrintMessage(print, arg => $"NVL(CONCAT('', {arg}), '<NULL>')"));
+                }
                 else
                     this.PrintMessage(ReplaceOutsideStringLiterals(print.Content.Symbol?.ToString(), "+", "||"));
             }
@@ -810,16 +814,16 @@ namespace SqlAnalyser.Core
                     {
                         this.AppendLine($"WITH {withStatement.Name}");
 
-                        if (withStatement.Columns != null && withStatement.Columns.Count > 0)
-                        {
-                            this.AppendLine($"({string.Join(",", withStatement.Columns.Select(item => item))})");
-                        }
                     }
                     else
                     {
                         this.AppendLine($",{withStatement.Name}");
                     }
 
+                    if (withStatement.Columns != null && withStatement.Columns.Count > 0)
+                    {
+                        this.AppendLine($"({string.Join(",", withStatement.Columns.Select(item => item))})");
+                    }
                     this.AppendLine("AS(");
 
                     this.AppendChildStatements(withStatement.SelectStatements, false);
@@ -884,12 +888,16 @@ namespace SqlAnalyser.Core
 
             if (select.TopInfo != null)
             {
+                if (select.TopInfo.IsPercent)
+                    throw new NotSupportedException("SQL Server TOP PERCENT cannot be translated to an absolute row limit; rewrite the percentage selection explicitly.");
                 this.AppendLine($"FETCH NEXT {select.TopInfo.TopCount} ROWS ONLY");
             }
 
             if (select.LimitInfo != null)
             {
-                this.AppendLine($"OFFSET {select.LimitInfo.StartRowIndex?.Symbol ?? "0"} ROWS FETCH NEXT {select.LimitInfo.RowCount} ROWS ONLY");
+                this.AppendLine(select.LimitInfo.RowCount == null
+                    ? $"OFFSET {select.LimitInfo.StartRowIndex?.Symbol ?? "0"} ROWS"
+                    : $"OFFSET {select.LimitInfo.StartRowIndex?.Symbol ?? "0"} ROWS FETCH NEXT {select.LimitInfo.RowCount} ROWS ONLY");
             }
 
             if (isCreateTemporaryTable)

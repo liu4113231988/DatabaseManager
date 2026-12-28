@@ -116,7 +116,7 @@ PostgreSQL 预览会只读检查目标表、视图和序列重名，并在日志
 | `RAISE EXCEPTION USING MESSAGE = <表达式>` | 支持。SQL Server 和 MySQL 先把表达式求值到局部变量，再将变量传给 `THROW` 或 `SIGNAL`。其它 `USING` 选项（`ERRCODE` / `DETAIL` / `HINT` / `COLUMN`）没有跨方言对应物，拒绝。 |
 | `RAISE EXCEPTION '<格式>', 参数...` | 支持。格式串与参数拼成二元嵌套的 `CONCAT(...)` 消息表达式（Oracle `CONCAT` 只接受两个参数），`%%` 还原为字面量 `%`；占位符数量必须与参数数量一致，否则拒绝。参数里的 `::` 先归一化为 `CAST` 再映射目标类型；NULL 格式参数按 PostgreSQL 的 `<NULL>` 提示处理，保留空字符串和 Unicode，不让 MySQL SIGNAL 产生 NULL 消息。 |
 | 目标为 SQL Server 的**标量函数**里 `RAISE` | 拒绝。需把校验移到调用方或过程。Oracle / MySQL / PostgreSQL 的函数里正常转换。 |
-| `RAISE NOTICE` / `WARNING` / `INFO` | 支持。不中断例程，按目标输出消息：PostgreSQL 保留 `RAISE <level>`，Oracle 输出 `DBMS_OUTPUT.PUT_LINE`，SQL Server 输出 `PRINT`，MySQL 输出 `SELECT`（会多返回一个结果集）。字面量、`USING MESSAGE = <表达式>` 与格式参数（拼成 `CONCAT`）同样支持；目标为 SQL Server / MySQL 的标量函数时拒绝（T-SQL 函数不允许 `PRINT`，MySQL 存储函数不能返回结果集），请把校验移到调用方或过程。 |
+| `RAISE NOTICE` / `WARNING` / `INFO` | PostgreSQL 保留原级别；Oracle 输出 `DBMS_OUTPUT.PUT_LINE`，SQL Server 输出 Unicode `PRINT`；MySQL 过程用 SQLSTATE `01000` 警告，不会增加结果集。诊断通道按目标配置显示，严重性及可见范围不保证与源端完全一致。支持普通字面量和格式串；MySQL 的 `MESSAGE_TEXT` 只支持 utf8mb3、最多 128 字符，格式参数接受字面文本、NULL 和可静态证明长度的整数输入参数，超界或不可证明则拒绝。非致命消息的 `USING MESSAGE` 支持字面量、整数入参及其 `||` 拼接，NULL 入参会报错，而格式参数 NULL 显示为 `<NULL>`。复杂表达式不猜测隐式转换。SQL Server / MySQL 标量函数中的客户端消息不转换。 |
 | `RAISE LOG` / `DEBUG`、裸 `RAISE`、`RAISE ... SQLSTATE` | 拒绝。`LOG` / `DEBUG` 只写 PostgreSQL 服务器日志，各目标没有等价的客户端消息通道；裸 `RAISE` 重抛当前异常，语句里没有消息；错误码没有可移植语义。 |
 | `BEGIN ... EXCEPTION WHEN OTHERS THEN ... END`（例程最外层） | PostgreSQL 目标支持，保留该块的自动回滚。空处理器按目标补 `NULL;` / `DO 0;` / `DECLARE @__dbm_noop bit;`。 |
 | 目标为 Oracle / SQL Server / MySQL 的异常块 | 拒绝。Oracle 和 SQL Server 的处理器不会自动回滚整个受保护块。MySQL 的 `DECLARE ... HANDLER` 必须声明在块首，当前生成器无法保持其位置和回滚语义。 |
@@ -168,3 +168,10 @@ PostgreSQL 预览会只读检查目标表、视图和序列重名，并在日志
 ### 2026-12-28 发布验收
 - Oracle 裸 `CURRENT_DATE` / `SYSDATE` 的时间语义保留时分秒；引号标识符及字符串中关键字不作为函数/残留语法处理。无法可靠转换的数字日期偏移明确拒绝，不生成无效目标 SQL。
 - PostgreSQL 17.12 / SQLite 实际执行了新生成视图；SQL Server、Oracle、MySQL 本轮仍为生成级检查，未将未验证语义标记为实例验收。
+
+### 2026-12-28 v1.5.3 独立复审
+
+- 多个 CTE 的显式列清单逐项保留；仅 OFFSET、无行数 FETCH 的默认 1、TOP PERCENT 与 LIMIT 0 边界分别处理或拒绝；递归/物化 CTE、非 SELECT CTE 正文、派生表显式列别名和不支持的排序操作明确拒绝。PostgreSQL/Oracle 转 SQLite 时排序显式保留源库默认 NULL 顺序；SQL Server/MySQL 不支持显式 NULLS FIRST/LAST，需要目标专用排序表达式。对于普通跨库排序仍须核对各库默认 NULL 排序及排序规则。
+- Oracle (+) 改写防止把无关前置表与可空表一起变为 NULL；多可空表依赖无法保持时显式拒绝。解析器补充平面 Unicode 坐标归一，避免后续语句字符串、列名和运算符被截断。
+- DECODE 不忽略 NULL 等价关系；复杂/可能重复求值表达式仅在能证明安全的情况下映射。聚合排序位置及默认 NULL 排序按目标方言处理，复杂动态参数和不可保真的日期格式显式拒绝。
+- 例程非致命消息不能额外产生业务行集。MySQL 使用有界 SQLSTATE 01000，并检查 MESSAGE_TEXT 的字符集/长度；无法可靠转换为消息通道的来源形态明确拒绝。隔离 PostgreSQL 17.12 与 MySQL 8.4.7 实际运行消息例程对照，含 NULL、Unicode BMP 字符、引号、反斜线、严格模式和 NO_BACKSLASH_ESCAPES；SQL Server/Oracle 仍为生成级。MySQL SIGNAL 的补充平面字符需拒绝，真实引擎返回转换错误。

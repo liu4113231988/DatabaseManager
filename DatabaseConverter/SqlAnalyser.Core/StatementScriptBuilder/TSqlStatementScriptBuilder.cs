@@ -438,7 +438,11 @@ namespace SqlAnalyser.Core
             else if (statement is PrintStatement print)
             {
                 if (print.FormatParts != null)
+                {
+                    if (GetNullMessageCondition(print) is string missing)
+                        this.AppendLine($"IF {missing} BEGIN ;THROW 50000, N'RAISE statement option cannot be null', 1; END;");
                     this.AppendLine($"PRINT {GetPrintMessage(print, arg => $"ISNULL(CONVERT(nvarchar(max), {arg}), N'<NULL>')", "N")};");
+                }
                 else
                     this.AppendLine($"PRINT {ReplaceOutsideStringLiterals(print.Content.Symbol, "||", "+")};");
             }
@@ -653,16 +657,16 @@ namespace SqlAnalyser.Core
                     {
                         this.AppendLine($"WITH {withStatement.Name}");
 
-                        if (withStatement.Columns != null && withStatement.Columns.Count > 0)
-                        {
-                            this.AppendLine($"({string.Join(",", withStatement.Columns.Select(item => item))})");
-                        }
                     }
                     else
                     {
                         this.AppendLine($",{withStatement.Name}");
                     }
 
+                    if (withStatement.Columns != null && withStatement.Columns.Count > 0)
+                    {
+                        this.AppendLine($"({string.Join(",", withStatement.Columns.Select(item => item))})");
+                    }
                     this.AppendLine("AS(");
 
                     this.AppendChildStatements(withStatement.SelectStatements, false);
@@ -734,7 +738,11 @@ namespace SqlAnalyser.Core
                     }
 
                     //NOTE: "OFFSET X ROWS FETCH NEXT Y ROWS ONLY" only available for SQLServer 2012 and above.
-                    this.AppendLine($"OFFSET {select.LimitInfo.StartRowIndex?.Symbol ?? "0"} ROWS FETCH NEXT {select.LimitInfo.RowCount} ROWS ONLY");
+                    if (select.LimitInfo.RowCount?.Symbol == "0")
+                        throw new NotSupportedException("LIMIT 0 has no equivalent FETCH NEXT 0 in SQL Server; rewrite the query using an explicit empty result.");
+                    this.AppendLine(select.LimitInfo.RowCount == null
+                        ? $"OFFSET {select.LimitInfo.StartRowIndex?.Symbol ?? "0"} ROWS"
+                        : $"OFFSET {select.LimitInfo.StartRowIndex?.Symbol ?? "0"} ROWS FETCH NEXT {select.LimitInfo.RowCount} ROWS ONLY");
                 }
             }
 

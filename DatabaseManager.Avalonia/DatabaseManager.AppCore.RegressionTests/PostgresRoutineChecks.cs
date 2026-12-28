@@ -529,23 +529,51 @@ internal static class PostgresRoutineChecks
             """;
         string noticeSqlServer = Translate<Procedure>(DatabaseType.Postgres, DatabaseType.SqlServer, notice);
         Assert(noticeSqlServer.Contains("PRINT CONCAT(N'checking ', ISNULL(CONVERT(nvarchar(max), @p_id), N'<NULL>'));", StringComparison.OrdinalIgnoreCase)
-               && noticeSqlServer.Contains("PRINT 'plain';", StringComparison.OrdinalIgnoreCase)
-               && noticeSqlServer.Contains("PRINT 'value ' + @p_id;", StringComparison.OrdinalIgnoreCase)
-               && !noticeSqlServer.Contains("THROW", StringComparison.OrdinalIgnoreCase),
+               && noticeSqlServer.Contains("PRINT N'plain';", StringComparison.OrdinalIgnoreCase)
+               && noticeSqlServer.Contains("PRINT CONCAT(N'value ', ISNULL(CONVERT(nvarchar(max), @p_id), N'<NULL>'));", StringComparison.OrdinalIgnoreCase)
+               && noticeSqlServer.Contains("IF @p_id IS NULL BEGIN ;THROW", StringComparison.OrdinalIgnoreCase),
             "T-SQL 应把非致命 RAISE 转成 PRINT：" + noticeSqlServer);
 
         string noticeOracle = Translate<Procedure>(DatabaseType.Postgres, DatabaseType.Oracle, notice);
         Assert(noticeOracle.Contains("DBMS_OUTPUT.PUT_LINE(CONCAT('checking ', NVL(CONCAT('', p_id), '<NULL>')));", StringComparison.OrdinalIgnoreCase)
                && noticeOracle.Contains("DBMS_OUTPUT.PUT_LINE('plain');", StringComparison.OrdinalIgnoreCase)
-               && noticeOracle.Contains("DBMS_OUTPUT.PUT_LINE('value ' || p_id);", StringComparison.OrdinalIgnoreCase),
+               && noticeOracle.Contains("DBMS_OUTPUT.PUT_LINE(CONCAT('value ', NVL(CONCAT('', p_id), '<NULL>')));", StringComparison.OrdinalIgnoreCase)
+               && noticeOracle.Contains("IF p_id IS NULL THEN RAISE_APPLICATION_ERROR", StringComparison.OrdinalIgnoreCase),
             "Oracle 应输出 DBMS_OUTPUT 消息：" + noticeOracle);
 
         string noticeMySql = Translate<Procedure>(DatabaseType.Postgres, DatabaseType.MySql, notice);
-        Assert(noticeMySql.Contains("SELECT CONCAT('checking ', IFNULL(CAST(p_id AS CHAR), '<NULL>'));", StringComparison.OrdinalIgnoreCase)
-               && noticeMySql.Contains("SELECT 'plain';", StringComparison.OrdinalIgnoreCase)
-               && Regex.IsMatch(noticeMySql, @"SELECT CONCAT\('value '\s*,\s*p_id\);", RegexOptions.IgnoreCase)
-               && !noticeMySql.Contains("SIGNAL", StringComparison.OrdinalIgnoreCase),
-            "MySQL 应输出 SELECT 消息而不是 SIGNAL：" + noticeMySql);
+        Assert(noticeMySql.Contains("SET __dbm_notice_1 = CONCAT('checking ', IFNULL(CAST(p_id AS CHAR), '<NULL>'));", StringComparison.OrdinalIgnoreCase)
+               && noticeMySql.Contains("SET __dbm_notice_2 = 'plain';", StringComparison.OrdinalIgnoreCase)
+               && Regex.Matches(noticeMySql, "SIGNAL SQLSTATE '01000'").Count == 3
+               && noticeMySql.Contains("IF p_id IS NULL THEN SIGNAL SQLSTATE '22004'", StringComparison.OrdinalIgnoreCase)
+               && !Regex.IsMatch(noticeMySql, @"\bSELECT\b", RegexOptions.IgnoreCase),
+            "MySQL 消息不能变成业务结果集；格式参数 NULL 打印 <NULL>，USING MESSAGE 的 NULL 必须报错：" + noticeMySql);
+
+        const string prefix = "CREATE OR REPLACE PROCEDURE public.p_notice(p_id integer, p_text text) AS $b$ BEGIN ";
+        const string suffix = "; END; $b$ LANGUAGE plpgsql;";
+        string chinese = Translate<Procedure>(DatabaseType.Postgres, DatabaseType.SqlServer,
+            prefix + "RAISE NOTICE '中文提示'" + suffix);
+        Assert(chinese.Contains("PRINT N'中文提示'"), chinese);
+        string path = Translate<Procedure>(DatabaseType.Postgres, DatabaseType.MySql,
+            prefix + @"RAISE NOTICE 'C:\temp\x'" + suffix);
+        Assert(path.Contains("CONVERT(X'433A5C74656D705C78' USING utf8mb4)"), path);
+        _ = Translate<Procedure>(DatabaseType.Postgres, DatabaseType.MySql,
+            prefix + "RAISE WARNING '" + new string('x', 117) + "%', p_id" + suffix);
+        AssertRejected<Procedure>(DatabaseType.Postgres, DatabaseType.MySql,
+            prefix + "RAISE WARNING '" + new string('x', 118) + "%', p_id" + suffix, "128-character");
+        AssertRejected<Procedure>(DatabaseType.Postgres, DatabaseType.MySql,
+            prefix + "RAISE INFO '%', p_text" + suffix, "128-character");
+        string constants = Translate<Procedure>(DatabaseType.Postgres, DatabaseType.MySql,
+            prefix + "RAISE INFO '% / % / %', '', NULL, '中文'" + suffix);
+        Assert(constants.Contains("'<NULL>'") && constants.Contains("'中文'") && !constants.Contains("SELECT "),
+            "常量格式参数的长度可证明，并要区分空字符串和 NULL：" + constants);
+        AssertRejected<Procedure>(DatabaseType.Postgres, DatabaseType.MySql,
+            prefix + "RAISE INFO '😀⚡'" + suffix, "utf8mb3");
+        AssertRejected<Procedure>(DatabaseType.Postgres, DatabaseType.Oracle,
+            prefix + "RAISE NOTICE USING MESSAGE = (p_id + 2)::text" + suffix, "computed USING MESSAGE");
+        string escaped = Translate<Procedure>(DatabaseType.Postgres, DatabaseType.SqlServer,
+            prefix + "RAISE INFO USING MESSAGE = 'it''s 100% + || 中文'" + suffix);
+        Assert(escaped.Contains("PRINT N'it''s 100% + || 中文'"), escaped);
 
         // 字面量里的 % 与 + 不能被当作格式符或拼接运算符改写。
         string noticeLiteral = Translate<Procedure>(DatabaseType.Postgres, DatabaseType.Oracle, """

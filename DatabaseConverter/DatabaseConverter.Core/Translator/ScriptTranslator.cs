@@ -101,7 +101,7 @@ namespace DatabaseConverter.Core
                 if (this.sourceDbType == DatabaseType.Oracle)
                     SourceSyntaxGuard.ValidateOracleSource(definition, this.targetDbType);
                 if (this.sourceDbType == DatabaseType.Postgres)
-                    SourceSyntaxGuard.ValidatePostgresSource(definition, this.targetDbType);
+                    SourceSyntaxGuard.ValidatePostgresSource(definition, this.targetDbType, typeof(T) == typeof(Function) || typeof(T) == typeof(Procedure));
                 if (this.sourceDbType == DatabaseType.SqlServer)
                     SourceSyntaxGuard.ValidateSqlServerSource(definition, this.targetDbType);
 

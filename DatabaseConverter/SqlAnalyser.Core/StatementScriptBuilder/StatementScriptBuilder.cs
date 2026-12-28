@@ -132,18 +132,29 @@ namespace SqlAnalyser.Core
             return error.FormatParts == null ? error.Content?.Symbol : CombineFormatParts(error.FormatParts, stringify, literalPrefix);
         }
 
-        protected static string GetPrintMessage(PrintStatement print, Func<TokenInfo, string> stringify, string literalPrefix = "")
+        protected static string GetPrintMessage(PrintStatement print, Func<TokenInfo, string> stringify, string literalPrefix = "", Func<string, string> renderLiteral = null)
         {
-            return print.FormatParts == null ? print.Content?.Symbol : CombineFormatParts(print.FormatParts, stringify, literalPrefix);
+            return print.FormatParts == null ? print.Content?.Symbol : CombineFormatParts(print.FormatParts, stringify, literalPrefix, renderLiteral);
+        }
+
+        protected static string GetNullMessageCondition(PrintStatement print) =>
+            print.RequireNonNullArguments
+                ? string.Join(" OR ", print.FormatParts.Where(p => p.Argument != null)
+                    .Select(p => p.Argument.Symbol + " IS NULL").Distinct())
+                : null;
+
+        private static string FormatMessageLiteral(string literal, string prefix, Func<string, string> render)
+        {
+            return render == null ? prefix + literal : render(literal);
         }
 
         private static string CombineFormatParts(IReadOnlyList<(string Literal, TokenInfo Argument)> parts,
-            Func<TokenInfo, string> stringify, string literalPrefix)
+            Func<TokenInfo, string> stringify, string literalPrefix, Func<string, string> renderLiteral = null)
         {
             string message = null;
             foreach (var (literal, arg) in parts)
             {
-                string piece = arg == null ? literalPrefix + literal : stringify(arg);
+                string piece = arg == null ? FormatMessageLiteral(literal, literalPrefix, renderLiteral) : stringify(arg);
                 // Oracle CONCAT accepts exactly two arguments.
                 message = message == null ? piece : $"CONCAT({message}, {piece})";
             }

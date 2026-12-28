@@ -123,7 +123,7 @@ internal static class CrossDatabaseConversionChecks
             "CREATE OR REPLACE FUNCTION public.probe() RETURNS integer AS $body$BEGIN RETURN 1; END;$body$ LANGUAGE plpgsql;"));
         Has("SET @i = 1", Translate<Procedure>(Postgres, SqlServer,
             "CREATE OR REPLACE PROCEDURE public.probe() LANGUAGE plpgsql AS $$DECLARE i integer; BEGIN i := 1; END;$$;"));
-        Has("PRINT 'text'", Translate<Procedure>(Postgres, SqlServer,
+        Has("PRINT N'text'", Translate<Procedure>(Postgres, SqlServer,
             "CREATE OR REPLACE PROCEDURE public.probe() LANGUAGE plpgsql AS $$BEGIN RAISE NOTICE 'text'; END;$$;"));
 
         // T-SQL 的 TRY / CATCH 两条语句序列曾被互换并重复：语法包把两个块都挂在 sql_clauses() 上，

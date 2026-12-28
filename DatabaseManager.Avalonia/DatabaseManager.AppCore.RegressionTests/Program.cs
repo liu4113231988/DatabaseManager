@@ -162,6 +162,7 @@ static class Program
 
     private static int Main()
     {
+        if (Environment.GetEnvironmentVariable("DBM_TEST_QUERY_SHAPE_ONLY") == "1") { QueryShapeSafetyChecks.Run(); return 0; }
         if (Environment.GetEnvironmentVariable("DBM_TEST_DATABASE_MENU_ONLY") == "1") { DatabaseMenuChecks.RunAsync().GetAwaiter().GetResult(); return 0; }
         if (Environment.GetEnvironmentVariable("DBM_TEST_TRANSLATION_ONLY") == "1")
         {
@@ -200,6 +201,7 @@ static class Program
         ConversionFailureDiagnosticsChecks.RunAsync().GetAwaiter().GetResult();
         DataTypeConversionChecks.Run();
         ScriptFidelityChecks.Run();
+        QueryShapeSafetyChecks.Run();
         TriggerConversionChecks.Run();
         PostgresRoutineChecks.Run();
         ExcelMigrationChecks.Run();
