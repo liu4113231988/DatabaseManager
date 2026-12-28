@@ -98,6 +98,9 @@ namespace DatabaseConverter.Core
                 if (this.Option.RemoveCarriagRreturnChar)
                     definition = definition.Replace("\r\n", "\n");
 
+                if (this.sourceDbType == DatabaseType.Oracle)
+                    SourceSyntaxGuard.ValidateOracleSource(definition, this.targetDbType);
+
                 // The MySQL grammar accepts unqualified CREATE VIEW names.
                 // Strip the current database qualifier only from that identifier,
                 // not from any literals or table references in the query.

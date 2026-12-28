@@ -557,6 +557,12 @@ public class DefaultQueryService : IQueryService
         lock (_connectedLock) return _connected.Contains(connectionName);
     }
 
+    public string? GetConnectedDatabaseType(string connectionName)
+    {
+        lock (_connectedLock)
+            return _connectedProfiles.GetValueOrDefault(connectionName)?.DatabaseType;
+    }
+
     public void NotifyConnected(string connectionName)
     {
         if (string.IsNullOrWhiteSpace(connectionName)) return;

@@ -92,7 +92,10 @@ namespace DatabaseConverter.Core
                 case PreparedStatement prepared: Visit(prepared.Id); Visit(prepared.FromSqlOrVariable); VisitAll(prepared.ExecuteVariables); break;
                 case ReturnStatement returnStatement: Visit(returnStatement.Value); Visit(returnStatement.Query); break;
                 case PrintStatement print: Visit(print.Content); break;
-                case RaiseErrorStatement raise: Visit(raise.ErrorCode); Visit(raise.Content); break;
+                case RaiseErrorStatement raise:
+                    Visit(raise.ErrorCode); Visit(raise.Content);
+                    if (raise.FormatParts != null) foreach (var part in raise.FormatParts) Visit(part.Argument);
+                    break;
                 case TransactionStatement transaction: Visit(transaction.Content); break;
                 case DeclareCursorStatement declareCursor: Visit(declareCursor.CursorName); Visit(declareCursor.SelectStatement); break;
                 case DeclareCursorHandlerStatement handler: VisitAll(handler.Conditions); VisitAll(handler.Statements); break;

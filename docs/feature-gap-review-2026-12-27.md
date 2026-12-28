@@ -200,3 +200,16 @@
 | AppCore 源码扫描 | `DefaultTableDesignService` / `DefaultDdlService` / `DefaultExportImportService` / `DefaultBackupService` / `DefaultExecutionPlanService` / `ExternalImportSource` / `TestDataGenerator` / `ObjectTreeContextMenuBuilder` 中的显式不支持分支 |
 
 > 本文是审查时点的汇总快照；后续状态变化以 `backlog.md` 与 `todo.md` 的持续更新为准。
+## 2026-12-28 v1.5.2 发布前复审
+
+以正式 v1.5.1 至 master ee9d0ba 的 31 个提交、85 个文件为范围，使用 GPT-6.2-Astra 分工验收。已确认并修复：
+
+- 跨库转换：Oracle 日期时分秒、引号标识符与文本残留检查、不可可靠映射的日期算术；PostgreSQL RAISE 的 SQLSTATE、NULL、百分号与 Unicode 消息语义。真实 PostgreSQL 17.12 和 SQLite 视图执行，SQL Server/Oracle/MySQL 为生成级回归。
+- SQLite 表重建：保留 AUTOINCREMENT 高水位、隐藏 rowid、部分/表达式索引及原始结构；重建计划陈旧或无法无损保留的生成列/冲突策略明确拒绝。真实 SQLite 保存和回滚通过；SQL Server 分区依赖顺序、标识符/值转义与类型化目录读取为生成级验证。
+- 定时任务：已处理时点作为游标，下一次间隔不会跳过；长停机按原频率合并错过的执行，陈旧编辑不恢复旧游标。计划文件冲突/持久化失败暂停自动提交并提示。实际 SQLite SQL 任务、连续到期与存储冲突通过。
+
+- 查询参数与 DML 模板：区分真实参数、::/@@/dollar 字符串及注释，按目标方言处理反斜杠、Unicode 和显式 NULL/空串；DDL 模板防止元数据注释破坏语句并排除不可写列。真实 SQLite 查询/写入与 PostgreSQL 17.12 两种字符串设置已验证。
+
+- 合并后的 Avalonia Release 零警告/错误；在隔离 PostgreSQL 17.12（临时数据库，完整 P0/P2/对象范围/目标与源守卫/定时迁移同步）和 SQLite 环境执行 AppCore 全套回归，末行 All regression checks passed。首次临时实例连接上限 100 不够长套件多数据库连接池，使用新隔离实例 300 连接完成复验；非生产配置建议。
+
+以上不意味着所有真实商业数据库、复杂转换或 UI 现场验收均完成；未验收边界依旧保留。

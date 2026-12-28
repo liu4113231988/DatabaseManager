@@ -322,7 +322,7 @@ namespace DatabaseConverter.Core
                     // 表达式型列（函数调用、算术运算）不进入上面的逐标识符分支，
                     // 其内部仍带着源方言引用符（例如 MySQL 的反引号），必须在输出前统一替换。
                     token.Symbol = this.ReplaceEmbeddedQuotationChars(token.Symbol);
-                    token.Symbol = this.ReplaceBareFunction(token.Symbol);
+                    token.Symbol = this.ReplaceBareFunction(token);
                     token.Symbol = this.UnquoteCursorRecordQualifier(token.Symbol);
                     token.Symbol = this.UnquoteTriggerRecordQualifier(token.Symbol);
                 }
@@ -1079,42 +1079,36 @@ namespace DatabaseConverter.Core
         /// 整个符号是函数名时直接替换；嵌在表达式里（例如 WHERE created &lt; SYSDATE）时按词扫描替换，
         /// 字符串字面量、注释与无关标识符保持原样。
         /// </summary>
-        private string ReplaceBareFunction(string symbol)
+        private string ReplaceBareFunction(TokenInfo token)
         {
-            if (string.IsNullOrEmpty(symbol) || this.sourceDbType != DatabaseType.Oracle || this.targetDbType == DatabaseType.Oracle)
-            {
+            string symbol = token.Symbol;
+            if (string.IsNullOrEmpty(symbol) || this.sourceDbType != DatabaseType.Oracle ||
+                this.targetDbType == DatabaseType.Oracle ||
+                token.Type is TokenType.TableName or TokenType.TableAlias or TokenType.ColumnAlias or TokenType.ViewName
+                    or TokenType.RoutineName or TokenType.ProcedureName or TokenType.TriggerName or TokenType.FunctionName)
                 return symbol;
-            }
 
-            string mapped = this.MapBareFunction(symbol.Trim());
-
-            if (mapped != null)
+            // Only map names that really were bare, unqualified Oracle expressions. The
+            // quotation pass can add the same quotes to a keyword and to an actual column.
+            string source = token.StartIndex.HasValue && token.StopIndex.HasValue
+                ? this.GetOriginalValue(token) : symbol;
+            if (!BareFunctionNames.Any(name => source.IndexOf(name, StringComparison.OrdinalIgnoreCase) >= 0))
+                return symbol;
+            var occurrences = new Dictionary<string, Queue<bool>>(StringComparer.OrdinalIgnoreCase);
+            this.ReplaceBareFunctionInExpression(source, (name, quoted, qualified) =>
             {
-                return mapped;
-            }
-
-            return this.ReplaceBareFunctionInExpression(symbol);
+                if (!occurrences.TryGetValue(name, out var flags))
+                    occurrences[name] = flags = new Queue<bool>();
+                flags.Enqueue(!quoted && !qualified);
+                return null;
+            });
+            return this.ReplaceBareFunctionInExpression(symbol, (name, quoted, qualified) =>
+                occurrences.TryGetValue(name, out var flags) && flags.Count > 0 && flags.Dequeue() && !qualified
+                    ? this.MapBareFunction(name) : null);
         }
 
         private string MapBareFunction(string name)
         {
-            if (name.Length >= 2 && (name[0] == '"' || name[0] == '`' || name[0] == '['))
-            {
-                char rightChar = name[0] == '[' ? ']' : name[0];
-
-                if (name[name.Length - 1] != rightChar)
-                {
-                    return null;
-                }
-
-                name = name.Substring(1, name.Length - 2);
-            }
-
-            if (!BareFunctionNames.Contains(name, StringComparer.OrdinalIgnoreCase))
-            {
-                return null;
-            }
-
             // 目标写法直接给出，避免只取 FunctionMapping 的函数名而丢掉 SQLite 的参数。
             return name.ToUpperInvariant() switch
             {
@@ -1128,10 +1122,10 @@ namespace DatabaseConverter.Core
                 },
                 "CURRENT_DATE" => this.targetDbType switch
                 {
-                    DatabaseType.SqlServer => "CAST(GETDATE() AS DATE)",
-                    DatabaseType.MySql => "CURRENT_DATE",
-                    DatabaseType.Postgres => "CURRENT_DATE",
-                    DatabaseType.Sqlite => "CURRENT_DATE",
+                    DatabaseType.SqlServer => "GETDATE()",
+                    DatabaseType.MySql => "CURRENT_TIMESTAMP",
+                    DatabaseType.Postgres => "DATE_TRUNC('second', CAST(STATEMENT_TIMESTAMP() AS timestamp))",
+                    DatabaseType.Sqlite => "DATETIME('NOW', 'LOCALTIME')",
                     _ => null,
                 },
                 "SYSTIMESTAMP" => this.targetDbType switch
@@ -1146,11 +1140,21 @@ namespace DatabaseConverter.Core
             };
         }
 
-        private string ReplaceBareFunctionInExpression(string expression)
+        private string ReplaceBareFunctionInExpression(string expression, Func<string, bool, bool, string> map)
         {
             if (string.IsNullOrEmpty(expression))
             {
                 return expression;
+            }
+
+            string MapWord(string name, bool quoted, int start, int end)
+            {
+                if (!BareFunctionNames.Contains(name, StringComparer.OrdinalIgnoreCase)) return null;
+                int before = start - 1, after = end;
+                while (before >= 0 && char.IsWhiteSpace(expression[before])) before--;
+                while (after < expression.Length && char.IsWhiteSpace(expression[after])) after++;
+                return map(name, quoted, before >= 0 && expression[before] == '.' ||
+                    after < expression.Length && expression[after] == '.');
             }
 
             var builder = new System.Text.StringBuilder(expression.Length);
@@ -1193,7 +1197,7 @@ namespace DatabaseConverter.Core
 
                     if (end > index)
                     {
-                        string mapped = this.MapBareFunction(expression.Substring(index + 1, end - index - 1));
+                        string mapped = MapWord(expression.Substring(index + 1, end - index - 1), true, index, end + 1);
 
                         if (mapped != null)
                         {
@@ -1220,7 +1224,7 @@ namespace DatabaseConverter.Core
                     }
 
                     string word = expression.Substring(index, end - index);
-                    builder.Append(this.MapBareFunction(word) ?? word);
+                    builder.Append(MapWord(word, false, index, end) ?? word);
                     index = end;
                     continue;
                 }

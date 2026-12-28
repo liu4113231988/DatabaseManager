@@ -934,7 +934,7 @@ FROM sys.partition_functions f";
 $@"SELECT f.name as [FunctionName], t.name as DataType, p.max_length as MaxLength, p.precision as [Precision], p.scale as [Scale]
 FROM sys.partition_functions f
 JOIN sys.partition_parameters p on p.function_id = f.function_id
-JOIN sys.types t on p.system_type_id = t.system_type_id";
+JOIN sys.types t on p.user_type_id = t.user_type_id";
 
             if (functionNames != null && functionNames.Any())
             {
@@ -966,7 +966,21 @@ JOIN sys.types t on p.system_type_id = t.system_type_id";
         public async Task<List<PartitionFunctionValue>> GetPartitionFunctionValues(DbConnection dbConnection, string[] functionNames)
         {
             string sql =
-$@"SELECT f.name as [FunctionName], v.value as [Value]
+$@"SELECT f.name as [FunctionName],
+ CASE CONVERT(sysname,SQL_VARIANT_PROPERTY(v.value,'BaseType'))
+ WHEN 'date' THEN CONVERT(nvarchar(10),CONVERT(date,v.value),23)
+ WHEN 'datetime' THEN CONVERT(nvarchar(30),CONVERT(datetime,v.value),126)
+ WHEN 'smalldatetime' THEN CONVERT(nvarchar(30),CONVERT(smalldatetime,v.value),126)
+ WHEN 'datetime2' THEN CONVERT(nvarchar(40),CONVERT(datetime2(7),v.value),126)
+ WHEN 'datetimeoffset' THEN CONVERT(nvarchar(50),CONVERT(datetimeoffset(7),v.value),127)
+ WHEN 'time' THEN CONVERT(nvarchar(30),CONVERT(time(7),v.value),126)
+ WHEN 'binary' THEN CONVERT(nvarchar(max),CONVERT(varbinary(8000),v.value),1)
+ WHEN 'varbinary' THEN CONVERT(nvarchar(max),CONVERT(varbinary(8000),v.value),1)
+ WHEN 'float' THEN CONVERT(nvarchar(40),CONVERT(float,v.value),3)
+ WHEN 'real' THEN CONVERT(nvarchar(40),CONVERT(real,v.value),3)
+ WHEN 'money' THEN CONVERT(nvarchar(40),CONVERT(money,v.value),2)
+ WHEN 'smallmoney' THEN CONVERT(nvarchar(40),CONVERT(smallmoney,v.value),2)
+ ELSE CONVERT(nvarchar(max),v.value) END as [Value]
 FROM sys.partition_functions f
 JOIN sys.partition_range_values v on v.function_id = f.function_id";
 
@@ -989,21 +1003,6 @@ JOIN sys.partition_range_values v on v.function_id = f.function_id";
                 FunctionName = ReadString(reader, 0),
                 Value = ReadString(reader, 1),
             }, parameters.ToArray());
-
-            foreach (var value in values)
-            {
-                string v = value.Value;
-
-                if (v.Contains(" 00:00:00"))
-                {
-                    string convertedValue = v;
-
-                    if (DateTime.TryParse(v, out _))
-                    {
-                        value.Value = DateTime.Parse(v).ToString("yyyy-MM-dd");
-                    }                    
-                }               
-            }
 
             return values;
         }

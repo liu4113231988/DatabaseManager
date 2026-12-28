@@ -574,12 +574,14 @@ END";
             yield return new ExecuteProcedureScript(sql);
         }
 
+        private static string PartitionIdentifier(string value) => "[" + value.Replace("]", "]]") + "]";
+
         public Script CreatePartitionScheme(PartitionScheme scheme)
         {
             string script =
-$@"CREATE PARTITION SCHEME [{scheme.SchemeName}]
-AS PARTITION [{scheme.FunctionName}]
-TO ({string.Join(", ", scheme.Filegroups.Select(item=>$"[{item}]"))});";
+$@"CREATE PARTITION SCHEME {PartitionIdentifier(scheme.SchemeName)}
+AS PARTITION {PartitionIdentifier(scheme.FunctionName)}
+TO ({string.Join(", ", scheme.Filegroups.Select(PartitionIdentifier))});";
 
             return new Script(script);
         }
@@ -594,7 +596,10 @@ TO ({string.Join(", ", scheme.Filegroups.Select(item=>$"[{item}]"))});";
             bool isChar = DataTypeHelper.IsCharType(dataType);
 
             string typeName = "";
-            string strValues = string.Join(",", function.Values.Select(item => (isDateTime || isChar) ? $"'{item}'" : item));
+            bool unicode = dataType.Equals("nchar", StringComparison.OrdinalIgnoreCase) || dataType.Equals("nvarchar", StringComparison.OrdinalIgnoreCase);
+            bool quote = isDateTime || isChar || dataType.Equals("uniqueidentifier", StringComparison.OrdinalIgnoreCase);
+            string strValues = string.Join(",", function.Values.Select(item => item is null ? "NULL"
+                : quote ? (unicode ? "N" : "") + "'" + item.Replace("'", "''") + "'" : item));
 
             if(type == "R")
             {
@@ -604,7 +609,7 @@ TO ({string.Join(", ", scheme.Filegroups.Select(item=>$"[{item}]"))});";
             string strDataType = this.dbInterpreter.ParseDataType(new TableColumn() { DataType = dataType, MaxLength = dataTypeInfo.MaxLength, Precision = dataTypeInfo.Precision, Scale = dataTypeInfo.Scale });
 
             string script =
-$@"CREATE PARTITION FUNCTION [{function.Name}]({strDataType})
+$@"CREATE PARTITION FUNCTION {PartitionIdentifier(function.Name)}({strDataType})
 AS {typeName} {(function.IsOnRight? "RIGHT": "LEFT")} FOR VALUES ({strValues});";
 
             return new Script(script);

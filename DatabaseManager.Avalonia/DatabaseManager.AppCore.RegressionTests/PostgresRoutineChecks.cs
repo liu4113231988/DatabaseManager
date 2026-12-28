@@ -505,6 +505,18 @@ internal static class PostgresRoutineChecks
                && dynamicMySql.Contains("MESSAGE_TEXT=__dbm_raise_2;", StringComparison.OrdinalIgnoreCase),
             "SIGNAL 应引用已求值的局部变量：" + dynamicMySql);
 
+        AssertRejected<Procedure>(DatabaseType.Postgres, DatabaseType.SqlServer, """
+            CREATE OR REPLACE PROCEDURE public.p_named() AS $body$
+            BEGIN RAISE unique_violation USING MESSAGE = 'duplicate'; END;
+            $body$ LANGUAGE plpgsql;
+            """, "SQLSTATE");
+        string literalMessage = Translate<Procedure>(DatabaseType.Postgres, DatabaseType.SqlServer, """
+            CREATE OR REPLACE PROCEDURE public.p_literal() AS $body$
+            BEGIN RAISE EXCEPTION USING MESSAGE = '100%'; END;
+            $body$ LANGUAGE plpgsql;
+            """);
+        Assert(literalMessage.Contains("'100%'", StringComparison.Ordinal), literalMessage);
+
         // 非致命 level：不中断，目标库的呈现方式各不相同，必须拒绝而不是静默改变语义。
         AssertRejected<Procedure>(DatabaseType.Postgres, DatabaseType.SqlServer, """
             CREATE OR REPLACE PROCEDURE public.p_note(p_id integer) AS $body$
@@ -524,18 +536,18 @@ internal static class PostgresRoutineChecks
             $body$ LANGUAGE plpgsql;
             """;
         string fmtSqlServer = Translate<Procedure>(DatabaseType.Postgres, DatabaseType.SqlServer, formatted);
-        Assert(fmtSqlServer.Contains("CONCAT(CONCAT(CONCAT('it''s id=', @p_id), ' (done %) for '), @p_name)", StringComparison.OrdinalIgnoreCase)
+        Assert(fmtSqlServer.Contains("CONCAT(CONCAT(CONCAT(N'it''s id=', ISNULL(CONVERT(nvarchar(max), @p_id), N'<NULL>')), N' (done %) for '), ISNULL(CONVERT(nvarchar(max), @p_name), N'<NULL>'))", StringComparison.OrdinalIgnoreCase)
                && fmtSqlServer.Contains("THROW 50000, @__dbm_raise_1, 1;", StringComparison.OrdinalIgnoreCase)
                && fmtSqlServer.Contains("WHERE [id] = @p_id", StringComparison.OrdinalIgnoreCase),
             "T-SQL 应把格式参数拼成 CONCAT 并保留后续语句：" + fmtSqlServer);
 
         string fmtOracle = Translate<Procedure>(DatabaseType.Postgres, DatabaseType.Oracle, formatted);
-        Assert(fmtOracle.Contains("RAISE_APPLICATION_ERROR(-20000,CONCAT(CONCAT(CONCAT('it''s id=', p_id), ' (done %) for '), p_name));", StringComparison.OrdinalIgnoreCase)
+        Assert(fmtOracle.Contains("RAISE_APPLICATION_ERROR(-20000,CONCAT(CONCAT(CONCAT('it''s id=', NVL(CONCAT('', p_id), '<NULL>')), ' (done %) for '), NVL(CONCAT('', p_name), '<NULL>')));", StringComparison.OrdinalIgnoreCase)
                && fmtOracle.Contains("WHERE \"id\" = p_id", StringComparison.OrdinalIgnoreCase),
             "Oracle 应用二元嵌套 CONCAT 生成消息并保留后续语句：" + fmtOracle);
 
         string fmtMySql = Translate<Procedure>(DatabaseType.Postgres, DatabaseType.MySql, formatted);
-        Assert(fmtMySql.Contains("SET __dbm_raise_1 = CONCAT(CONCAT(CONCAT('it''s id=', p_id), ' (done %) for '), p_name);", StringComparison.OrdinalIgnoreCase)
+        Assert(fmtMySql.Contains("SET __dbm_raise_1 = CONCAT(CONCAT(CONCAT('it''s id=', IFNULL(CAST(p_id AS CHAR), '<NULL>')), ' (done %) for '), IFNULL(CAST(p_name AS CHAR), '<NULL>'));", StringComparison.OrdinalIgnoreCase)
                && fmtMySql.Contains("SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT=__dbm_raise_1;", StringComparison.OrdinalIgnoreCase)
                && fmtMySql.Contains("WHERE `id` = p_id", StringComparison.OrdinalIgnoreCase),
             "MySQL 应生成 CONCAT 消息并保留后续语句：" + fmtMySql);
@@ -548,8 +560,15 @@ internal static class PostgresRoutineChecks
             END;
             $body$ LANGUAGE plpgsql;
             """);
-        Assert(fmtCast.Contains("CONCAT('100% done: id=', CONVERT(varchar(20),@p_id))", StringComparison.OrdinalIgnoreCase),
+        Assert(fmtCast.Contains("CONCAT(N'100% done: id=', ISNULL(CONVERT(nvarchar(max), CONVERT(varchar(20),@p_id)), N'<NULL>'))", StringComparison.OrdinalIgnoreCase),
             "格式参数里的后置转换应映射为目标类型：" + fmtCast);
+
+        string escapedPercent = Translate<Procedure>(DatabaseType.Postgres, DatabaseType.MySql, """
+            CREATE OR REPLACE PROCEDURE public.p_percent() AS $body$
+            BEGIN RAISE EXCEPTION '100%%'; END;
+            $body$ LANGUAGE plpgsql;
+            """);
+        Assert(escapedPercent.Contains("SET __dbm_raise_1 = '100%';", StringComparison.Ordinal), escapedPercent);
 
         // 占位符数量必须与参数数量一致，否则 PostgreSQL 运行期也会报错。
         AssertRejected<Procedure>(DatabaseType.Postgres, DatabaseType.SqlServer, """

@@ -223,6 +223,13 @@ public class DefaultTableDesignService : ITableDesignService
     private static async Task<string?> ReadTableIdentityAsync(DbInterpreter interpreter, DbConnection db,
         DbTransaction? transaction, TableDesignInfo design, CancellationToken cancellationToken)
     {
+        if (interpreter.DatabaseType == DatabaseType.Sqlite)
+        {
+            using var version = db.CreateCommand();
+            version.Transaction = transaction;
+            version.CommandText = "PRAGMA main.schema_version";
+            return Convert.ToString(await version.ExecuteScalarAsync(cancellationToken));
+        }
         if (interpreter is not PostgresInterpreter)
             return null;
 
@@ -344,14 +351,10 @@ public class DefaultTableDesignService : ITableDesignService
                         Name = name, HighValue = string.Empty, Tablespace = name, Order = index + 1,
                     }).ToList();
 
-                    var definitions = new StringBuilder(sqlServerGenerator.CreatePartitionScheme(scheme).Content.Trim());
                     var function = (await sqlServer.GetPartitionFunctions(dbConnection, new[] { scheme.FunctionName }, true)).FirstOrDefault();
-                    if (function is not null)
-                    {
-                        definitions.AppendLine().AppendLine();
-                        definitions.Append(sqlServerGenerator.CreatePartitionFunction(function).Content.Trim());
-                    }
-                    result.Definition = definitions.ToString().Trim();
+                    if (function?.DataTypeInfo is null)
+                        throw new InvalidOperationException("无法读取分区函数定义，未生成不完整的分区方案脚本。");
+                    result.Definition = BuildSqlServerPartitionDefinition(sqlServerGenerator, function, scheme);
                     break;
                 }
             }
@@ -367,6 +370,10 @@ public class DefaultTableDesignService : ITableDesignService
             };
         }
     }
+
+    internal static string BuildSqlServerPartitionDefinition(SqlServerScriptGenerator generator, PartitionFunction function, PartitionScheme scheme) =>
+        generator.CreatePartitionFunction(function).Content.Trim() + Environment.NewLine + Environment.NewLine +
+        generator.CreatePartitionScheme(scheme).Content.Trim();
 
     private static TablePartitionLoadResult NoPartition(DatabaseType dbType, string message)
         => new() { IsSuccess = true, DatabaseType = dbType.ToString(), Summary = message };
@@ -421,6 +428,7 @@ public class DefaultTableDesignService : ITableDesignService
             using var db = interpreter.CreateConnection();
             string endpoint = GetEndpointKey(interpreter, db);
             List<string> scriptContents;
+            bool sqliteRebuild = false;
             TableDesignBaseline? baseline = null;
             if (design.IsNew)
             {
@@ -442,7 +450,12 @@ public class DefaultTableDesignService : ITableDesignService
 
                 SqliteRebuildContext? sqliteContext = null;
                 if (interpreter.DatabaseType == DatabaseType.Sqlite)
-                    sqliteContext = await CreateSqliteRebuildContextAsync(interpreter, baseline.TableName, design.Name, cancellationToken);
+                {
+                    sqliteRebuild = ValidateSqliteColumnChanges(interpreter, current.Design, design)
+                        || HasSqliteStructureChanges(current.Design, design);
+                    if (sqliteRebuild)
+                        sqliteContext = await CreateSqliteRebuildContextAsync(interpreter, baseline.TableName, design.Name, cancellationToken);
+                }
 
                 bool isRename = !TableDesignCapabilities.NameComparer(interpreter.DatabaseType)
                     .Equals(baseline.TableName, design.Name);
@@ -450,10 +463,21 @@ public class DefaultTableDesignService : ITableDesignService
                 {
                     await EnsureRenameTargetAvailableAsync(interpreter, baseline, design.Name, cancellationToken);
                     var oldTable = ToTable(current.Design);
-                    AddScript(scriptContents = new List<string>(), scriptGenerator.RenameTable(oldTable, design.Name));
-                    // 改名完成后，同批次的删除约束/索引等操作必须指向新表名。
-                    current.Design.Name = design.Name;
-                    scriptContents.AddRange(BuildAlterScripts(interpreter, scriptGenerator, current.Design, design, sqliteContext));
+                    scriptContents = new List<string>();
+                    if (sqliteContext is not null)
+                    {
+                        // Recreate on the original name first. Let SQLite itself rewrite triggers, indexes
+                        // and self-references for the final rename, rather than rewriting SQL tokens ourselves.
+                        scriptContents.AddRange(BuildSqliteRebuildScripts(interpreter, scriptGenerator, current.Design, design, sqliteContext));
+                        AddScript(scriptContents, scriptGenerator.RenameTable(oldTable, design.Name));
+                    }
+                    else
+                    {
+                        AddScript(scriptContents, scriptGenerator.RenameTable(oldTable, design.Name));
+                        // 改名完成后，同批次的删除约束/索引等操作必须指向新表名。
+                        current.Design.Name = design.Name;
+                        scriptContents.AddRange(BuildAlterScripts(interpreter, scriptGenerator, current.Design, design, sqliteContext));
+                    }
                 }
                 else
                 {
@@ -472,7 +496,7 @@ public class DefaultTableDesignService : ITableDesignService
                 HasScripts = scriptContents.Count > 0,
                 Script = script,
                 Plan = new TableDesignExecutionPlan(connectionName, databaseName, endpoint, baseline,
-                    Array.AsReadOnly(scriptContents.ToArray())),
+                    Array.AsReadOnly(scriptContents.ToArray()), sqliteRebuild),
             };
         }
         catch (Exception ex)
@@ -749,14 +773,11 @@ public class DefaultTableDesignService : ITableDesignService
                 RequireBaseline(await ReadTableAsync(interpreter, db, null, plan.ConnectionName, plan.Endpoint,
                     plan.DatabaseName, baseline.TableName, baseline.Schema, cancellationToken), baseline);
 
-            bool isSqliteRebuild = interpreter.DatabaseType == DatabaseType.Sqlite
-                && plan.Statements.Any(sql => sql is not null
-                    && sql.Contains(SqliteTableRebuild.TempTablePrefix, StringComparison.OrdinalIgnoreCase));
-            var sqliteViolationsBefore = new HashSet<string>(StringComparer.Ordinal);
+            bool isSqliteRebuild = plan.SqliteRebuild && interpreter.DatabaseType == DatabaseType.Sqlite;
+            var sqliteViolationsBefore = new HashSet<(string Table, string? Row, string Parent, string Key)>();
             bool restoreSqliteForeignKeys = false;
             if (isSqliteRebuild)
             {
-                sqliteViolationsBefore = await ReadSqliteForeignKeyViolationsAsync(db, null, cancellationToken);
                 using var foreignKeys = db.CreateCommand();
                 foreignKeys.CommandText = "PRAGMA foreign_keys";
                 restoreSqliteForeignKeys = Convert.ToInt64(await foreignKeys.ExecuteScalarAsync(cancellationToken) ?? 0L) != 0L;
@@ -774,6 +795,14 @@ public class DefaultTableDesignService : ITableDesignService
                 using var transaction = await db.BeginTransactionAsync(cancellationToken);
                 try
                 {
+                    if (interpreter.DatabaseType == DatabaseType.Sqlite && plan.Baseline is { } sqliteBaseline)
+                    {
+                        using var version = db.CreateCommand();
+                        version.Transaction = transaction;
+                        version.CommandText = "PRAGMA main.schema_version";
+                        if (Convert.ToString(await version.ExecuteScalarAsync(cancellationToken)) != sqliteBaseline.ObjectIdentity)
+                            throw new InvalidOperationException(DriftMessage);
+                    }
                     if (lockTable && plan.Baseline is { } lockedBaseline)
                     {
                         using var command = db.CreateCommand();
@@ -794,6 +823,13 @@ public class DefaultTableDesignService : ITableDesignService
 
                         RequireBaseline(await ReadTableAsync(interpreter, db, transaction, plan.ConnectionName, plan.Endpoint,
                             plan.DatabaseName, lockedBaseline.TableName, lockedBaseline.Schema, cancellationToken), lockedBaseline);
+                    }
+
+                    if (isSqliteRebuild)
+                    {
+                        sqliteViolationsBefore = await ReadSqliteForeignKeyViolationsAsync(db, transaction, cancellationToken);
+                        if (sqliteViolationsBefore.Any(v => v.Row is null))
+                            throw new InvalidOperationException("已有 WITHOUT ROWID 表违反外键约束，无法唯一识别错误行；请先修复后再重建。");
                     }
 
                     int count = 0;
@@ -851,10 +887,10 @@ public class DefaultTableDesignService : ITableDesignService
         }
     }
 
-    private static async Task<HashSet<string>> ReadSqliteForeignKeyViolationsAsync(
+    private static async Task<HashSet<(string Table, string? Row, string Parent, string Key)>> ReadSqliteForeignKeyViolationsAsync(
         DbConnection db, DbTransaction? transaction, CancellationToken cancellationToken)
     {
-        var violations = new HashSet<string>(StringComparer.Ordinal);
+        var violations = new HashSet<(string, string?, string, string)>();
         using var command = db.CreateCommand();
         command.Transaction = transaction;
         command.CommandText = "PRAGMA foreign_key_check";
@@ -862,10 +898,10 @@ public class DefaultTableDesignService : ITableDesignService
         while (await reader.ReadAsync(cancellationToken))
         {
             string table = reader.IsDBNull(0) ? "" : Convert.ToString(reader.GetValue(0)) ?? "";
-            string rowId = reader.IsDBNull(1) ? "" : Convert.ToString(reader.GetValue(1)) ?? "";
+            string? rowId = reader.IsDBNull(1) ? null : Convert.ToString(reader.GetValue(1)) ?? "";
             string parent = reader.IsDBNull(2) ? "" : Convert.ToString(reader.GetValue(2)) ?? "";
             string fkId = reader.IsDBNull(3) ? "" : Convert.ToString(reader.GetValue(3)) ?? "";
-            violations.Add($"{table}#{rowId}->{parent}({fkId})");
+            violations.Add((table, rowId, parent, fkId));
         }
         return violations;
     }
@@ -1049,7 +1085,9 @@ public class DefaultTableDesignService : ITableDesignService
         var scripts = new List<string>();
         var original = SqliteTableRebuild.ParseOriginalTable(context.OriginalDefinition);
         var tempTable = new Table { Schema = newDesign.Schema, Name = context.TempTableName };
-        string oldName = QuoteIdentifier(interpreter, newDesign.Name);
+        if (context.UnsupportedStructure)
+            throw new NotSupportedException("SQLite 虚拟表、影子表和带生成列的表不能通过此设计器安全重建；未执行变更。");
+        string oldName = QuoteIdentifier(interpreter, oldDesign.Name);
         string tempName = QuoteIdentifier(interpreter, context.TempTableName);
 
         var clauses = new List<string>();
@@ -1118,6 +1156,19 @@ public class DefaultTableDesignService : ITableDesignService
             .ToList();
         if (copyColumns.Count > 0)
         {
+            // A rowid table without an INTEGER PRIMARY KEY can have gaps or explicitly assigned
+            // rowids. Copying only user columns renumbers those rows. Use an unshadowed alias.
+            bool targetHasRowIdKey = pk is { Columns.Count: 1 } && newDesign.Columns.Any(c =>
+                string.Equals(c.Name, pk.Columns[0], StringComparison.OrdinalIgnoreCase)
+                && string.Equals(c.DataType.Trim(), "INTEGER", StringComparison.OrdinalIgnoreCase));
+            if (!context.WithoutRowId && !targetHasRowIdKey)
+            {
+                string? alias = new[] { "rowid", "_rowid_", "oid" }.FirstOrDefault(name =>
+                    !oldCols.ContainsKey(name) && !newDesign.Columns.Any(c => c.Name.Equals(name, StringComparison.OrdinalIgnoreCase)));
+                if (alias is null)
+                    throw new NotSupportedException("SQLite 隐式 rowid 名称均被列遮蔽，无法保证重建保留行标识；未执行变更。");
+                copyColumns.Insert(0, alias);
+            }
             string columnList = string.Join(", ", copyColumns.Select(c => QuoteIdentifier(interpreter, c)));
             scripts.Add($"INSERT INTO {tempName} ({columnList}) SELECT {columnList} FROM {oldName};");
         }
@@ -1127,15 +1178,38 @@ public class DefaultTableDesignService : ITableDesignService
                 "SQLite 重建表需要至少一个同名的普通列来复制现有数据；未生成任何变更，请保留至少一个同名列。");
         }
 
+        if (hasIdentity && oldDesign.Columns.Any(c => c.IsIdentity))
+        {
+            // Query the sequence at execution time, not when generating the preview. Copying
+            // MAX(id) is insufficient when the largest historical row was deleted.
+            string oldKey = SqlLiteral(oldDesign.Name), tempKey = SqlLiteral(context.TempTableName);
+            scripts.Add($"UPDATE sqlite_sequence SET seq = max(seq, (SELECT seq FROM sqlite_sequence WHERE name={oldKey})) " +
+                $"WHERE name={tempKey} AND EXISTS (SELECT 1 FROM sqlite_sequence WHERE name={oldKey});");
+            scripts.Add($"INSERT INTO sqlite_sequence(name, seq) SELECT {tempKey}, seq FROM sqlite_sequence " +
+                $"WHERE name={oldKey} AND NOT EXISTS (SELECT 1 FROM sqlite_sequence WHERE name={tempKey});");
+        }
         scripts.Add($"DROP TABLE {oldName};");
-        scripts.Add($"ALTER TABLE {tempName} RENAME TO {QuoteIdentifier(interpreter, newDesign.Name)};");
+        scripts.Add($"ALTER TABLE {tempName} RENAME TO {oldName};");
 
         foreach (var index in newDesign.Indexes)
         {
             if (string.IsNullOrWhiteSpace(index.Name))
                 continue;
-            AddScript(scripts, scriptGenerator.AddIndex(ToIndex(newDesign, index)));
+            var previous = oldDesign.Indexes.FirstOrDefault(i => string.Equals(i.Name, index.Name, StringComparison.OrdinalIgnoreCase));
+            if (context.IndexSql.TryGetValue(index.Name, out string? originalIndex) && previous is not null && IsIndexSame(previous, index))
+                AddScript(scripts, new Script(originalIndex));
+            else
+            {
+                var targetIndex = ToIndex(newDesign, index);
+                targetIndex.TableName = oldDesign.Name;
+                AddScript(scripts, scriptGenerator.AddIndex(targetIndex));
+            }
         }
+        // Expression-only indexes can be invisible to the simplified column-index catalog.
+        foreach (var (name, sql) in context.IndexSql)
+            if (!oldDesign.Indexes.Any(i => string.Equals(i.Name, name, StringComparison.OrdinalIgnoreCase))
+                && !newDesign.Indexes.Any(i => string.Equals(i.Name, name, StringComparison.OrdinalIgnoreCase)))
+                AddScript(scripts, new Script(sql));
         foreach (string trigger in context.Triggers)
             AddScript(scripts, new Script(trigger));
 
@@ -1155,7 +1229,9 @@ public class DefaultTableDesignService : ITableDesignService
     private sealed record SqliteRebuildContext(
         string TempTableName,
         string OriginalDefinition,
-        IReadOnlyList<string> Triggers);
+        IReadOnlyList<string> Triggers,
+        IReadOnlyDictionary<string, string> IndexSql,
+        bool WithoutRowId, bool UnsupportedStructure);
 
     private static async Task<SqliteRebuildContext> CreateSqliteRebuildContextAsync(
         DbInterpreter interpreter,
@@ -1174,6 +1250,29 @@ public class DefaultTableDesignService : ITableDesignService
             originalDefinition = Convert.ToString(await definitionCommand.ExecuteScalarAsync(cancellationToken)) ?? string.Empty;
         }
 
+        bool withoutRowId, unsupportedStructure;
+        using (var shape = db.CreateCommand())
+        {
+            shape.CommandText = """
+                SELECT wr, type <> 'table' OR EXISTS(SELECT 1 FROM pragma_table_xinfo(@name) WHERE hidden <> 0)
+                FROM pragma_table_list WHERE schema='main' AND name=@name COLLATE NOCASE
+                """;
+            AddParameter(shape, "@name", originalTableName);
+            using var reader = await shape.ExecuteReaderAsync(cancellationToken);
+            if (!await reader.ReadAsync(cancellationToken))
+                throw new InvalidOperationException(DriftMessage);
+            withoutRowId = reader.GetBoolean(0);
+            unsupportedStructure = reader.GetBoolean(1);
+        }
+        var indexes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        using (var indexCommand = db.CreateCommand())
+        {
+            indexCommand.CommandText = "SELECT name, sql FROM sqlite_master WHERE type='index' AND tbl_name=@name COLLATE NOCASE AND sql IS NOT NULL";
+            AddParameter(indexCommand, "@name", originalTableName);
+            using var reader = await indexCommand.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken))
+                indexes.Add(reader.GetString(0), reader.GetString(1));
+        }
         var triggers = new List<string>();
         using (var triggerCommand = db.CreateCommand())
         {
@@ -1186,7 +1285,7 @@ public class DefaultTableDesignService : ITableDesignService
                 string sql = reader.IsDBNull(0) ? string.Empty : reader.GetString(0);
                 if (string.IsNullOrWhiteSpace(sql))
                     continue;
-                triggers.Add(SqliteTableRebuild.RetargetTriggerDefinition(sql, originalTableName, targetTableName));
+                triggers.Add(sql);
             }
         }
 
@@ -1196,7 +1295,7 @@ public class DefaultTableDesignService : ITableDesignService
         while (await SqliteObjectExistsAsync(db, tempTableName, cancellationToken))
             tempTableName = baseName + "_" + suffix++;
 
-        return new SqliteRebuildContext(tempTableName, originalDefinition, triggers);
+        return new SqliteRebuildContext(tempTableName, originalDefinition, triggers, indexes, withoutRowId, unsupportedStructure);
     }
 
     private static async Task<bool> SqliteObjectExistsAsync(DbConnection db, string name, CancellationToken cancellationToken)

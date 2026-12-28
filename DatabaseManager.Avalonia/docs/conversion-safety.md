@@ -84,9 +84,9 @@ PostgreSQL 预览会只读检查目标表、视图和序列重名，并在日志
 | `CASE WHEN <条件> THEN ... END CASE`（搜索式） | 支持。搜索式的 `WHEN` 后面直接是条件。SQL Server 将简单式和搜索式展开成 `IF` 时要求有显式 `ELSE`，以免无匹配分支时丢失 PostgreSQL 的 `CASE_NOT_FOUND` 错误。 |
 | 函数在 `CASE` 分支里 `RETURN` | 仅当 `CASE` 带 `ELSE` 且所有分支都以 `RETURN` 结束时才算覆盖返回路径；否则拒绝。 |
 | 函数体最后一条是 `IF` / `CASE`（分支里返回） | 目标为 SQL Server 时补一条不可达的 `RETURN NULL`：T-SQL 要求标量函数最后一条语句字面上是 `RETURN`（Msg 455），不做控制流分析。 |
-| `RAISE EXCEPTION '<字面量>'` | 支持。PostgreSQL 保留 `RAISE EXCEPTION`，Oracle 输出 `RAISE_APPLICATION_ERROR`，MySQL 输出 `SIGNAL`，SQL Server 输出 `THROW`。字面量中的参数名按原文保留。 |
+| `RAISE EXCEPTION '<字面量>'` | 支持。PostgreSQL 保留 `RAISE EXCEPTION`，Oracle 输出 `RAISE_APPLICATION_ERROR`，MySQL 输出 `SIGNAL`，SQL Server 输出 `THROW`。字面量中的参数名按原文保留；字面百分号与格式占位符按源语义区分，具名异常或 SQLSTATE 未有可靠映射时拒绝。 |
 | `RAISE EXCEPTION USING MESSAGE = <表达式>` | 支持。SQL Server 和 MySQL 先把表达式求值到局部变量，再将变量传给 `THROW` 或 `SIGNAL`。其它 `USING` 选项（`ERRCODE` / `DETAIL` / `HINT` / `COLUMN`）没有跨方言对应物，拒绝。 |
-| `RAISE EXCEPTION '<格式>', 参数...` | 支持。格式串与参数拼成二元嵌套的 `CONCAT(...)` 消息表达式（Oracle `CONCAT` 只接受两个参数），`%%` 还原为字面量 `%`；占位符数量必须与参数数量一致，否则拒绝。参数里的 `::` 先归一化为 `CAST` 再映射目标类型。 |
+| `RAISE EXCEPTION '<格式>', 参数...` | 支持。格式串与参数拼成二元嵌套的 `CONCAT(...)` 消息表达式（Oracle `CONCAT` 只接受两个参数），`%%` 还原为字面量 `%`；占位符数量必须与参数数量一致，否则拒绝。参数里的 `::` 先归一化为 `CAST` 再映射目标类型；NULL 格式参数按 PostgreSQL 的 `<NULL>` 提示处理，保留空字符串和 Unicode，不让 MySQL SIGNAL 产生 NULL 消息。 |
 | 目标为 SQL Server 的**标量函数**里 `RAISE` | 拒绝。需把校验移到调用方或过程。Oracle / MySQL / PostgreSQL 的函数里正常转换。 |
 | `RAISE NOTICE` / `WARNING` / `INFO` / `LOG` / `DEBUG`、裸 `RAISE`、`RAISE ... SQLSTATE` | 拒绝。非致命 level 不中断且各目标呈现方式不同（PRINT / DBMS_OUTPUT / notice），错误码没有可移植语义；裸 `RAISE` 重抛当前异常，语句里没有消息，暂不转换。 |
 | `BEGIN ... EXCEPTION WHEN OTHERS THEN ... END`（例程最外层） | PostgreSQL 目标支持，保留该块的自动回滚。空处理器按目标补 `NULL;` / `DO 0;` / `DECLARE @__dbm_noop bit;`。 |
@@ -133,3 +133,7 @@ PostgreSQL 预览会只读检查目标表、视图和序列重名，并在日志
 - PostgreSQL 已有 IDENTITY ALWAYS 的普通 INSERT 用 OVERRIDING SYSTEM VALUE 保留源键值；生成列由目标计算。对无默认值、无源映射的目标新增必填列，须调整结构后再复制。
 - 对照测试包含 SQLite 列重排、缺列以及 PostgreSQL 跨 Schema 同名表、表名重映射、大小写不同列、普通及批量复制、生成列和 identity。SQL Server/MySQL/Oracle 等其余引擎走相同映射逻辑，并覆盖配置和脚本回归，不等于所有引擎均做了真实实例联调。
 - SQL Server 目标若要保留 identity，选批量复制（显式保留源键）；普通 INSERT/脚本模式会拒绝静默重生成。Oracle 新建 BY DEFAULT identity 不再丢弃源键；已有 GENERATED ALWAYS identity 会在预检明确提示，不自动修改原表。
+
+### 2026-12-28 发布验收
+- Oracle 裸 `CURRENT_DATE` / `SYSDATE` 的时间语义保留时分秒；引号标识符及字符串中关键字不作为函数/残留语法处理。无法可靠转换的数字日期偏移明确拒绝，不生成无效目标 SQL。
+- PostgreSQL 17.12 / SQLite 实际执行了新生成视图；SQL Server、Oracle、MySQL 本轮仍为生成级检查，未将未验证语义标记为实例验收。

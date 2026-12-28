@@ -6,7 +6,7 @@ namespace DatabaseManager.AppCore.Services;
 
 /// <summary>
 /// SQLite 表重建所需的原始 DDL 解析工具：保留设计器元数据未表达的未命名唯一约束、
-/// 列排序规则与表选项，并在同批重命名时改写触发器定义中的目标表名。
+/// 列排序规则与表选项，复杂约束无法无损表达时停止。
 /// </summary>
 internal static class SqliteTableRebuild
 {
@@ -23,9 +23,10 @@ internal static class SqliteTableRebuild
     {
         var info = new OriginalTableInfo();
         if (string.IsNullOrWhiteSpace(definition))
-            return info;
+            throw new NotSupportedException("缺少 SQLite 原始建表定义，已停止重建。");
+        definition = WithoutCommentsAndCheckModifiers(definition);
         if (!TryGetDefinitionBody(definition, out string body, out string suffix))
-            return info;
+            throw new NotSupportedException("SQLite 原始建表定义无法解析，已停止重建。");
 
         info.TableOptions = CleanTableOptions(suffix);
         foreach (string rawSegment in SplitTopLevelSegments(body))
@@ -58,99 +59,51 @@ internal static class SqliteTableRebuild
     internal static string QuoteIdentifier(string name) =>
         "\"" + name.Replace("\"", "\"\"", StringComparison.Ordinal) + "\"";
 
-    internal static string RetargetTriggerDefinition(string definition, string oldTableName, string newTableName)
+    // Rebuild metadata does not encode deferred constraints, conflict policies or all PK
+    // sort/collation modifiers. Reject an unsafe transformation instead of silently changing it.
+    private static string WithoutCommentsAndCheckModifiers(string sql)
     {
-        if (string.IsNullOrEmpty(definition) || string.IsNullOrEmpty(oldTableName)
-            || string.Equals(oldTableName, newTableName, StringComparison.OrdinalIgnoreCase))
-        {
-            return definition;
-        }
-
-        var builder = new StringBuilder(definition.Length + 16);
-        string lastKeyword = string.Empty;
+        var result = new StringBuilder(sql.Length);
+        string previous = "";
         int index = 0;
-        while (index < definition.Length)
+        while (index < sql.Length)
         {
-            char c = definition[index];
-            char next = index + 1 < definition.Length ? definition[index + 1] : '\0';
-
-            if (c == '\'')
+            int start = index;
+            char c = sql[index];
+            if (c == '\'' || c is '"' or '`' or '[')
             {
-                int end = SkipQuoted(definition, index, '\'');
-                builder.Append(definition, index, end - index);
-                index = end;
-                lastKeyword = string.Empty;
-                continue;
+                index = SkipQuoted(sql, index, c);
+                result.Append(sql, start, index - start);
+                previous = "";
             }
-            if (c is '"' or '`' or '[')
+            else if (sql.AsSpan(index).StartsWith("--"))
             {
-                int end = SkipQuoted(definition, index, c);
-                string content = UnquoteIdentifier(definition, index, end);
-                if (string.Equals(content, oldTableName, StringComparison.OrdinalIgnoreCase)
-                    && IsTablePositionKeyword(lastKeyword))
-                {
-                    builder.Append(QuoteIdentifier(newTableName));
-                }
-                else
-                {
-                    builder.Append(definition, index, end - index);
-                }
-                index = end;
-                lastKeyword = string.Empty;
-                continue;
+                index = sql.IndexOf('\n', index + 2);
+                if (index < 0) index = sql.Length;
+                result.Append(' ');
             }
-            if (c == '-' && next == '-')
+            else if (sql.AsSpan(index).StartsWith("/*"))
             {
-                int end = definition.IndexOf('\n', index);
-                end = end < 0 ? definition.Length : end + 1;
-                builder.Append(definition, index, end - index);
-                index = end;
-                continue;
+                index = sql.IndexOf("*/", index + 2, StringComparison.Ordinal);
+                index = index < 0 ? sql.Length : index + 2;
+                result.Append(' ');
             }
-            if (c == '/' && next == '*')
+            else if (IsIdentifierStart(c))
             {
-                int end = definition.IndexOf("*/", index + 2, StringComparison.Ordinal);
-                end = end < 0 ? definition.Length : end + 2;
-                builder.Append(definition, index, end - index);
-                index = end;
-                continue;
+                string word = ReadWord(sql, index, out index).ToUpperInvariant();
+                if ((previous == "ON" && word == "CONFLICT") || word == "DEFERRABLE" || word == "DESC")
+                    throw new NotSupportedException($"SQLite 表含有设计器无法无损重建的约束修饰符 {word}，未生成变更。");
+                result.Append(sql, start, index - start);
+                previous = word;
             }
-            if (IsIdentifierStart(c))
+            else
             {
-                int start = index;
+                result.Append(c);
                 index++;
-                while (index < definition.Length && IsIdentifierPart(definition[index]))
-                    index++;
-                string word = definition.Substring(start, index - start);
-                if (IsTablePositionKeyword(word))
-                {
-                    lastKeyword = word.ToUpperInvariant();
-                    builder.Append(word);
-                }
-                else if (IsConflictModifier(word) && IsTablePositionKeyword(lastKeyword))
-                {
-                    builder.Append(word);
-                }
-                else if (string.Equals(word, oldTableName, StringComparison.OrdinalIgnoreCase)
-                    && IsTablePositionKeyword(lastKeyword))
-                {
-                    builder.Append(QuoteIdentifier(newTableName));
-                    lastKeyword = string.Empty;
-                }
-                else
-                {
-                    builder.Append(word);
-                    lastKeyword = string.Empty;
-                }
-                continue;
+                if (!char.IsWhiteSpace(c)) previous = "";
             }
-
-            if (!char.IsWhiteSpace(c))
-                lastKeyword = string.Empty;
-            builder.Append(c);
-            index++;
         }
-        return builder.ToString();
+        return result.ToString();
     }
 
     private static void ScanColumnConstraints(string segment, int startIndex, string columnName, OriginalTableInfo info)
@@ -408,17 +361,6 @@ internal static class SqliteTableRebuild
 
     private static bool IsKeyword(string word, string keyword) =>
         word.Length == keyword.Length && string.Equals(word, keyword, StringComparison.OrdinalIgnoreCase);
-
-    private static bool IsTablePositionKeyword(string keyword) =>
-        keyword is "ON" or "UPDATE" or "FROM" or "INTO" or "JOIN" or "TABLE";
-
-    private static bool IsConflictModifier(string word) =>
-        word.Equals("OR", StringComparison.OrdinalIgnoreCase)
-        || word.Equals("IGNORE", StringComparison.OrdinalIgnoreCase)
-        || word.Equals("ABORT", StringComparison.OrdinalIgnoreCase)
-        || word.Equals("FAIL", StringComparison.OrdinalIgnoreCase)
-        || word.Equals("REPLACE", StringComparison.OrdinalIgnoreCase)
-        || word.Equals("ROLLBACK", StringComparison.OrdinalIgnoreCase);
 
     private static bool IsIdentifierStart(char c) =>
         char.IsLetter(c) || c == '_' || c >= 128;
