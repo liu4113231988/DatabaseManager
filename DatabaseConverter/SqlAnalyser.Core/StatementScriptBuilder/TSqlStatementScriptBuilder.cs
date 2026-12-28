@@ -437,7 +437,10 @@ namespace SqlAnalyser.Core
             }
             else if (statement is PrintStatement print)
             {
-                this.AppendLine($"PRINT {print.Content.Symbol?.Replace("||", "+")};");
+                if (print.FormatParts != null)
+                    this.AppendLine($"PRINT {GetPrintMessage(print, arg => $"ISNULL(CONVERT(nvarchar(max), {arg}), N'<NULL>')", "N")};");
+                else
+                    this.AppendLine($"PRINT {ReplaceOutsideStringLiterals(print.Content.Symbol, "||", "+")};");
             }
             else if (statement is CallStatement call)
             {

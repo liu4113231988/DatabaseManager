@@ -448,7 +448,12 @@ namespace SqlAnalyser.Core
             }
             else if (statement is PrintStatement print)
             {
-                this.PrintMessage(print.Content.Symbol);
+                string level = string.IsNullOrEmpty(print.Level) ? "INFO" : print.Level.ToUpperInvariant();
+                string content = print.FormatParts != null
+                    ? GetPrintMessage(print, arg => $"COALESCE(CAST({arg} AS text), '<NULL>')")
+                    : print.Content?.Symbol;
+
+                this.PrintMessage(content, level);
             }
             else if (statement is CallStatement call)
             {
@@ -855,9 +860,9 @@ namespace SqlAnalyser.Core
             }
         }
 
-        private void PrintMessage(string content)
+        private void PrintMessage(string content, string level = "INFO")
         {
-            this.AppendLine($"RAISE INFO '%',{content};");
+            this.AppendLine($"RAISE {level} '%',{content};");
         }
 
         private string GetSetVariableValue(string name, string value)

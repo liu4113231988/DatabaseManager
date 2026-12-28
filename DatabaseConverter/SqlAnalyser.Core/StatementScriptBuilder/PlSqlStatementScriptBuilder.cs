@@ -498,7 +498,10 @@ namespace SqlAnalyser.Core
             }
             else if (statement is PrintStatement print)
             {
-                this.PrintMessage(print.Content.Symbol?.ToString()?.Replace("+", "||"));
+                if (print.FormatParts != null)
+                    this.PrintMessage(GetPrintMessage(print, arg => $"NVL(CONCAT('', {arg}), '<NULL>')"));
+                else
+                    this.PrintMessage(ReplaceOutsideStringLiterals(print.Content.Symbol?.ToString(), "+", "||"));
             }
             else if (statement is CallStatement call)
             {

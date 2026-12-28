@@ -450,7 +450,7 @@ internal static class PostgresRoutineChecks
             "赋值里的 CASE 表达式要保持表达式形态：" + expression);
     }
 
-    /// <summary>RAISE EXCEPTION：四个目标都有「中断并抛错」的等价写法；格式参数按目标拼成消息表达式，非致命 level 拒绝。</summary>
+    /// <summary>RAISE EXCEPTION / 非致命消息：四个目标都有等价写法；格式参数按目标拼成消息表达式，LOG/DEBUG 拒绝。</summary>
     private static void CheckRaiseStatements()
     {
         const string raising = """
@@ -517,14 +517,56 @@ internal static class PostgresRoutineChecks
             """);
         Assert(literalMessage.Contains("'100%'", StringComparison.Ordinal), literalMessage);
 
-        // 非致命 level：不中断，目标库的呈现方式各不相同，必须拒绝而不是静默改变语义。
-        AssertRejected<Procedure>(DatabaseType.Postgres, DatabaseType.SqlServer, """
+        // 非致命消息：NOTICE / WARNING / INFO 不中断流程，映射到各目标的消息输出。
+        const string notice = """
             CREATE OR REPLACE PROCEDURE public.p_note(p_id integer) AS $body$
             BEGIN
               RAISE NOTICE 'checking %', p_id;
+              RAISE WARNING 'plain';
+              RAISE INFO USING MESSAGE = 'value ' || p_id;
             END;
             $body$ LANGUAGE plpgsql;
-            """, "non-fatal message");
+            """;
+        string noticeSqlServer = Translate<Procedure>(DatabaseType.Postgres, DatabaseType.SqlServer, notice);
+        Assert(noticeSqlServer.Contains("PRINT CONCAT(N'checking ', ISNULL(CONVERT(nvarchar(max), @p_id), N'<NULL>'));", StringComparison.OrdinalIgnoreCase)
+               && noticeSqlServer.Contains("PRINT 'plain';", StringComparison.OrdinalIgnoreCase)
+               && noticeSqlServer.Contains("PRINT 'value ' + @p_id;", StringComparison.OrdinalIgnoreCase)
+               && !noticeSqlServer.Contains("THROW", StringComparison.OrdinalIgnoreCase),
+            "T-SQL 应把非致命 RAISE 转成 PRINT：" + noticeSqlServer);
+
+        string noticeOracle = Translate<Procedure>(DatabaseType.Postgres, DatabaseType.Oracle, notice);
+        Assert(noticeOracle.Contains("DBMS_OUTPUT.PUT_LINE(CONCAT('checking ', NVL(CONCAT('', p_id), '<NULL>')));", StringComparison.OrdinalIgnoreCase)
+               && noticeOracle.Contains("DBMS_OUTPUT.PUT_LINE('plain');", StringComparison.OrdinalIgnoreCase)
+               && noticeOracle.Contains("DBMS_OUTPUT.PUT_LINE('value ' || p_id);", StringComparison.OrdinalIgnoreCase),
+            "Oracle 应输出 DBMS_OUTPUT 消息：" + noticeOracle);
+
+        string noticeMySql = Translate<Procedure>(DatabaseType.Postgres, DatabaseType.MySql, notice);
+        Assert(noticeMySql.Contains("SELECT CONCAT('checking ', IFNULL(CAST(p_id AS CHAR), '<NULL>'));", StringComparison.OrdinalIgnoreCase)
+               && noticeMySql.Contains("SELECT 'plain';", StringComparison.OrdinalIgnoreCase)
+               && Regex.IsMatch(noticeMySql, @"SELECT CONCAT\('value '\s*,\s*p_id\);", RegexOptions.IgnoreCase)
+               && !noticeMySql.Contains("SIGNAL", StringComparison.OrdinalIgnoreCase),
+            "MySQL 应输出 SELECT 消息而不是 SIGNAL：" + noticeMySql);
+
+        // 字面量里的 % 与 + 不能被当作格式符或拼接运算符改写。
+        string noticeLiteral = Translate<Procedure>(DatabaseType.Postgres, DatabaseType.Oracle, """
+            CREATE OR REPLACE PROCEDURE public.p_lit() AS $body$
+            BEGIN RAISE NOTICE '100%% ready a+b'; END;
+            $body$ LANGUAGE plpgsql;
+            """);
+        Assert(noticeLiteral.Contains("DBMS_OUTPUT.PUT_LINE('100% ready a+b');", StringComparison.Ordinal),
+            "非致命消息的字面量应保留 % 与 +：" + noticeLiteral);
+
+        // LOG / DEBUG 只写服务器日志，各目标没有对应的客户端消息通道。
+        AssertRejected<Procedure>(DatabaseType.Postgres, DatabaseType.SqlServer, """
+            CREATE OR REPLACE PROCEDURE public.p_log() AS $body$
+            BEGIN RAISE LOG 'server side only'; END;
+            $body$ LANGUAGE plpgsql;
+            """, "server log");
+        AssertRejected<Procedure>(DatabaseType.Postgres, DatabaseType.SqlServer, """
+            CREATE OR REPLACE PROCEDURE public.p_debug() AS $body$
+            BEGIN RAISE DEBUG 'server side only'; END;
+            $body$ LANGUAGE plpgsql;
+            """, "server log");
 
         // 格式参数：按目标拼成 CONCAT 消息表达式，%% 还原为字面量 %，后续语句坐标保持正确。
         const string formatted = """
@@ -631,6 +673,16 @@ internal static class PostgresRoutineChecks
         Assert(oracleFunction.Contains("RAISE_APPLICATION_ERROR(-20000,'negative id')",
                 StringComparison.OrdinalIgnoreCase),
             "Oracle 函数里的 RAISE 应正常转换：" + oracleFunction);
+
+        // MySQL 存储函数不能返回结果集（SELECT 会报 Error 1415），非致命消息在函数里拒绝。
+        AssertRejected<Function>(DatabaseType.Postgres, DatabaseType.MySql, """
+            CREATE OR REPLACE FUNCTION public.f_note(p_id integer) RETURNS integer AS $body$
+            BEGIN
+              RAISE NOTICE 'checking %', p_id;
+              RETURN p_id;
+            END;
+            $body$ LANGUAGE plpgsql;
+            """, "cannot emit messages");
     }
 
     /// <summary>LANGUAGE sql 的单列 SELECT 正文等价于 RETURN 表达式。</summary>
@@ -753,13 +805,15 @@ internal static class PostgresRoutineChecks
             $$ LANGUAGE plpgsql;
             """, "rolls back");
 
+        // SQL Server 标量函数不允许 PRINT（side-effecting operator），需要移到调用方或过程。
         AssertRejected<Function>(DatabaseType.Postgres, DatabaseType.SqlServer, """
             CREATE OR REPLACE FUNCTION f_bad(p_flag boolean) RETURNS integer AS $$
             BEGIN
               RAISE NOTICE 'text';
+              RETURN 0;
             END;
             $$ LANGUAGE plpgsql;
-            """, "non-fatal message");
+            """, "cannot print messages");
 
         // 末条查询必须是单列、非通配符，且不带 CTE / 集合运算。
         AssertRejected<Function>(DatabaseType.Postgres, DatabaseType.SqlServer, """

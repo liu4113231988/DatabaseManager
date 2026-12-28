@@ -247,7 +247,7 @@ namespace SqlAnalyser.Core
             }
             else if (statement is PrintStatement print)
             {
-                this.AppendLine($"PRINT {print.Content.Symbol?.Replace("||", "+")};");
+                this.AppendLine($"PRINT {ReplaceOutsideStringLiterals(print.Content.Symbol, "||", "+")};");
             }
             else if (statement is TruncateStatement truncate)
             {

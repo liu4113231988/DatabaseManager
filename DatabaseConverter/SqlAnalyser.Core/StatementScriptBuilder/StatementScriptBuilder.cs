@@ -129,15 +129,80 @@ namespace SqlAnalyser.Core
 
         protected static string GetRaiseMessage(RaiseErrorStatement error, Func<TokenInfo, string> stringify, string literalPrefix = "")
         {
-            if (error.FormatParts == null) return error.Content?.Symbol;
+            return error.FormatParts == null ? error.Content?.Symbol : CombineFormatParts(error.FormatParts, stringify, literalPrefix);
+        }
+
+        protected static string GetPrintMessage(PrintStatement print, Func<TokenInfo, string> stringify, string literalPrefix = "")
+        {
+            return print.FormatParts == null ? print.Content?.Symbol : CombineFormatParts(print.FormatParts, stringify, literalPrefix);
+        }
+
+        private static string CombineFormatParts(IReadOnlyList<(string Literal, TokenInfo Argument)> parts,
+            Func<TokenInfo, string> stringify, string literalPrefix)
+        {
             string message = null;
-            foreach (var (literal, arg) in error.FormatParts)
+            foreach (var (literal, arg) in parts)
             {
                 string piece = arg == null ? literalPrefix + literal : stringify(arg);
                 // Oracle CONCAT accepts exactly two arguments.
                 message = message == null ? piece : $"CONCAT({message}, {piece})";
             }
             return message;
+        }
+
+        /// <summary>
+        /// 只替换字符串字面量之外的运算符，避免把 'a+b' 这样的字面量内容改坏。
+        /// </summary>
+        protected static string ReplaceOutsideStringLiterals(string text, string oldValue, string newValue)
+        {
+            if (string.IsNullOrEmpty(text) || !text.Contains(oldValue, StringComparison.Ordinal))
+                return text;
+
+            var builder = new StringBuilder(text.Length);
+            int i = 0;
+
+            while (i < text.Length)
+            {
+                char c = text[i];
+
+                if (c == '\'')
+                {
+                    int start = i;
+                    i++;
+
+                    while (i < text.Length)
+                    {
+                        if (text[i] == '\'')
+                        {
+                            if (i + 1 < text.Length && text[i + 1] == '\'')
+                            {
+                                i += 2;
+                                continue;
+                            }
+
+                            i++;
+                            break;
+                        }
+
+                        i++;
+                    }
+
+                    builder.Append(text, start, i - start);
+                    continue;
+                }
+
+                if (string.CompareOrdinal(text, i, oldValue, 0, oldValue.Length) == 0)
+                {
+                    builder.Append(newValue);
+                    i += oldValue.Length;
+                    continue;
+                }
+
+                builder.Append(c);
+                i++;
+            }
+
+            return builder.ToString();
         }
 
         protected virtual void BuildSelectStatement(SelectStatement select, bool appendSeparator = true) { }

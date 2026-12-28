@@ -327,6 +327,14 @@ namespace DatabaseConverter.Core
                 if (target == DatabaseType.SqlServer && routine.Statements.Any(RaisesError))
                     throw new NotSupportedException("A SQL Server scalar function cannot raise errors (RAISERROR is not allowed inside a user-defined function); move the validation to the caller or to a procedure.");
 
+                // PRINT 在 T-SQL 标量函数里同样是 side-effecting operator（Msg 443），
+                // MySQL 存储函数不允许返回结果集（SELECT 会报 Error 1415）。
+                if (target == DatabaseType.SqlServer && routine.Statements.Any(PrintsMessage))
+                    throw new NotSupportedException("A SQL Server scalar function cannot print messages (PRINT is not allowed inside a user-defined function); move the notice to the caller or to a procedure.");
+
+                if (target == DatabaseType.MySql && routine.Statements.Any(PrintsMessage))
+                    throw new NotSupportedException("A MySQL stored function cannot emit messages (SELECT is not allowed inside a stored function); move the notice to the caller or to a procedure.");
+
                 // SQL Server 要求标量函数的最后一条语句字面上就是 RETURN（Msg 455），
                 // 它不做控制流分析：IF / CASE 分支里的 RETURN 不算数。
                 // 这里补一条不可达的 RETURN NULL，满足编译期约束（所有路径都已经返回过）。
@@ -536,6 +544,16 @@ namespace DatabaseConverter.Core
             CaseStatement @case => @case.Items.Any(item => item.Statements.Any(RaisesError)),
             WhileStatement @while => @while.Statements.Any(RaisesError),
             TryCatchStatement handler => handler.TryStatements.Any(RaisesError) || handler.CatchStatements.Any(RaisesError),
+            _ => false
+        };
+
+        private static bool PrintsMessage(Statement statement) => statement switch
+        {
+            PrintStatement => true,
+            IfStatement @if => @if.Items.Any(item => item.Statements.Any(PrintsMessage)),
+            CaseStatement @case => @case.Items.Any(item => item.Statements.Any(PrintsMessage)),
+            WhileStatement @while => @while.Statements.Any(PrintsMessage),
+            TryCatchStatement handler => handler.TryStatements.Any(PrintsMessage) || handler.CatchStatements.Any(PrintsMessage),
             _ => false
         };
 
@@ -1489,9 +1507,12 @@ namespace DatabaseConverter.Core
         /// <summary>
         /// 只转换「中断并抛错」且消息可移植的形态：四个目标都有等价写法
         /// （PG <c>RAISE EXCEPTION</c> / Oracle <c>RAISE_APPLICATION_ERROR</c> /
-        /// MySQL <c>SIGNAL SQLSTATE</c> / T-SQL <c>THROW</c>）。
-        /// 支持 <c>RAISE EXCEPTION '字面量'</c> 与 <c>RAISE EXCEPTION USING MESSAGE = 表达式</c>；
-        /// 格式参数、SQLSTATE 与其它 USING 选项一律拒绝。
+        /// MySQL <c>SIGNAL SQLSTATE</c> / T-SQL <c>THROW</c>）；非致命的
+        /// <c>RAISE NOTICE / WARNING / INFO</c> 转成各目标的消息输出
+        /// （Oracle <c>DBMS_OUTPUT.PUT_LINE</c> / T-SQL <c>PRINT</c> /
+        /// MySQL <c>SELECT</c> / PostgreSQL 保留 <c>RAISE &lt;level&gt;</c>）。
+        /// 支持字面量、<c>USING MESSAGE = 表达式</c> 与格式参数；SQLSTATE、
+        /// <c>LOG</c>/<c>DEBUG</c> 与其它 USING 选项一律拒绝。
         /// </summary>
         private static void AddRaise(RoutineScript routine, string statement, int offset, List<Statement> target)
         {
@@ -1509,23 +1530,28 @@ namespace DatabaseConverter.Core
 
             string word = LeadingWordAt(raw, cursor);
 
-            if (word.Equals("NOTICE", StringComparison.OrdinalIgnoreCase)
+            bool isNotice = word.Equals("NOTICE", StringComparison.OrdinalIgnoreCase)
                 || word.Equals("WARNING", StringComparison.OrdinalIgnoreCase)
-                || word.Equals("INFO", StringComparison.OrdinalIgnoreCase)
-                || word.Equals("LOG", StringComparison.OrdinalIgnoreCase)
-                || word.Equals("DEBUG", StringComparison.OrdinalIgnoreCase))
-                throw Unsupported($"RAISE {word.ToUpperInvariant()} is a non-fatal message: it does not abort the routine, and the targets disagree on how it is surfaced (PRINT / DBMS_OUTPUT / notice). Emit the message through the target's logging mechanism instead.");
+                || word.Equals("INFO", StringComparison.OrdinalIgnoreCase);
+
+            // LOG / DEBUG 只写入 PostgreSQL 服务器日志，没有对应的客户端消息通道。
+            if (!isNotice
+                && (word.Equals("LOG", StringComparison.OrdinalIgnoreCase)
+                    || word.Equals("DEBUG", StringComparison.OrdinalIgnoreCase)))
+                throw Unsupported($"RAISE {word.ToUpperInvariant()} writes to the server log only and has no target equivalent; use RAISE NOTICE for a client-visible message.");
 
             if (word.Equals("SQLSTATE", StringComparison.OrdinalIgnoreCase))
                 throw Unsupported("RAISE EXCEPTION SQLSTATE '<code>' depends on error codes that have no portable equivalent; raise a plain message instead.");
 
-            if (word.Equals("EXCEPTION", StringComparison.OrdinalIgnoreCase))
+            if (word.Equals("EXCEPTION", StringComparison.OrdinalIgnoreCase) || isNotice)
             {
                 cursor = SkipTrivia(raw, cursor + word.Length);
 
                 if (cursor >= raw.Length)
-                    throw Unsupported("RAISE EXCEPTION needs a message expression.");
+                    throw Unsupported($"RAISE {(isNotice ? word.ToUpperInvariant() : "EXCEPTION")} needs a message expression.");
             }
+
+            string raiseName = isNotice ? $"RAISE {word.ToUpperInvariant()}" : "RAISE EXCEPTION";
 
             string message = raw.Substring(cursor);
             int messageOffset = baseOffset + cursor;
@@ -1557,30 +1583,41 @@ namespace DatabaseConverter.Core
 
             if (!usingMessageExpression && (HasTopLevelComma(message) || message.Contains('%')))
             {
-                AddFormattedRaise(routine, message, messageOffset, target);
+                List<(string Literal, TokenInfo Argument)> parts = ParseFormattedRaise(routine, message, messageOffset, raiseName);
+
+                if (isNotice)
+                    target.Add(new PrintStatement { Level = word.ToUpperInvariant(), FormatParts = parts });
+                else
+                    target.Add(new RaiseErrorStatement { FormatParts = parts });
+
                 return;
             }
 
             string text = message.Trim();
+            TokenInfo content = TranslateExpression(routine, text,
+                messageOffset + (message.Length - message.TrimStart().Length));
 
-            target.Add(new RaiseErrorStatement
+            if (isNotice)
             {
-                Content = TranslateExpression(routine, text,
-                    messageOffset + (message.Length - message.TrimStart().Length))
-            });
+                target.Add(new PrintStatement { Level = word.ToUpperInvariant(), Content = content });
+            }
+            else
+            {
+                target.Add(new RaiseErrorStatement { Content = content });
+            }
         }
 
         /// <summary>
         /// Keep literals separate from parsed argument tokens until the target writer can
         /// render PostgreSQL's literal &lt;NULL&gt; without losing data or evaluating an argument twice.
         /// </summary>
-        private static void AddFormattedRaise(RoutineScript routine, string message, int messageOffset, List<Statement> target)
+        private static List<(string Literal, TokenInfo Argument)> ParseFormattedRaise(RoutineScript routine, string message, int messageOffset, string raiseName)
         {
             List<(string Text, int Start)> arguments = SplitTopLevelCommas(message);
             string format = arguments[0].Text.Trim();
 
             if (format.Length < 2 || format[0] != '\'' || SkipQuoted(format, 0) != format.Length)
-                throw Unsupported("RAISE EXCEPTION format arguments require a plain single-quoted format string; use USING MESSAGE = <expression> for a computed message.");
+                throw Unsupported($"{raiseName} format arguments require a plain single-quoted format string; use USING MESSAGE = <expression> for a computed message.");
 
             var parts = new List<(string Literal, TokenInfo Argument)>();
             var buffer = new StringBuilder();
@@ -1616,12 +1653,12 @@ namespace DatabaseConverter.Core
                     int argumentIndex = placeholders + 1;
 
                     if (argumentIndex >= arguments.Count)
-                        throw Unsupported("The RAISE EXCEPTION format string has fewer arguments than '%' placeholders; supply one expression per placeholder or escape a literal percent sign as '%%'.");
+                        throw Unsupported($"The {raiseName} format string has fewer arguments than '%' placeholders; supply one expression per placeholder or escape a literal percent sign as '%%'.");
 
                     string argument = arguments[argumentIndex].Text.Trim();
 
                     if (argument.Length == 0)
-                        throw Unsupported("RAISE EXCEPTION format arguments cannot be empty.");
+                        throw Unsupported($"{raiseName} format arguments cannot be empty.");
 
                     var rawArg = arguments[argumentIndex];
                     int argumentOffset = messageOffset + rawArg.Start + rawArg.Text.Length - rawArg.Text.TrimStart().Length;
@@ -1636,15 +1673,15 @@ namespace DatabaseConverter.Core
             }
 
             if (placeholders != arguments.Count - 1)
-                throw Unsupported($"The RAISE EXCEPTION format string has {placeholders} '%' placeholder(s) but {arguments.Count - 1} argument(s) were supplied; PostgreSQL requires them to match.");
+                throw Unsupported($"The {raiseName} format string has {placeholders} '%' placeholder(s) but {arguments.Count - 1} argument(s) were supplied; PostgreSQL requires them to match.");
 
             if (buffer.Length > 0)
                 parts.Add(("'" + buffer + "'", null));
 
             if (parts.Count == 0)
-                throw Unsupported("The RAISE EXCEPTION message is empty.");
+                throw Unsupported($"The {raiseName} message is empty.");
 
-            target.Add(new RaiseErrorStatement { FormatParts = parts });
+            return parts;
         }
 
         /// <summary>

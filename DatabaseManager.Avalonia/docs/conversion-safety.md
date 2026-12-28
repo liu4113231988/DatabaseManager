@@ -116,7 +116,8 @@ PostgreSQL 预览会只读检查目标表、视图和序列重名，并在日志
 | `RAISE EXCEPTION USING MESSAGE = <表达式>` | 支持。SQL Server 和 MySQL 先把表达式求值到局部变量，再将变量传给 `THROW` 或 `SIGNAL`。其它 `USING` 选项（`ERRCODE` / `DETAIL` / `HINT` / `COLUMN`）没有跨方言对应物，拒绝。 |
 | `RAISE EXCEPTION '<格式>', 参数...` | 支持。格式串与参数拼成二元嵌套的 `CONCAT(...)` 消息表达式（Oracle `CONCAT` 只接受两个参数），`%%` 还原为字面量 `%`；占位符数量必须与参数数量一致，否则拒绝。参数里的 `::` 先归一化为 `CAST` 再映射目标类型；NULL 格式参数按 PostgreSQL 的 `<NULL>` 提示处理，保留空字符串和 Unicode，不让 MySQL SIGNAL 产生 NULL 消息。 |
 | 目标为 SQL Server 的**标量函数**里 `RAISE` | 拒绝。需把校验移到调用方或过程。Oracle / MySQL / PostgreSQL 的函数里正常转换。 |
-| `RAISE NOTICE` / `WARNING` / `INFO` / `LOG` / `DEBUG`、裸 `RAISE`、`RAISE ... SQLSTATE` | 拒绝。非致命 level 不中断且各目标呈现方式不同（PRINT / DBMS_OUTPUT / notice），错误码没有可移植语义；裸 `RAISE` 重抛当前异常，语句里没有消息，暂不转换。 |
+| `RAISE NOTICE` / `WARNING` / `INFO` | 支持。不中断例程，按目标输出消息：PostgreSQL 保留 `RAISE <level>`，Oracle 输出 `DBMS_OUTPUT.PUT_LINE`，SQL Server 输出 `PRINT`，MySQL 输出 `SELECT`（会多返回一个结果集）。字面量、`USING MESSAGE = <表达式>` 与格式参数（拼成 `CONCAT`）同样支持；目标为 SQL Server / MySQL 的标量函数时拒绝（T-SQL 函数不允许 `PRINT`，MySQL 存储函数不能返回结果集），请把校验移到调用方或过程。 |
+| `RAISE LOG` / `DEBUG`、裸 `RAISE`、`RAISE ... SQLSTATE` | 拒绝。`LOG` / `DEBUG` 只写 PostgreSQL 服务器日志，各目标没有等价的客户端消息通道；裸 `RAISE` 重抛当前异常，语句里没有消息；错误码没有可移植语义。 |
 | `BEGIN ... EXCEPTION WHEN OTHERS THEN ... END`（例程最外层） | PostgreSQL 目标支持，保留该块的自动回滚。空处理器按目标补 `NULL;` / `DO 0;` / `DECLARE @__dbm_noop bit;`。 |
 | 目标为 Oracle / SQL Server / MySQL 的异常块 | 拒绝。Oracle 和 SQL Server 的处理器不会自动回滚整个受保护块。MySQL 的 `DECLARE ... HANDLER` 必须声明在块首，当前生成器无法保持其位置和回滚语义。 |
 | 嵌套的异常块、PostgreSQL 源的具名条件（`WHEN unique_violation` / `SQLSTATE 'xxxxx'`）、多个处理器 | 拒绝。嵌套块会改变处理器包住哪些语句；PostgreSQL 要求 `WHEN OTHERS` 是最后一个处理器。Oracle 源的具名条件按 `ExceptionCompatibility` 映射（`DUP_VAL_ON_INDEX` 等 → PostgreSQL 条件名 / MySQL 错误码），`WHEN OTHERS` → MySQL `SQLEXCEPTION` / SQL Server `TRY/CATCH`；无映射条件与 SQL Server 目标的具名条件拒绝。 |

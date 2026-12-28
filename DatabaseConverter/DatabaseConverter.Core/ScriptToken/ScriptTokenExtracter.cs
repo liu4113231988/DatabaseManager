@@ -91,7 +91,10 @@ namespace DatabaseConverter.Core
                 case CallParameter parameter: Visit(parameter.Name); Visit(parameter.Value); break;
                 case PreparedStatement prepared: Visit(prepared.Id); Visit(prepared.FromSqlOrVariable); VisitAll(prepared.ExecuteVariables); break;
                 case ReturnStatement returnStatement: Visit(returnStatement.Value); Visit(returnStatement.Query); break;
-                case PrintStatement print: Visit(print.Content); break;
+                case PrintStatement print:
+                    Visit(print.Content);
+                    if (print.FormatParts != null) foreach (var part in print.FormatParts) Visit(part.Argument);
+                    break;
                 case RaiseErrorStatement raise:
                     Visit(raise.ErrorCode); Visit(raise.Content);
                     if (raise.FormatParts != null) foreach (var part in raise.FormatParts) Visit(part.Argument);

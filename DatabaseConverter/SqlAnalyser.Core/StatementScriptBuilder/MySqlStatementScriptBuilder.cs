@@ -438,7 +438,10 @@ namespace SqlAnalyser.Core
             }
             else if (statement is PrintStatement print)
             {
-                this.PrintMessage(print.Content?.Symbol);
+                if (print.FormatParts != null)
+                    this.PrintMessage(GetPrintMessage(print, arg => $"IFNULL(CAST({arg} AS CHAR), '<NULL>')"));
+                else
+                    this.PrintMessage(print.Content?.Symbol);
             }
             else if (statement is CallStatement call)
             {
