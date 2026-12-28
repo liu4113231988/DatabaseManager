@@ -41,6 +41,22 @@ namespace DatabaseConverter.Core
             if (MatchesOutsideLiterals(definition, @"\bDISTINCT\s+ON\s*\("))
                 throw new NotSupportedException(
                     "PostgreSQL DISTINCT ON requires a ROW_NUMBER() OVER (PARTITION BY ... ORDER BY ...) rewrite; it cannot be represented by plain DISTINCT in the target.");
+
+            // ILIKE 在 SQL Server / MySQL / Oracle / SQLite 都不是合法运算符；
+            // 简单改成 LIKE 会丢失大小写不敏感语义（依赖排序规则）。
+            if (MatchesOutsideLiterals(definition, @"\bILIKE\b"))
+                throw new NotSupportedException(
+                    "PostgreSQL ILIKE has no portable LIKE equivalent in the target; rewrite it as LOWER(<expression>) LIKE LOWER(<pattern>) or use a case-insensitive collation.");
+
+            // LIMIT ALL 表示无行数上限；目标生成器会输出非法 LIMIT 0,ALL / FETCH NEXT ALL ROWS ONLY。
+            if (MatchesOutsideLiterals(definition, @"\bLIMIT\s+ALL\b"))
+                throw new NotSupportedException(
+                    "PostgreSQL LIMIT ALL needs a target-specific unbounded limit rewrite; omit LIMIT or use the target's maximum row count instead.");
+
+            // WITH TIES 会返回与末行并列的全部记录，截断成 LIMIT n 会静默改变结果集。
+            if (MatchesOutsideLiterals(definition, @"\bWITH\s+TIES\b"))
+                throw new NotSupportedException(
+                    "WITH TIES requires a RANK()/DENSE_RANK() rewrite in the target; plain LIMIT/FETCH would silently drop tied rows.");
         }
 
         public static void ValidateSqlServerSource(string definition, DatabaseType target)
@@ -51,6 +67,11 @@ namespace DatabaseConverter.Core
             if (MatchesOutsideLiterals(definition, @"\b(?:CROSS|OUTER)\s+APPLY\b"))
                 throw new NotSupportedException(
                     "SQL Server CROSS/OUTER APPLY requires a target-specific LATERAL rewrite; rewrite the applied subquery as a LATERAL join or a correlated scalar subquery.");
+
+            // TOP (n) WITH TIES 会返回与末行并列的全部记录，转成 LIMIT n 会静默丢行。
+            if (MatchesOutsideLiterals(definition, @"\bWITH\s+TIES\b"))
+                throw new NotSupportedException(
+                    "SQL Server TOP ... WITH TIES requires a RANK()/DENSE_RANK() rewrite in the target; plain LIMIT/FETCH would silently drop tied rows.");
         }
 
         public static string RewriteOracleResidualMinus(string definition, DatabaseType source, DatabaseType target)

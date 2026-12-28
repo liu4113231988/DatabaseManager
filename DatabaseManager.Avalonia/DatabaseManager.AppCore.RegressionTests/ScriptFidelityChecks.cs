@@ -19,8 +19,9 @@ internal static class ScriptFidelityChecks
         CheckOracleBareFunctionsAndResidualSyntax();
         CheckJoinDerivedTablesAndNestedSetOperations();
         CheckTopParenthesesDecodeAndUnsupportedConstructs();
+        CheckPostgresCteAndRowLimits();
 
-        Console.WriteLine("Script fidelity checks passed: no leaked quotation chars, MySQL qualified columns and aliases preserved, PostgreSQL precision types resolve, Oracle bare functions map, residual (+) is rejected and unsafe constructs are blocked.");
+        Console.WriteLine("Script fidelity checks passed: no leaked quotation chars, MySQL qualified columns and aliases preserved, PostgreSQL precision types resolve, Oracle bare functions map, CTE and row limits translate, residual (+) is rejected and unsafe constructs are blocked.");
     }
 
     /// <summary>MySQL 源的表达式列必须换成目标方言引用符（或按目标方言去引号），否则目标库直接语法错误。</summary>
@@ -352,6 +353,68 @@ internal static class ScriptFidelityChecks
         AssertRejected(DatabaseType.SqlServer, DatabaseType.Postgres,
             "CREATE VIEW v AS SELECT a.id, b.val FROM acc a OUTER APPLY (SELECT TOP 1 val FROM log l WHERE l.id = a.id) b",
             "APPLY");
+    }
+
+    /// <summary>
+    /// PostgreSQL 的 CTE 正文、OFFSET（含 LIMIT n OFFSET m 与 OFFSET m FETCH）、FETCH FIRST
+    /// 之前解析不完整或丢失，会抛 ArgumentNullException 或静默丢掉偏移；WITH TIES / LIMIT ALL /
+    /// ILIKE 在目标库无等价写法时必须显式拒绝而不是输出非法 SQL。
+    /// </summary>
+    private static void CheckPostgresCteAndRowLimits()
+    {
+        const string cte = "CREATE VIEW v AS WITH c(id, nm) AS (SELECT id, name FROM acc WHERE id > 0), d AS (SELECT id FROM c) SELECT id FROM d";
+
+        string toSqlServer = Translate(DatabaseType.Postgres, DatabaseType.SqlServer, cte);
+        Assert(toSqlServer.Contains("WITH [c]", StringComparison.Ordinal)
+            && toSqlServer.Contains("([id],[nm])", StringComparison.Ordinal)
+            && toSqlServer.Contains("SELECT [id],[name]", StringComparison.Ordinal)
+            && toSqlServer.Contains("FROM [d]", StringComparison.Ordinal),
+            "PostgreSQL CTE 的列名、正文与主查询都应转换：" + toSqlServer);
+
+        string toMySql = Translate(DatabaseType.Postgres, DatabaseType.MySql, cte);
+        Assert(toMySql.Contains("WITH `c`", StringComparison.Ordinal)
+            && toMySql.Contains("(`id`,`nm`)", StringComparison.Ordinal)
+            && toMySql.Contains("FROM `d`", StringComparison.Ordinal),
+            "PostgreSQL CTE → MySQL 应保留列名并加反引号：" + toMySql);
+
+        string toSqlite = Translate(DatabaseType.Postgres, DatabaseType.Sqlite, cte);
+        Assert(toSqlite.Contains("WITH c", StringComparison.Ordinal)
+            && toSqlite.Contains("(id,nm)", StringComparison.Ordinal)
+            && toSqlite.Contains("SELECT id,name", StringComparison.Ordinal),
+            "PostgreSQL CTE → SQLite 应保留列名与正文：" + toSqlite);
+
+        string limitOffset = Translate(DatabaseType.Postgres, DatabaseType.MySql,
+            "CREATE VIEW v AS SELECT id FROM acc ORDER BY id LIMIT 5 OFFSET 2");
+        Assert(limitOffset.Contains("LIMIT 2,5", StringComparison.Ordinal),
+            "LIMIT n OFFSET m 的偏移量不能丢失：" + limitOffset);
+
+        string offsetFetch = Translate(DatabaseType.Postgres, DatabaseType.SqlServer,
+            "CREATE VIEW v AS SELECT id FROM acc ORDER BY id OFFSET 2 ROWS FETCH NEXT 5 ROWS ONLY");
+        Assert(offsetFetch.Contains("OFFSET 2 ROWS FETCH NEXT 5 ROWS ONLY", StringComparison.Ordinal),
+            "OFFSET m FETCH NEXT n ROWS ONLY 的偏移量不能丢失：" + offsetFetch);
+
+        string fetchFirst = Translate(DatabaseType.Postgres, DatabaseType.Oracle,
+            "CREATE VIEW v AS SELECT id FROM acc ORDER BY id FETCH FIRST 5 ROWS ONLY");
+        Assert(fetchFirst.Contains("FETCH NEXT 5 ROWS ONLY", StringComparison.Ordinal),
+            "FETCH FIRST n ROWS ONLY 应输出行数：" + fetchFirst);
+
+        AssertRejected(DatabaseType.Postgres, DatabaseType.MySql,
+            "CREATE VIEW v AS SELECT id FROM acc ORDER BY amount FETCH FIRST 5 ROWS WITH TIES",
+            "WITH TIES");
+        AssertRejected(DatabaseType.Postgres, DatabaseType.Sqlite,
+            "CREATE VIEW v AS SELECT id FROM acc LIMIT ALL OFFSET 3",
+            "LIMIT ALL");
+        AssertRejected(DatabaseType.Postgres, DatabaseType.Oracle,
+            "CREATE VIEW v AS SELECT id FROM acc WHERE name ILIKE 'a%'",
+            "ILIKE");
+        AssertRejected(DatabaseType.SqlServer, DatabaseType.MySql,
+            "CREATE VIEW v AS SELECT TOP (5) WITH TIES id, amount FROM acc ORDER BY amount",
+            "WITH TIES");
+
+        string literal = Translate(DatabaseType.Postgres, DatabaseType.MySql,
+            "CREATE VIEW v AS SELECT id FROM acc WHERE name = 'ILIKE'");
+        Assert(literal.Contains("'ILIKE'", StringComparison.Ordinal),
+            "字面量里的 ILIKE 不应触发守卫：" + literal);
     }
 
     private static void AssertRejected(DatabaseType sourceType, DatabaseType targetType, string definition, string reason)

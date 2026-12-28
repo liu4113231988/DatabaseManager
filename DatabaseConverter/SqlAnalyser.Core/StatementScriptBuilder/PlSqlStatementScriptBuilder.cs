@@ -806,6 +806,11 @@ namespace SqlAnalyser.Core
                     if (i == 0)
                     {
                         this.AppendLine($"WITH {withStatement.Name}");
+
+                        if (withStatement.Columns != null && withStatement.Columns.Count > 0)
+                        {
+                            this.AppendLine($"({string.Join(",", withStatement.Columns.Select(item => item))})");
+                        }
                     }
                     else
                     {

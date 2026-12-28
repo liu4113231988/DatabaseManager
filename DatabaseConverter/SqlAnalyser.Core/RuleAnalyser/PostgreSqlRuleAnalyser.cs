@@ -492,18 +492,55 @@ namespace SqlAnalyser.Core
                     WithStatement withStatement = new WithStatement();
                     withStatement.Name = new TableName(cte.name());
 
+                    var cteColumns = cte.opt_name_list()?.name_list()?.name();
+
+                    if (cteColumns != null && cteColumns.Length > 0)
+                    {
+                        withStatement.Columns = cteColumns.Select(item => new ColumnName(item)).ToList();
+                    }
+
+                    // 之前只登记 CTE 名称、不解析其正文，生成时 AppendChildStatements 收到 null
+                    // 直接抛 ArgumentNullException。递归复用同一条 SELECT 解析链路让 CTE 内的
+                    // 集合运算、排序、列引用符与分页都能按目标方言生成。
+                    var cteSelect = cte.preparablestmt()?.selectstmt();
+                    withStatement.SelectStatements = cteSelect == null
+                        ? new List<SelectStatement>()
+                        : new List<SelectStatement> { this.ParseSelectStatement(cteSelect) };
+
                     statement.WithStatements.Add(withStatement);
                 }
             }
 
-            var limit = select?.select_limit()?.limit_clause();
+            var selectLimit = select?.select_limit();
+            var limit = selectLimit?.limit_clause();
+            var offset = selectLimit?.offset_clause();
 
-            if (limit != null)
+            // OFFSET 有两种写法：LIMIT n OFFSET m 的 offset_clause 位于 select_limit 下，
+            // 而 OFFSET m FETCH NEXT n ROWS ONLY 的偏移量在 limit_clause 里。
+            // 只查 limit_clause.select_offset_value() 会静默丢掉前者的偏移量。
+            TokenInfo startRowIndex = null;
+
+            if (limit?.select_offset_value() != null)
+                startRowIndex = new TokenInfo(limit.select_offset_value());
+            else if (offset?.select_offset_value() != null)
+                startRowIndex = new TokenInfo(offset.select_offset_value());
+            else if (offset?.select_fetch_first_value() != null)
+                startRowIndex = new TokenInfo(offset.select_fetch_first_value());
+
+            // FETCH FIRST/NEXT n ROWS ONLY 的值在 select_fetch_first_value()，不在 select_limit_value()。
+            TokenInfo rowCount = null;
+
+            if (limit?.select_limit_value() != null)
+                rowCount = new TokenInfo(limit.select_limit_value());
+            else if (limit?.select_fetch_first_value() != null)
+                rowCount = new TokenInfo(limit.select_fetch_first_value());
+
+            if (limit != null || offset != null)
             {
-                statement.LimitInfo = new SelectLimitInfo()
+                statement.LimitInfo = new SelectLimitInfo
                 {
-                    StartRowIndex = new TokenInfo(limit.select_offset_value()),
-                    RowCount = new TokenInfo(limit.select_limit_value())
+                    StartRowIndex = startRowIndex,
+                    RowCount = rowCount,
                 };
             }
 
