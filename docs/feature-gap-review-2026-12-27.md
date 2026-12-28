@@ -212,4 +212,6 @@
 
 - 合并后的 Avalonia Release 零警告/错误；在隔离 PostgreSQL 17.12（临时数据库，完整 P0/P2/对象范围/目标与源守卫/定时迁移同步）和 SQLite 环境执行 AppCore 全套回归，末行 All regression checks passed。首次临时实例连接上限 100 不够长套件多数据库连接池，使用新隔离实例 300 连接完成复验；非生产配置建议。
 
+- 首次发行 Linux 包级 P0 冒烟发现 SQL Server 分区目录模拟数据仍为旧 sys.types 列且 SQLite 无法执行 T-SQL 转换表达式。改用直接读取 sql_variant 的 provider-specific typed mapper（decimal(38) 精度、NULL、100ns 时间、时区、二进制与不受区域设置影响的数值），同步升级 P0 模拟目录，保留实际元数据读取路径与 AOT 行映射校验；使用独立重试标记重新执行正式发布门槛。
+
 以上不意味着所有真实商业数据库、复杂转换或 UI 现场验收均完成；未验收边界依旧保留。

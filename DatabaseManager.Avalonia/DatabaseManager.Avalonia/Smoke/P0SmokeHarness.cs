@@ -1026,17 +1026,18 @@ public static class P0SmokeHarness
             CREATE TABLE sys.columns(object_id INTEGER, column_id INTEGER, name TEXT);
             INSERT INTO sys.columns VALUES (1, 2, 'created_at');
             CREATE TABLE sys.partition_functions(function_id INTEGER, name TEXT, type TEXT, boundary_value_on_right INTEGER);
-            INSERT INTO sys.partition_functions VALUES (3, 'pf_orders', 'RANGE', 1);
+            INSERT INTO sys.partition_functions VALUES (3, 'pf_orders', 'R', 1), (4, 'pf_numeric', 'R', 0);
             CREATE TABLE sys.destination_data_spaces(partition_scheme_id INTEGER, destination_id INTEGER, data_space_id INTEGER);
             INSERT INTO sys.destination_data_spaces VALUES (7, 1, 11), (7, 2, 12);
             CREATE TABLE sys.filegroups(data_space_id INTEGER, name TEXT);
             INSERT INTO sys.filegroups VALUES (11, 'fg_2025'), (12, 'fg_2026');
-            CREATE TABLE sys.partition_parameters(function_id INTEGER, system_type_id INTEGER, max_length INTEGER, precision INTEGER, scale INTEGER);
-            INSERT INTO sys.partition_parameters VALUES (3, 61, 8, 0, 0);
-            CREATE TABLE sys.types(system_type_id INTEGER, name TEXT);
-            INSERT INTO sys.types VALUES (61, 'datetime2');
-            CREATE TABLE sys.partition_range_values(function_id INTEGER, boundary_id INTEGER, value TEXT);
-            INSERT INTO sys.partition_range_values VALUES (3, 1, '2025-01-01'), (3, 2, '2026-01-01');
+            CREATE TABLE sys.partition_parameters(function_id INTEGER, system_type_id INTEGER, user_type_id INTEGER, max_length INTEGER, precision INTEGER, scale INTEGER);
+            INSERT INTO sys.partition_parameters VALUES (3, 42, 42, 8, 27, 7), (4, 127, 127, 8, 19, 0);
+            CREATE TABLE sys.types(system_type_id INTEGER, user_type_id INTEGER, name TEXT);
+            INSERT INTO sys.types VALUES (42, 42, 'datetime2'), (42, 999, 'same_system_type_alias'), (127, 127, 'bigint');
+            CREATE TABLE sys.partition_range_values(function_id INTEGER, boundary_id INTEGER, value);
+            INSERT INTO sys.partition_range_values VALUES (3, 1, '2025-01-01T01:01:00.1234567'), (3, 2, '2026-01-01T00:00:00.0000001'),
+                                                           (4, 1, NULL), (4, 2, -1), (4, 3, 9223372036854775807);
             """;
         await command.ExecuteNonQueryAsync();
 
@@ -1046,10 +1047,19 @@ public static class P0SmokeHarness
             || scheme.FunctionName != "pf_orders" || scheme.Filegroups.Count != 2)
             throw new InvalidOperationException("SQL Server partition scheme rows must map without dynamic code.");
         var functions = await interpreter.GetPartitionFunctions(fixture, new[] { "pf_orders" }, true);
-        if (functions.Count != 1 || functions[0].Name != "pf_orders" || functions[0].Type != "RANGE"
+        if (functions.Count != 1 || functions[0].Name != "pf_orders" || functions[0].Type != "R"
             || !functions[0].IsOnRight || functions[0].Values.Count != 2
-            || functions[0].Values[0] != "2025-01-01")
+            || functions[0].DataTypeInfo?.DataType != "datetime2" || functions[0].DataTypeInfo.Scale != 7
+            || functions[0].Values[0] != "2025-01-01T01:01:00.1234567"
+            || functions[0].Values[1] != "2026-01-01T00:00:00.0000001")
             throw new InvalidOperationException("SQL Server partition function rows must map without dynamic code.");
+        var numeric = (await interpreter.GetPartitionFunctions(fixture, ["pf_numeric"], true)).Single();
+        if (numeric.IsOnRight || numeric.DataTypeInfo?.DataType != "bigint" ||
+            !numeric.Values.SequenceEqual(new string?[] { null, "-1", "9223372036854775807" }))
+            throw new InvalidOperationException("SQL Server partition mapper must preserve null and bigint boundaries.");
+        var dateTypes = await interpreter.GetPartitionFunctionDataTypes(fixture, ["pf_orders"]);
+        if (dateTypes.Count != 1)
+            throw new InvalidOperationException("SQL Server partition data types must not duplicate rows for system type aliases.");
     }
 
     private sealed class FixtureUsers : DefaultDbUserService, IDbUserService

@@ -25,6 +25,7 @@ internal static class TableDesignerChecks
         VerifyCommentChanges();
         VerifyCharsetAndComputedChanges();
         VerifyPartitionDefinitionOrderAndLiterals();
+        VerifyPartitionBoundaryMapper();
         await VerifySqliteCreateAndAlterAsync();
         await VerifySqliteRebuildAsync();
         if (Environment.GetEnvironmentVariable("DBM_OBJECT_SCOPE_POSTGRES") is { Length: > 0 } pg)
@@ -711,6 +712,37 @@ internal static class TableDesignerChecks
             && result.Contains("CREATE PARTITION SCHEME [s]]c]", StringComparison.Ordinal)
             && result.Contains("AS PARTITION [f]]n]", StringComparison.Ordinal)
             && result.Contains("TO ([p]]g])", StringComparison.Ordinal), "SQL Server partition DDL must preserve dependencies, boundaries and identifiers: " + result);
+    }
+
+    private static void VerifyPartitionBoundaryMapper()
+    {
+        var method = typeof(SqlServerInterpreter).GetMethod("FormatPartitionBoundary",
+            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
+        string? Format(object value) => (string?)method.Invoke(null, new[] { value });
+        var previous = System.Globalization.CultureInfo.CurrentCulture;
+        try
+        {
+            System.Globalization.CultureInfo.CurrentCulture = System.Globalization.CultureInfo.GetCultureInfo("fr-FR");
+            Check(Format(System.Data.SqlTypes.SqlDecimal.Parse("123456789012345678901234567890.12345678"))
+                    == "123456789012345678901234567890.12345678",
+                "SQL variant decimal(38,8) must preserve all digits beyond CLR decimal precision.");
+            Check(Format(new System.Data.SqlTypes.SqlMoney(1234.5001m)) == "1234.5001"
+                && Format(new System.Data.SqlTypes.SqlDouble(0.125)) == "0.125"
+                && Format(new System.Data.SqlTypes.SqlSingle(0.125f)) == "0.125"
+                && Format(new System.Data.SqlTypes.SqlString("O'Brien")) == "O'Brien"
+                && Format(new System.Data.SqlTypes.SqlBinary(new byte[] { 0, 255 })) == "0x00FF"
+                && Format(System.Data.SqlTypes.SqlDecimal.Null) is null && Format(DBNull.Value) is null,
+                "Provider-specific boundary values must be lossless and culture-invariant.");
+            Check(Format(new DateTime(2026, 1, 1).AddTicks(1)) == "2026-01-01T00:00:00.0000001"
+                && Format(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.FromHours(8)).AddTicks(1))
+                    == "2026-01-01T00:00:00.0000001+08:00"
+                && Format(TimeSpan.FromTicks(1)) == "00:00:00.0000001",
+                "Date/time boundaries must preserve 100ns ticks and offsets.");
+        }
+        finally
+        {
+            System.Globalization.CultureInfo.CurrentCulture = previous;
+        }
     }
 
     private static async Task VerifySqliteIdentityAsync(DefaultTableDesignService service, SqliteConnection db, string file)

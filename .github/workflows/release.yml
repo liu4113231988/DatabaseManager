@@ -4,7 +4,7 @@ on:
   push:
     branches: [master]
     # Adding this explicit request starts the approved release, not editing notes.
-    paths: [.github/release-requests/v1.5.2]
+    paths: [.github/release-requests/v1.5.2-retry1]
   workflow_dispatch:
     inputs:
       publish:
@@ -44,7 +44,7 @@ jobs:
           test -s ".github/release-notes/$tag.md"
           if [[ "$GITHUB_EVENT_NAME" == push ]]; then
             test "$GITHUB_REF" = refs/heads/master
-            request=".github/release-requests/$tag"
+            request=".github/release-requests/${tag}-retry1"
             test "$(cat "$request")" = "$tag"
             [[ "$PUSH_BEFORE" =~ ^[0-9a-f]{40}$ ]]
             test "$(git diff --diff-filter=A --name-only "$PUSH_BEFORE" "$GITHUB_SHA" -- "$request")" = "$request"

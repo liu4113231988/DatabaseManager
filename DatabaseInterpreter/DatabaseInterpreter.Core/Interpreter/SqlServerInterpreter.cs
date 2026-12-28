@@ -9,6 +9,8 @@ using System.Collections;
 using System.Collections.Generic;
 using System.Data;
 using System.Data.Common;
+using System.Data.SqlTypes;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text;
@@ -966,21 +968,7 @@ JOIN sys.types t on p.user_type_id = t.user_type_id";
         public async Task<List<PartitionFunctionValue>> GetPartitionFunctionValues(DbConnection dbConnection, string[] functionNames)
         {
             string sql =
-$@"SELECT f.name as [FunctionName],
- CASE CONVERT(sysname,SQL_VARIANT_PROPERTY(v.value,'BaseType'))
- WHEN 'date' THEN CONVERT(nvarchar(10),CONVERT(date,v.value),23)
- WHEN 'datetime' THEN CONVERT(nvarchar(30),CONVERT(datetime,v.value),126)
- WHEN 'smalldatetime' THEN CONVERT(nvarchar(30),CONVERT(smalldatetime,v.value),126)
- WHEN 'datetime2' THEN CONVERT(nvarchar(40),CONVERT(datetime2(7),v.value),126)
- WHEN 'datetimeoffset' THEN CONVERT(nvarchar(50),CONVERT(datetimeoffset(7),v.value),127)
- WHEN 'time' THEN CONVERT(nvarchar(30),CONVERT(time(7),v.value),126)
- WHEN 'binary' THEN CONVERT(nvarchar(max),CONVERT(varbinary(8000),v.value),1)
- WHEN 'varbinary' THEN CONVERT(nvarchar(max),CONVERT(varbinary(8000),v.value),1)
- WHEN 'float' THEN CONVERT(nvarchar(40),CONVERT(float,v.value),3)
- WHEN 'real' THEN CONVERT(nvarchar(40),CONVERT(real,v.value),3)
- WHEN 'money' THEN CONVERT(nvarchar(40),CONVERT(money,v.value),2)
- WHEN 'smallmoney' THEN CONVERT(nvarchar(40),CONVERT(smallmoney,v.value),2)
- ELSE CONVERT(nvarchar(max),v.value) END as [Value]
+$@"SELECT f.name as [FunctionName], v.value as [Value]
 FROM sys.partition_functions f
 JOIN sys.partition_range_values v on v.function_id = f.function_id";
 
@@ -1001,10 +989,48 @@ JOIN sys.partition_range_values v on v.function_id = f.function_id";
             var values = await ReadPartitionRowsAsync(this, dbConnection, sql, reader => new PartitionFunctionValue
             {
                 FunctionName = ReadString(reader, 0),
-                Value = ReadString(reader, 1),
+                Value = reader.IsDBNull(1) ? null : FormatPartitionBoundary(reader.GetProviderSpecificValue(1)),
             }, parameters.ToArray());
 
             return values;
+        }
+        /// <summary>Formats sql_variant boundaries without locale or CLR decimal precision loss.</summary>
+        internal static string FormatPartitionBoundary(object value)
+        {
+            var invariant = CultureInfo.InvariantCulture;
+            return value switch
+            {
+                null or DBNull => null,
+                INullable nullable when nullable.IsNull => null,
+                SqlDecimal number => number.ToString(),
+                SqlMoney money => money.Value.ToString(invariant),
+                SqlDouble number => number.Value.ToString("R", invariant),
+                SqlSingle number => number.Value.ToString("R", invariant),
+                SqlByte number => number.Value.ToString(invariant),
+                SqlInt16 number => number.Value.ToString(invariant),
+                SqlInt32 number => number.Value.ToString(invariant),
+                SqlInt64 number => number.Value.ToString(invariant),
+                SqlBoolean bit => bit.Value ? "1" : "0",
+                SqlDateTime time => FormatPartitionBoundary(time.Value),
+                SqlGuid guid => guid.Value.ToString("D"),
+                SqlString str => str.Value,
+                SqlBinary binary => FormatPartitionBoundary(binary.Value),
+                SqlBytes binary => FormatPartitionBoundary(binary.Value),
+                byte[] bytes => "0x" + Convert.ToHexString(bytes),
+                DateTime time => time.ToString("yyyy-MM-ddTHH:mm:ss.fffffff", invariant),
+                DateTimeOffset time => time.ToString("yyyy-MM-ddTHH:mm:ss.fffffffzzz", invariant),
+                TimeSpan time => time.ToString("c", invariant),
+                DateOnly date => date.ToString("yyyy-MM-dd", invariant),
+                TimeOnly time => time.ToString("HH:mm:ss.fffffff", invariant),
+                bool bit => bit ? "1" : "0",
+                Guid guid => guid.ToString("D"),
+                double number => number.ToString("R", invariant),
+                float number => number.ToString("R", invariant),
+                decimal number => number.ToString(invariant),
+                byte or short or int or long => Convert.ToString(value, invariant),
+                string str => str,
+                _ => throw new NotSupportedException($"Unsupported SQL Server partition boundary type: {value.GetType().Name}")
+            };
         }
         #endregion
         #endregion
