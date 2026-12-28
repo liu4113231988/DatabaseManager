@@ -24,6 +24,8 @@ internal static class TableDesignerChecks
         VerifyRenameTableScripts();
         VerifyCommentChanges();
         VerifyCharsetAndComputedChanges();
+        VerifyPartitionDefinitionOrderAndLiterals();
+        VerifyPartitionBoundaryMapper();
         await VerifySqliteCreateAndAlterAsync();
         await VerifySqliteRebuildAsync();
         if (Environment.GetEnvironmentVariable("DBM_OBJECT_SCOPE_POSTGRES") is { Length: > 0 } pg)
@@ -697,6 +699,123 @@ internal static class TableDesignerChecks
         }
     }
 
+    private static void VerifyPartitionDefinitionOrderAndLiterals()
+    {
+        var interpreter = DbInterpreterHelper.GetDbInterpreter(DatabaseType.SqlServer, new ConnectionInfo(), new DbInterpreterOption());
+        var result = DefaultTableDesignService.BuildSqlServerPartitionDefinition(new SqlServerScriptGenerator(interpreter),
+            new PartitionFunction { Name = "f]n", Type = "R", IsOnRight = true,
+                DataTypeInfo = new PartitionFunctionDataTypeInfo { DataType = "nvarchar", MaxLength = 80 },
+                Values = new() { null!, "分区'O", "" } },
+            new PartitionScheme { SchemeName = "s]c", FunctionName = "f]n", Filegroups = new() { "p]g" } });
+        Check(result.StartsWith("CREATE PARTITION FUNCTION [f]]n]", StringComparison.Ordinal)
+            && result.Contains("NULL,N'分区''O',N''", StringComparison.Ordinal)
+            && result.Contains("CREATE PARTITION SCHEME [s]]c]", StringComparison.Ordinal)
+            && result.Contains("AS PARTITION [f]]n]", StringComparison.Ordinal)
+            && result.Contains("TO ([p]]g])", StringComparison.Ordinal), "SQL Server partition DDL must preserve dependencies, boundaries and identifiers: " + result);
+    }
+
+    private static void VerifyPartitionBoundaryMapper()
+    {
+        var method = typeof(SqlServerInterpreter).GetMethod("FormatPartitionBoundary",
+            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
+        string? Format(object value) => (string?)method.Invoke(null, new[] { value });
+        var previous = System.Globalization.CultureInfo.CurrentCulture;
+        try
+        {
+            System.Globalization.CultureInfo.CurrentCulture = System.Globalization.CultureInfo.GetCultureInfo("fr-FR");
+            Check(Format(System.Data.SqlTypes.SqlDecimal.Parse("123456789012345678901234567890.12345678"))
+                    == "123456789012345678901234567890.12345678",
+                "SQL variant decimal(38,8) must preserve all digits beyond CLR decimal precision.");
+            Check(Format(new System.Data.SqlTypes.SqlMoney(1234.5001m)) == "1234.5001"
+                && Format(new System.Data.SqlTypes.SqlDouble(0.125)) == "0.125"
+                && Format(new System.Data.SqlTypes.SqlSingle(0.125f)) == "0.125"
+                && Format(new System.Data.SqlTypes.SqlString("O'Brien")) == "O'Brien"
+                && Format(new System.Data.SqlTypes.SqlBinary(new byte[] { 0, 255 })) == "0x00FF"
+                && Format(System.Data.SqlTypes.SqlDecimal.Null) is null && Format(DBNull.Value) is null,
+                "Provider-specific boundary values must be lossless and culture-invariant.");
+            Check(Format(new DateTime(2026, 1, 1).AddTicks(1)) == "2026-01-01T00:00:00.0000001"
+                && Format(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.FromHours(8)).AddTicks(1))
+                    == "2026-01-01T00:00:00.0000001+08:00"
+                && Format(TimeSpan.FromTicks(1)) == "00:00:00.0000001",
+                "Date/time boundaries must preserve 100ns ticks and offsets.");
+        }
+        finally
+        {
+            System.Globalization.CultureInfo.CurrentCulture = previous;
+        }
+    }
+
+    private static async Task VerifySqliteIdentityAsync(DefaultTableDesignService service, SqliteConnection db, string file)
+    {
+        async Task Run(string sql)
+        {
+            await using var command = new SqliteCommand(sql, db);
+            await command.ExecuteNonQueryAsync();
+        }
+        async Task<string?> Scalar(string sql)
+        {
+            await using var command = new SqliteCommand(sql, db);
+            return Convert.ToString(await command.ExecuteScalarAsync());
+        }
+
+        await Run("""
+            CREATE TABLE events(id INTEGER PRIMARY KEY AUTOINCREMENT, payload TEXT);
+            INSERT INTO events(id,payload) VALUES(10,'a'),(99,'b');
+            DELETE FROM events;
+            CREATE TABLE sparse("rowid" TEXT, payload TEXT);
+            INSERT INTO sparse(_rowid_,rowid,payload) VALUES(7,'s','z'),(88,'t','y');
+            CREATE UNIQUE INDEX sparse_partial ON sparse(payload COLLATE NOCASE DESC) WHERE rowid='s';
+            CREATE INDEX sparse_expr ON sparse(length(payload));
+            """);
+        var events = await service.LoadTableAsync("sqlite-rebuild", file, "events", null, false);
+        events.Design.Columns.Single(c => c.Name == "payload").DefaultValue = "'new'";
+        var preview = await service.GenerateScriptsAsync("sqlite-rebuild", file, events.Design);
+        Check(preview.IsSuccess, "Empty autoincrement table rebuild preview: " + preview.ErrorMessage);
+        // Historical high-water can advance after preview without any schema change.
+        await Run("INSERT INTO events(id) VALUES(110); DELETE FROM events;");
+        var applied = await service.SavePreviewAsync(preview);
+        Check(applied.IsSuccess, "Empty autoincrement table rebuild: " + applied.ErrorMessage);
+        await Run("INSERT INTO events DEFAULT VALUES");
+        Check(await Scalar("SELECT id FROM events") == "111", "Rebuild must not reuse deleted AUTOINCREMENT IDs.");
+
+        var sparse = await service.LoadTableAsync("sqlite-rebuild", file, "sparse", null, false);
+        Check(sparse.IsSuccess, "Sparse rowid/partial index fixture: " + sparse.ErrorMessage);
+        sparse.Design.Columns.Single(c => c.Name == "payload").DefaultValue = "'z'";
+        var first = await service.GenerateScriptsAsync("sqlite-rebuild", file, sparse.Design);
+        Check(first.IsSuccess, "Sparse table preview: " + first.ErrorMessage);
+        await Run("CREATE TRIGGER sparse_writer AFTER INSERT ON sparse BEGIN SELECT 1; END;");
+        Check(!(await service.SavePreviewAsync(first)).IsSuccess, "Schema drift after preview must not discard a new trigger.");
+        sparse = await service.LoadTableAsync("sqlite-rebuild", file, "sparse", null, false);
+        sparse.Design.Columns.Single(c => c.Name == "payload").DefaultValue = "'z'";
+        sparse.Design.Name = "sparse_v2";
+        var renamed = await service.GenerateScriptsAsync("sqlite-rebuild", file, sparse.Design);
+        Check(renamed.IsSuccess, "Sparse table rename/rebuild preview: " + renamed.ErrorMessage);
+        var result = await service.SavePreviewAsync(renamed);
+        Check(result.IsSuccess, "Sparse table rename/rebuild failed: " + result.ErrorMessage);
+        Check(await Scalar("SELECT group_concat(_rowid_) FROM (SELECT _rowid_ FROM sparse_v2 ORDER BY _rowid_)") == "7,88",
+            "Rebuild should preserve gaps even when ROWID is shadowed by an ordinary column.");
+        Check((await Scalar("SELECT sql FROM sqlite_master WHERE name='sparse_partial'"))?.Contains("WHERE rowid='s'") == true,
+            "Rebuild and rename must retain partial index predicate.");
+        Check(await Scalar("SELECT count(*) FROM sparse_v2 INDEXED BY sparse_expr WHERE length(payload)=1") == "2",
+            "A noneditable expression-only index must survive rebuilding and renaming.");
+        await Run("INSERT INTO sparse_v2(rowid,payload) VALUES('outside','Z')");
+        bool rejected = false;
+        try { await Run("INSERT INTO sparse_v2(rowid,payload) VALUES('s','Z')"); } catch (SqliteException ex) when (ex.SqliteErrorCode == 19) { rejected = true; }
+        Check(rejected, "Rebuilt partial index must preserve NOCASE UNIQUE semantics only within its predicate.");
+
+        await Run("CREATE TABLE conflict_sample(code TEXT UNIQUE ON CONFLICT IGNORE, note TEXT)");
+        var conflict = await service.LoadTableAsync("sqlite-rebuild", file, "conflict_sample", null, false);
+        conflict.Design.Columns.Single(c => c.Name == "note").DefaultValue = "''";
+        Check(!(await service.GenerateScriptsAsync("sqlite-rebuild", file, conflict.Design)).IsSuccess,
+            "Rebuild must not silently replace an existing ON CONFLICT policy with ABORT.");
+        await Run("CREATE TABLE generated_sample(v INTEGER, doubled INTEGER GENERATED ALWAYS AS (v * 2) STORED)");
+        var generated = await service.LoadTableAsync("sqlite-rebuild", file, "generated_sample", null, false);
+        Check(generated.IsSuccess, "Generated column fixture: " + generated.ErrorMessage);
+        generated.Design.Columns.Single(c => c.Name == "v").DefaultValue = "1";
+        var unsupported = await service.GenerateScriptsAsync("sqlite-rebuild", file, generated.Design);
+        Check(!unsupported.IsSuccess && !unsupported.HasScripts, "Generated columns may not silently become ordinary columns.");
+    }
+
     private static async Task VerifySqliteRebuildAsync()
     {
         var folder = Directory.CreateTempSubdirectory();
@@ -948,6 +1067,8 @@ internal static class TableDesignerChecks
             await using (var renamedData = new SqliteCommand("SELECT COUNT(*) FROM items_v2 WHERE id=1 AND note='n'", db))
                 Check(Convert.ToInt64(await renamedData.ExecuteScalarAsync()) == 1,
                     "Rename plus rebuild must preserve existing rows.");
+
+            await VerifySqliteIdentityAsync(service, db, file);
 
             // 分区页等显式脚本执行路径共用 ExecuteScriptAsync：事务内执行，失败回滚。
             var scriptResult = await service.ExecuteScriptAsync("sqlite-rebuild", file,

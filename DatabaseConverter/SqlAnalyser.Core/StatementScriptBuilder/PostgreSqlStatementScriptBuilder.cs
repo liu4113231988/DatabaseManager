@@ -616,9 +616,9 @@ namespace SqlAnalyser.Core
             }
             else if (statement is RaiseErrorStatement error)
             {
-                if (error.Content != null)
+                if (error.Content != null || error.FormatParts != null)
                 {
-                    this.AppendLine($"RAISE EXCEPTION '%',{error.Content};");
+                    this.AppendLine($"RAISE EXCEPTION '%',{GetRaiseMessage(error, arg => $"COALESCE(CAST({arg} AS text), '<NULL>')")};");
                 }
             }
             else if (statement is PreparedStatement prepared)

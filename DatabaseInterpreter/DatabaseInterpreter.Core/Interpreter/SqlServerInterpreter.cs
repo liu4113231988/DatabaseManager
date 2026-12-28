@@ -9,6 +9,8 @@ using System.Collections;
 using System.Collections.Generic;
 using System.Data;
 using System.Data.Common;
+using System.Data.SqlTypes;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text;
@@ -934,7 +936,7 @@ FROM sys.partition_functions f";
 $@"SELECT f.name as [FunctionName], t.name as DataType, p.max_length as MaxLength, p.precision as [Precision], p.scale as [Scale]
 FROM sys.partition_functions f
 JOIN sys.partition_parameters p on p.function_id = f.function_id
-JOIN sys.types t on p.system_type_id = t.system_type_id";
+JOIN sys.types t on p.user_type_id = t.user_type_id";
 
             if (functionNames != null && functionNames.Any())
             {
@@ -987,25 +989,48 @@ JOIN sys.partition_range_values v on v.function_id = f.function_id";
             var values = await ReadPartitionRowsAsync(this, dbConnection, sql, reader => new PartitionFunctionValue
             {
                 FunctionName = ReadString(reader, 0),
-                Value = ReadString(reader, 1),
+                Value = reader.IsDBNull(1) ? null : FormatPartitionBoundary(reader.GetProviderSpecificValue(1)),
             }, parameters.ToArray());
 
-            foreach (var value in values)
-            {
-                string v = value.Value;
-
-                if (v.Contains(" 00:00:00"))
-                {
-                    string convertedValue = v;
-
-                    if (DateTime.TryParse(v, out _))
-                    {
-                        value.Value = DateTime.Parse(v).ToString("yyyy-MM-dd");
-                    }                    
-                }               
-            }
-
             return values;
+        }
+        /// <summary>Formats sql_variant boundaries without locale or CLR decimal precision loss.</summary>
+        internal static string FormatPartitionBoundary(object value)
+        {
+            var invariant = CultureInfo.InvariantCulture;
+            return value switch
+            {
+                null or DBNull => null,
+                INullable nullable when nullable.IsNull => null,
+                SqlDecimal number => number.ToString(),
+                SqlMoney money => money.Value.ToString(invariant),
+                SqlDouble number => number.Value.ToString("R", invariant),
+                SqlSingle number => number.Value.ToString("R", invariant),
+                SqlByte number => number.Value.ToString(invariant),
+                SqlInt16 number => number.Value.ToString(invariant),
+                SqlInt32 number => number.Value.ToString(invariant),
+                SqlInt64 number => number.Value.ToString(invariant),
+                SqlBoolean bit => bit.Value ? "1" : "0",
+                SqlDateTime time => FormatPartitionBoundary(time.Value),
+                SqlGuid guid => guid.Value.ToString("D"),
+                SqlString str => str.Value,
+                SqlBinary binary => FormatPartitionBoundary(binary.Value),
+                SqlBytes binary => FormatPartitionBoundary(binary.Value),
+                byte[] bytes => "0x" + Convert.ToHexString(bytes),
+                DateTime time => time.ToString("yyyy-MM-ddTHH:mm:ss.fffffff", invariant),
+                DateTimeOffset time => time.ToString("yyyy-MM-ddTHH:mm:ss.fffffffzzz", invariant),
+                TimeSpan time => time.ToString("c", invariant),
+                DateOnly date => date.ToString("yyyy-MM-dd", invariant),
+                TimeOnly time => time.ToString("HH:mm:ss.fffffff", invariant),
+                bool bit => bit ? "1" : "0",
+                Guid guid => guid.ToString("D"),
+                double number => number.ToString("R", invariant),
+                float number => number.ToString("R", invariant),
+                decimal number => number.ToString(invariant),
+                byte or short or int or long => Convert.ToString(value, invariant),
+                string str => str,
+                _ => throw new NotSupportedException($"Unsupported SQL Server partition boundary type: {value.GetType().Name}")
+            };
         }
         #endregion
         #endregion

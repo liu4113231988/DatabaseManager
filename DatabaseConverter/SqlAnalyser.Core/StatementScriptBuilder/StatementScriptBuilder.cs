@@ -127,6 +127,19 @@ namespace SqlAnalyser.Core
             this.builder.Clear();
         }
 
+        protected static string GetRaiseMessage(RaiseErrorStatement error, Func<TokenInfo, string> stringify, string literalPrefix = "")
+        {
+            if (error.FormatParts == null) return error.Content?.Symbol;
+            string message = null;
+            foreach (var (literal, arg) in error.FormatParts)
+            {
+                string piece = arg == null ? literalPrefix + literal : stringify(arg);
+                // Oracle CONCAT accepts exactly two arguments.
+                message = message == null ? piece : $"CONCAT({message}, {piece})";
+            }
+            return message;
+        }
+
         protected virtual void BuildSelectStatement(SelectStatement select, bool appendSeparator = true) { }
 
         protected void BuildSelectStatementFromItems(SelectStatement selectStatement)

@@ -107,6 +107,34 @@ public static partial class SqlCompletion
         return new(i,LexKind.Symbol);
     }
 
+    // Parameter markers are recognized only in executable SQL. Reuse the editor's
+    // dialect lexer so a quoted identifier, comment or dollar body cannot become a value.
+    internal static IEnumerable<(int Start, int End, string Name)> ParameterTokens(string sql, DatabaseType type)
+    {
+        for (int i = 0; i < sql.Length;)
+        {
+            // '[' also opens a subscript (and can contain a parameter) outside T-SQL/SQLite.
+            if (sql[i] == '[' && type is not (DatabaseType.SqlServer or DatabaseType.Sqlite or DatabaseType.Unknown))
+            { i++; continue; }
+            var token = ReadLexeme(sql, i, type);
+            if (token.Kind == LexKind.Ambiguous)
+                throw new InvalidOperationException("参数替换遇到依赖会话模式的 SQL 引号或注释；请改用无歧义的写法或关闭参数面板。");
+            if (token.Kind == LexKind.Symbol && sql[i] is '@' or ':')
+            {
+                int start = i++;
+                if (i < sql.Length && sql[i] == sql[start]) { i++; continue; } // ::cast / @@system
+                if (i < sql.Length && (char.IsAsciiLetter(sql[i]) || sql[i] == '_'))
+                {
+                    i++;
+                    while (i < sql.Length && (char.IsAsciiLetterOrDigit(sql[i]) || sql[i] == '_')) i++;
+                    yield return (start, i, sql[(start + 1)..i]);
+                }
+                continue;
+            }
+            i = token.End;
+        }
+    }
+
     private static bool IsGoLine(string sql,int start,int end,out int lineEnd)
     {
         lineEnd=end;

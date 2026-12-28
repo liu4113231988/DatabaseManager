@@ -138,7 +138,7 @@ internal static class ScriptFidelityChecks
 
         Assert(toPostgres.Contains("CURRENT_TIMESTAMP AS \"ts\"", StringComparison.Ordinal)
             && toPostgres.Contains("CURRENT_TIMESTAMP AS \"sts\"", StringComparison.Ordinal)
-            && toPostgres.Contains("CURRENT_DATE AS \"d\"", StringComparison.Ordinal),
+            && toPostgres.Contains("DATE_TRUNC('second', CAST(STATEMENT_TIMESTAMP() AS timestamp)) AS \"d\"", StringComparison.Ordinal),
             "Oracle→Postgres 裸时间函数应映射为目标函数：" + toPostgres);
         Assert(!toPostgres.Contains("\"SYSDATE\"", StringComparison.OrdinalIgnoreCase)
             && !toPostgres.Contains("\"SYSTIMESTAMP\"", StringComparison.OrdinalIgnoreCase)
@@ -149,31 +149,31 @@ internal static class ScriptFidelityChecks
 
         Assert(toSqlServer.Contains("GETDATE() AS [ts]", StringComparison.Ordinal)
             && toSqlServer.Contains("SYSDATETIMEOFFSET() AS [sts]", StringComparison.Ordinal)
-            && toSqlServer.Contains("CAST(GETDATE() AS DATE) AS [d]", StringComparison.Ordinal),
+            && toSqlServer.Contains("GETDATE() AS [d]", StringComparison.Ordinal),
             "Oracle→SqlServer 裸时间函数应映射为目标函数：" + toSqlServer);
 
         string toMySql = Translate(DatabaseType.Oracle, DatabaseType.MySql, bareFunctions);
 
         Assert(toMySql.Contains("CURRENT_TIMESTAMP AS `ts`", StringComparison.Ordinal)
             && toMySql.Contains("CURRENT_TIMESTAMP(6) AS `sts`", StringComparison.Ordinal)
-            && toMySql.Contains("CURRENT_DATE AS `d`", StringComparison.Ordinal),
+            && toMySql.Contains("CURRENT_TIMESTAMP AS `d`", StringComparison.Ordinal),
             "Oracle→MySql 裸时间函数应映射为目标函数：" + toMySql);
 
         string toSqlite = Translate(DatabaseType.Oracle, DatabaseType.Sqlite, bareFunctions);
 
         Assert(toSqlite.Contains("DATETIME('NOW', 'LOCALTIME') AS ts", StringComparison.Ordinal)
-            && toSqlite.Contains("CURRENT_DATE AS d", StringComparison.Ordinal),
+            && toSqlite.Contains("DATETIME('NOW', 'LOCALTIME') AS d", StringComparison.Ordinal),
             "Oracle→Sqlite 裸时间函数应映射为目标函数：" + toSqlite);
 
         const string embedded = """
             CREATE OR REPLACE VIEW v_recent AS
-            SELECT id FROM acc WHERE created < SYSDATE AND updated < SYSTIMESTAMP - 1
+            SELECT id FROM acc WHERE created < SYSDATE AND updated < SYSTIMESTAMP
             """;
 
         string embeddedSql = Translate(DatabaseType.Oracle, DatabaseType.Postgres, embedded);
 
         Assert(embeddedSql.Contains("WHERE \"created\" < CURRENT_TIMESTAMP", StringComparison.Ordinal)
-            && embeddedSql.Contains("\"updated\" < CURRENT_TIMESTAMP - 1", StringComparison.Ordinal),
+            && embeddedSql.Contains("\"updated\" < CURRENT_TIMESTAMP", StringComparison.Ordinal),
             "条件里的裸时间函数应按词替换为目标函数：" + embeddedSql);
         Assert(!embeddedSql.Contains("\"SYSDATE\"", StringComparison.OrdinalIgnoreCase)
             && !embeddedSql.Contains("\"SYSTIMESTAMP\"", StringComparison.OrdinalIgnoreCase),
@@ -189,6 +189,34 @@ internal static class ScriptFidelityChecks
         Assert(literalSql.Contains("'SYSDATE'", StringComparison.Ordinal)
             && !literalSql.Contains("CURRENT_TIMESTAMP", StringComparison.Ordinal),
             "字符串字面量里的 SYSDATE 必须保持原样：" + literalSql);
+
+        string quotedClock = Translate(DatabaseType.Oracle, DatabaseType.Postgres,
+            """CREATE OR REPLACE VIEW v_acc AS SELECT "SYSDATE" AS original_value, CURRENT_DATE AS clock_value FROM acc""");
+        Assert(quotedClock.Contains("\"SYSDATE\" AS \"original_value\"", StringComparison.Ordinal), quotedClock);
+        string textKeywords = Translate(DatabaseType.Oracle, DatabaseType.Postgres,
+            "CREATE OR REPLACE VIEW v_acc AS SELECT 'ROWNUM and CONNECT BY' AS txt FROM acc");
+        Assert(textKeywords.Contains("'ROWNUM and CONNECT BY'", StringComparison.Ordinal), textKeywords);
+        AssertRejected(DatabaseType.Oracle, DatabaseType.Postgres,
+            "CREATE OR REPLACE VIEW v_acc AS SELECT id FROM acc WHERE ROWNUM < 2", "ROWNUM");
+        AssertRejected(DatabaseType.Oracle, DatabaseType.Postgres,
+            "CREATE OR REPLACE VIEW v_acc AS SELECT id FROM acc WHERE updated < SYSDATE - 1", "numeric day");
+
+        // 真实 SQLite 执行生成的视图：不仅比对文本，还验证没有把引号列变成当前时间，
+        // 且 Oracle CURRENT_DATE 的时分秒没有被目标库截成午夜。
+        using (var db = new Microsoft.Data.Sqlite.SqliteConnection("Data Source=:memory:"))
+        {
+            db.Open();
+            using var command = db.CreateCommand();
+            command.CommandText = """CREATE TABLE acc ("SYSDATE" TEXT); INSERT INTO acc VALUES ('stored-value');""";
+            command.ExecuteNonQuery();
+            command.CommandText = Translate(DatabaseType.Oracle, DatabaseType.Sqlite,
+                """CREATE OR REPLACE VIEW v_acc AS SELECT "SYSDATE" AS original_value, CURRENT_DATE AS clock_value FROM acc""");
+            command.ExecuteNonQuery();
+            command.CommandText = "SELECT original_value, length(clock_value), time(clock_value) FROM v_acc";
+            using var row = command.ExecuteReader();
+            Assert(row.Read() && row.GetString(0) == "stored-value" && row.GetInt64(1) == 19 && !row.IsDBNull(2),
+                "转换后的 Oracle 日期必须保留时分秒，带引号的实际列必须读取存储值。");
+        }
 
         const string topLevelMinus = "CREATE OR REPLACE VIEW v_diff AS SELECT id FROM acc MINUS SELECT id FROM log";
 

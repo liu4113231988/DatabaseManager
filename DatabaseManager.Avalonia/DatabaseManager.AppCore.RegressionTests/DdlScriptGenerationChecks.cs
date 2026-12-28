@@ -61,6 +61,25 @@ internal static class DdlScriptGenerationChecks
             Check(delete.Contains("\"key id\"", StringComparison.Ordinal),
                 $"DELETE template must quote the primary key column:\n{delete}");
 
+            await using (var database = Open(path))
+            {
+                await ExecAsync(database, """CREATE TABLE odd(id INTEGER PRIMARY KEY, "a*/b" TEXT DEFAULT '/*note*/');""");
+                var id = new TableColumn { Name = "id", IsIdentity = true };
+                var oddColumns = new[] { id, new TableColumn { Name = "a*/b", DefaultValue = "'/*note*/'" } };
+                var pk = new TablePrimaryKey { Columns = new() { new() { ColumnName = "id", Order = 1 } } };
+                await ExecAsync(database, DefaultDdlService.BuildInsertScript(interpreter, "odd", oddColumns).Replace("?", "'one'"));
+                await ExecAsync(database, DefaultDdlService.BuildUpdateScript(interpreter, "odd", oddColumns, new[] { pk })
+                    .Replace("原值 */ ?", "原值 */ 1").Replace("?", "'two'"));
+                using var read = database.CreateCommand();
+                read.CommandText = """SELECT "a*/b" FROM odd WHERE id=1""";
+                Check((string?)await read.ExecuteScalarAsync() == "two", "DML comments must preserve literal catalog text without interpreting it.");
+                await ExecAsync(database, DefaultDdlService.BuildInsertScript(interpreter, "odd", new[] { id }));
+                bool blocked = false;
+                try { _ = DefaultDdlService.BuildUpdateScript(interpreter, "odd", new[] { id }, new[] { pk }); }
+                catch (InvalidOperationException) { blocked = true; }
+                Check(blocked, "Never suggest changing identity/primary key when no ordinary column is available.");
+            }
+
             var create = await DefaultDdlService.BuildCreateTableScriptAsync(interpreter, table, columns);
             Check(create.IsSuccess && create.Script is { } createScript
                 && createScript.Contains("ix_order_details_group", StringComparison.Ordinal)

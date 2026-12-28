@@ -622,7 +622,7 @@ namespace SqlAnalyser.Core
                 string message = signalingError.MessageVariableName;
                 this.AppendLine("BEGIN");
                 this.AppendLine($"    DECLARE {message} TEXT;");
-                this.AppendLine($"    SET {message} = {signalingError.Content};");
+                this.AppendLine($"    SET {message} = {GetRaiseMessage(signalingError, arg => $"IFNULL(CAST({arg} AS CHAR), '<NULL>')")};");
                 this.AppendLine($"    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT={message};");
                 this.AppendLine("END;");
             }

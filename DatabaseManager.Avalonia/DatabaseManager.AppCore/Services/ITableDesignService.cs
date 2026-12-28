@@ -109,7 +109,7 @@ public sealed class TableDesignScriptResult
 }
 
 internal sealed record TableDesignExecutionPlan(string ConnectionName, string DatabaseName, string Endpoint,
-    TableDesignBaseline? Baseline, IReadOnlyList<string> Statements);
+    TableDesignBaseline? Baseline, IReadOnlyList<string> Statements, bool SqliteRebuild);
 
 /// <summary>表设计保存结果。</summary>
 public class TableDesignSaveResult

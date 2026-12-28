@@ -7,6 +7,7 @@ using CommunityToolkit.Mvvm.Input;
 using DatabaseManager.AppCore.Common;
 using DatabaseManager.AppCore.Models;
 using DatabaseManager.AppCore.Services;
+using ParameterDialect = DatabaseInterpreter.Model.DatabaseType;
 
 namespace DatabaseManager.AppCore.ViewModels;
 
@@ -497,7 +498,8 @@ public partial class QueryTabViewModel : ViewModelBase
         string? parameterizedSql = null;
         if (ParametersEnabled)
         {
-            parameterizedSql = ApplyParameters(sqlToExecute);
+            try { parameterizedSql = ApplyParameters(sqlToExecute); }
+            catch (InvalidOperationException error) { StatusMessage = error.Message; return; }
         }
 
         var effectiveSql = parameterizedSql ?? sqlToExecute;
@@ -658,210 +660,56 @@ public partial class QueryTabViewModel : ViewModelBase
     /// <summary>参数列表（名称 + 值；启用参数化执行时显示在编辑器下方）。</summary>
     public ObservableCollection<QueryParameterItem> Parameters { get; } = new();
 
-    /// <summary>提取 SQL 中的参数名（@name / :name，跳过注释与字符串字面量内部）。</summary>
-    internal static List<string> ExtractParameterNames(string sql)
-    {
-        var cleaned = StripCommentsAndLiterals(sql);
-        var names = new List<string>();
-        foreach (Match m in Regex.Matches(cleaned, @"[@:]([A-Za-z_][A-Za-z0-9_]*)"))
-        {
-            var name = m.Groups[1].Value;
-            if (!names.Contains(name, StringComparer.OrdinalIgnoreCase))
-            {
-                names.Add(name);
-            }
-        }
-        return names;
-    }
-
-    /// <summary>把 SQL 中的占位符替换为参数值（IsNull 输出 NULL；否则数值原样，其余按字符串转义，空值输出空字符串）。替换式参数化，非驱动绑定。</summary>
+    /// <summary>仅在当前方言的 SQL 代码区替换显式参数，保留未修改的原文。</summary>
     internal string ApplyParameters(string sql)
     {
-        var names = ExtractParameterNames(sql);
-
-        // 把 SQL 中出现但面板里没有的参数补进面板（默认勾选 IsNull → NULL）。
-        foreach (var name in names)
+        if (sql.AsSpan().IndexOfAny('@', ':') < 0) return sql;
+        Enum.TryParse<ParameterDialect>(
+            _queryService.GetConnectedDatabaseType(ConnectionName ?? string.Empty), true, out var type);
+        var bound = new Dictionary<string, QueryParameterItem>(StringComparer.OrdinalIgnoreCase);
+        foreach (var item in Parameters) bound.TryAdd(item.Name, item);
+        var result = new System.Text.StringBuilder(sql.Length);
+        int previous = 0;
+        foreach (var token in SqlCompletion.ParameterTokens(sql, type))
         {
-            if (!Parameters.Any(p => string.Equals(p.Name, name, StringComparison.OrdinalIgnoreCase)))
+            if (!bound.TryGetValue(token.Name, out var parameter))
             {
-                Parameters.Add(new QueryParameterItem { Name = name });
+                parameter = new QueryParameterItem { Name = token.Name };
+                bound.Add(token.Name, parameter);
+                Parameters.Add(parameter);
             }
+            result.Append(sql, previous, token.Start - previous);
+            result.Append(FormatParameterValue(parameter, type));
+            previous = token.End;
         }
-
-        if (names.Count == 0)
-        {
-            return sql;
-        }
-
-        // 逐字符扫描，仅在非字面量区替换占位符，避免误替字符串内的 @/: 文本。
-        var sb = new System.Text.StringBuilder(sql.Length * 2);
-        bool inSingle = false;
-        bool inDouble = false;
-        bool inBracket = false;
-        bool inBacktick = false;
-        for (int i = 0; i < sql.Length; )
-        {
-            char c = sql[i];
-            // 处理字符串字面量边界（含 '' 转义）
-            if (!inDouble && !inBracket && !inBacktick && c == '\'')
-            {
-                if (inSingle)
-                {
-                    if (i + 1 < sql.Length && sql[i + 1] == '\'')
-                    {
-                        sb.Append("''");
-                        i += 2;
-                        continue;
-                    }
-                    inSingle = false;
-                }
-                else
-                {
-                    inSingle = true;
-                }
-                sb.Append(c);
-                i++;
-                continue;
-            }
-            if (!inSingle && !inBracket && !inBacktick && c == '"')
-            {
-                inDouble = !inDouble;
-                sb.Append(c);
-                i++;
-                continue;
-            }
-            if (!inSingle && !inDouble && !inBacktick && c == '[')
-            {
-                inBracket = true;
-                sb.Append(c);
-                i++;
-                continue;
-            }
-            if (inBracket && c == ']')
-            {
-                inBracket = false;
-                sb.Append(c);
-                i++;
-                continue;
-            }
-            if (!inSingle && !inDouble && !inBracket && c == '`')
-            {
-                inBacktick = !inBacktick;
-                sb.Append(c);
-                i++;
-                continue;
-            }
-            // 注释区：-- 行注释与 /* 块注释 */ 内的占位符不替换
-            if (!inSingle && !inDouble && !inBracket && !inBacktick)
-            {
-                if (c == '-' && i + 1 < sql.Length && sql[i + 1] == '-')
-                {
-                    int start = i;
-                    i += 2;
-                    while (i < sql.Length && sql[i] != '\r' && sql[i] != '\n') i++;
-                    sb.Append(sql, start, i - start);
-                    continue;
-                }
-                if (c == '/' && i + 1 < sql.Length && sql[i + 1] == '*')
-                {
-                    int start = i;
-                    i += 2;
-                    while (i + 1 < sql.Length && !(sql[i] == '*' && sql[i + 1] == '/')) i++;
-                    if (i + 1 < sql.Length) i += 2;
-                    sb.Append(sql, start, i - start);
-                    continue;
-                }
-                if ((c == '@' || c == ':') && i + 1 < sql.Length && IsParamStart(sql[i + 1]))
-                {
-                    int nameStart = i + 1;
-                    int nameEnd = nameStart;
-                    while (nameEnd < sql.Length && IsParamPart(sql[nameEnd])) nameEnd++;
-                    var name = sql.Substring(nameStart, nameEnd - nameStart);
-                    var param = Parameters.FirstOrDefault(p => string.Equals(p.Name, name, StringComparison.OrdinalIgnoreCase));
-                    sb.Append(FormatParameterValue(param));
-                    i = nameEnd;
-                    continue;
-                }
-            }
-            sb.Append(c);
-            i++;
-        }
-        return sb.ToString();
+        return previous == 0 ? sql : result.Append(sql, previous, sql.Length - previous).ToString();
     }
 
-    private static bool IsParamStart(char c) => char.IsLetter(c) || c == '_';
-    private static bool IsParamPart(char c) => char.IsLetterOrDigit(c) || c == '_';
-
-    private static string StripCommentsAndLiterals(string sql)
+    private static string FormatParameterValue(QueryParameterItem parameter, ParameterDialect type)
     {
-        // 将注释与字面量内容替换为空格，保留长度以便正则不受影响
-        var sb = new System.Text.StringBuilder(sql.Length);
-        bool inSingle = false;
-        bool inDouble = false;
-        bool inBracket = false;
-        bool inBacktick = false;
-        bool inLineComment = false;
-        bool inBlockComment = false;
-        for (int i = 0; i < sql.Length; i++)
-        {
-            char c = sql[i];
-            char next = i + 1 < sql.Length ? sql[i + 1] : '\0';
-
-            if (inLineComment)
-            {
-                if (c == '\n' || c == '\r') { inLineComment = false; sb.Append(c); }
-                else sb.Append(' ');
-                continue;
-            }
-            if (inBlockComment)
-            {
-                if (c == '*' && next == '/') { inBlockComment = false; sb.Append("  "); i++; }
-                else if (c == '\n' || c == '\r') sb.Append(c);
-                else sb.Append(' ');
-                continue;
-            }
-            if (!inSingle && !inDouble && !inBracket && !inBacktick)
-            {
-                if (c == '-' && next == '-') { inLineComment = true; sb.Append("  "); i++; continue; }
-                if (c == '/' && next == '*') { inBlockComment = true; sb.Append("  "); i++; continue; }
-            }
-            if (!inDouble && !inBracket && !inBacktick && c == '\'')
-            {
-                if (inSingle)
-                {
-                    if (next == '\'') { sb.Append("  "); i++; continue; }
-                    inSingle = false;
-                }
-                else inSingle = true;
-                sb.Append(' ');
-                continue;
-            }
-            if (!inSingle && !inBracket && !inBacktick && c == '"') { inDouble = !inDouble; sb.Append(' '); continue; }
-            if (!inSingle && !inDouble && !inBacktick && c == '[') { inBracket = true; sb.Append(' '); continue; }
-            if (inBracket && c == ']') { inBracket = false; sb.Append(' '); continue; }
-            if (!inSingle && !inDouble && !inBracket && c == '`') { inBacktick = !inBacktick; sb.Append(' '); continue; }
-
-            if (inSingle || inDouble || inBracket || inBacktick) sb.Append(' ');
-            else sb.Append(c);
-        }
-        return sb.ToString();
-    }
-
-    private static string FormatParameterValue(QueryParameterItem? parameter)
-    {
-        if (parameter is null || parameter.IsNull)
-        {
-            return "NULL";
-        }
-
+        if (parameter.IsNull) return "NULL";
         var value = parameter.Value ?? string.Empty;
-        // 数值/科学计数法直接使用；其余按字符串字面量转义（单引号加倍），空值输出空字符串。
-        if (Regex.IsMatch(value, @"^-?\d+(\.\d+)?([eE][+-]?\d+)?$"))
-        {
+        if (Regex.IsMatch(value, @"\A-?[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?\z", RegexOptions.CultureInvariant))
             return value;
-        }
 
-        return "'" + value.Replace("'", "''") + "'";
+        if (value.Contains('\0'))
+            throw new InvalidOperationException("文本参数含有 NUL 字符，不能以 SQL 文本传递。");
+        var quoted = value.Replace("'", "''");
+        if (value.Contains('\\'))
+        {
+            switch (type)
+            {
+                case ParameterDialect.MySql:
+                    // The same UTF-8 text in both ordinary and NO_BACKSLASH_ESCAPES sessions.
+                    return "CONVERT(X'" + Convert.ToHexString(System.Text.Encoding.UTF8.GetBytes(value)) + "' USING utf8mb4)";
+                case ParameterDialect.Postgres:
+                case ParameterDialect.KingbaseES:
+                    return "E'" + quoted.Replace("\\", "\\\\") + "'";
+                case ParameterDialect.Unknown:
+                    throw new InvalidOperationException("无法确定连接方言，请重新连接后使用含反斜杠的参数。");
+            }
+        }
+        return (type == ParameterDialect.SqlServer ? "N'" : "'") + quoted + "'";
     }
 
     #endregion

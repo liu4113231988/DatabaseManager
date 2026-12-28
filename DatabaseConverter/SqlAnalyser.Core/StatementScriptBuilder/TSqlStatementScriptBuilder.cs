@@ -539,7 +539,7 @@ namespace SqlAnalyser.Core
             else if (statement is RaiseErrorStatement { MessageVariableName: not null } throwingError)
             {
                 string message = "@" + throwingError.MessageVariableName;
-                this.AppendLine($"DECLARE {message} nvarchar(2048) = REPLACE(CONVERT(nvarchar(max), {throwingError.Content}), N'%', N'%%');");
+                this.AppendLine($"DECLARE {message} nvarchar(2048) = REPLACE(CONVERT(nvarchar(max), {GetRaiseMessage(throwingError, arg => $"ISNULL(CONVERT(nvarchar(max), {arg}), N'<NULL>')", "N")}), N'%', N'%%');");
                 this.AppendLine($"THROW 50000, {message}, 1;");
             }
             else if (statement is RaiseErrorStatement error)

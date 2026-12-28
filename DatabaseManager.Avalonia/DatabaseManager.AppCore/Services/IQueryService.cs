@@ -49,6 +49,9 @@ public interface IQueryService
     /// <summary>查询指定连接是否处于已连接状态（对象浏览器已建立连接）。</summary>
     bool IsConnected(string connectionName);
 
+    /// <summary>读取当前绑定连接的方言。未绑定时不猜测会话的转义规则。</summary>
+    string? GetConnectedDatabaseType(string connectionName) => null;
+
     /// <summary>标记指定连接为已连接（对象浏览器连接成功后调用）。</summary>
     void NotifyConnected(string connectionName);
 

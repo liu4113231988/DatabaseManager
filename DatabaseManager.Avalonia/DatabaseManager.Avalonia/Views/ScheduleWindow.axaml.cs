@@ -34,7 +34,7 @@ public class ScheduleRow
     };
 
     public string NextRunText => !Definition.HasConnectionBindings ? "待重新绑定连接" : Definition.Enabled
-        ? OwnerService?.ComputeNextRun(Definition, Definition.LastRunAt ?? Definition.CreatedAt) is { } next
+        ? OwnerService?.ComputeNextRun(Definition, Definition.LastScheduledAt ?? Definition.LastRunAt ?? Definition.CreatedAt) is { } next
             ? FormatTime(next) : "无有效时间（请编辑计划）"
         : "未启用";
 

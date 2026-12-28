@@ -115,11 +115,6 @@ namespace DatabaseConverter.Core
                 return this.Register(originalStart, expression, normalized);
             }
 
-            public int RewriteStatement(int originalStart, string originalText, string replacement)
-            {
-                return this.Register(originalStart, originalText, replacement);
-            }
-
             private int Register(int originalStart, string originalText, string normalized)
             {
                 int newStart = originalStart + this.DeltaBefore(originalStart);
@@ -1536,8 +1531,11 @@ namespace DatabaseConverter.Core
             int messageOffset = baseOffset + cursor;
 
             int usingIndex = FindKeyword(message, 0, "USING");
+            bool usingMessageExpression = usingIndex == 0;
+            if (usingIndex > 0 || (usingIndex < 0 && !message.StartsWith('\'')))
+                throw Unsupported("A RAISE condition name or SQLSTATE sets a specific SQLSTATE; an untyped target exception cannot preserve that contract. Use a target-specific error mapping.");
 
-            if (usingIndex >= 0)
+            if (usingMessageExpression)
             {
                 messageOffset = messageOffset + usingIndex + "USING".Length;
                 message = raw.Substring(messageOffset - baseOffset);
@@ -1557,15 +1555,11 @@ namespace DatabaseConverter.Core
                 messageOffset = messageOffset + usingMessage.Groups["expr"].Index;
             }
 
-            if (HasTopLevelComma(message))
+            if (!usingMessageExpression && (HasTopLevelComma(message) || message.Contains('%')))
             {
-                AddFormattedRaise(routine, statement, offset, message, messageOffset, target);
+                AddFormattedRaise(routine, message, messageOffset, target);
                 return;
             }
-
-            // 格式占位符只对字符串字面量有影响：'id=%' 在四个目标里会被解释成不同的格式串。
-            if (message.StartsWith('\'') && message.Substring(0, SkipQuoted(message, 0)).Contains('%'))
-                throw Unsupported("A message literal containing '%' is a format string in PostgreSQL; concatenate the value into the message instead.");
 
             string text = message.Trim();
 
@@ -1577,13 +1571,10 @@ namespace DatabaseConverter.Core
         }
 
         /// <summary>
-        /// <c>RAISE EXCEPTION 'id=% lost', p_id, p_name</c>：把格式串与参数拼成一个
-        /// <c>CONCAT(CONCAT('id=', p_id), ' lost')</c> 消息表达式（Oracle CONCAT 只接受两个参数，
-        /// 统一按二元嵌套生成），并把语句改写成 <c>USING MESSAGE = &lt;表达式&gt;</c>，
-        /// 让其它目标复用现有的消息生成路径；改写同时登记到定义文本，保证 token 坐标可回读。
+        /// Keep literals separate from parsed argument tokens until the target writer can
+        /// render PostgreSQL's literal &lt;NULL&gt; without losing data or evaluating an argument twice.
         /// </summary>
-        private static void AddFormattedRaise(RoutineScript routine, string statement, int offset,
-            string message, int messageOffset, List<Statement> target)
+        private static void AddFormattedRaise(RoutineScript routine, string message, int messageOffset, List<Statement> target)
         {
             List<(string Text, int Start)> arguments = SplitTopLevelCommas(message);
             string format = arguments[0].Text.Trim();
@@ -1591,7 +1582,7 @@ namespace DatabaseConverter.Core
             if (format.Length < 2 || format[0] != '\'' || SkipQuoted(format, 0) != format.Length)
                 throw Unsupported("RAISE EXCEPTION format arguments require a plain single-quoted format string; use USING MESSAGE = <expression> for a computed message.");
 
-            var parts = new List<string>();
+            var parts = new List<(string Literal, TokenInfo Argument)>();
             var buffer = new StringBuilder();
             int placeholders = 0;
             string content = format.Substring(1, format.Length - 2);
@@ -1618,7 +1609,7 @@ namespace DatabaseConverter.Core
 
                     if (buffer.Length > 0)
                     {
-                        parts.Add("'" + buffer + "'");
+                        parts.Add(("'" + buffer + "'", null));
                         buffer.Clear();
                     }
 
@@ -1632,7 +1623,9 @@ namespace DatabaseConverter.Core
                     if (argument.Length == 0)
                         throw Unsupported("RAISE EXCEPTION format arguments cannot be empty.");
 
-                    parts.Add(NormalizePostfixCastText(argument));
+                    var rawArg = arguments[argumentIndex];
+                    int argumentOffset = messageOffset + rawArg.Start + rawArg.Text.Length - rawArg.Text.TrimStart().Length;
+                    parts.Add((null, TranslateExpression(routine, argument, argumentOffset)));
                     placeholders++;
                     i++;
                     continue;
@@ -1646,29 +1639,12 @@ namespace DatabaseConverter.Core
                 throw Unsupported($"The RAISE EXCEPTION format string has {placeholders} '%' placeholder(s) but {arguments.Count - 1} argument(s) were supplied; PostgreSQL requires them to match.");
 
             if (buffer.Length > 0)
-                parts.Add("'" + buffer + "'");
+                parts.Add(("'" + buffer + "'", null));
 
             if (parts.Count == 0)
                 throw Unsupported("The RAISE EXCEPTION message is empty.");
 
-            string expression = parts[0];
-
-            for (int i = 1; i < parts.Count; i++)
-                expression = $"CONCAT({expression}, {parts[i]})";
-
-            RoutineDefinitionBuilder builder = GetDefinitionBuilder(routine);
-
-            if (builder == null)
-                throw Unsupported("The RAISE EXCEPTION format arguments could only be rewritten inside a PostgreSQL routine body.");
-
-            string rewritten = statement.Substring(0, messageOffset - offset) + "USING MESSAGE = " + expression;
-            int rewrittenStart = builder.RewriteStatement(offset, statement, rewritten);
-            int expressionPosition = rewrittenStart + rewritten.Length - expression.Length;
-
-            target.Add(new RaiseErrorStatement
-            {
-                Content = TranslateRewrittenExpression(routine, expression, expressionPosition)
-            });
+            target.Add(new RaiseErrorStatement { FormatParts = parts });
         }
 
         /// <summary>
@@ -1770,27 +1746,6 @@ namespace DatabaseConverter.Core
             analyser.RuleAnalyser.Option.ExtractFunctionChildren = false;
 
             return analyser.AnalyseCommon();
-        }
-
-        private static TokenInfo TranslateRewrittenExpression(RoutineScript routine, string expression, int position)
-        {
-            AnalyseResult result = AnalyseCommon(ExpressionPrefix + expression);
-
-            if (result.HasError || result.Script == null)
-                throw Unsupported($"The expression '{Shorten(expression)}' could not be parsed.");
-
-            SelectStatement select = result.Script.Statements.OfType<SelectStatement>().FirstOrDefault();
-            ColumnName column = select?.Columns.FirstOrDefault();
-
-            if (column == null || select.Columns.Count != 1)
-                throw Unsupported($"The expression '{Shorten(expression)}' is not a scalar expression.");
-
-            int shift = position - ExpressionPrefix.Length;
-
-            ShiftToken(column, shift);
-            AddFunctions(routine, result.Script.Functions, shift);
-
-            return column;
         }
 
         private static string NormalizePostfixCastText(string expression)

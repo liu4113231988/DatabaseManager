@@ -121,7 +121,7 @@ public class ScheduleDefinition
 
     public DateTime? LastRunAt { get; set; }
 
-    /// <summary>最近一次计划到期时间（区别于实际完成时间 LastRunAt，用于避免固定频率随执行耗时漂移）。</summary>
+    /// <summary>已处理的计划时间游标（固定间隔始终为实际到期时点；Cron 停机后将游标推进至当前分钟）。</summary>
     public DateTime? LastScheduledAt { get; set; }
 
     public string? LastResult { get; set; }
@@ -187,7 +187,7 @@ public class DefaultScheduleService : IScheduleService
     private readonly ScheduledOperations _operations;
 
     public event Action? SchedulesChanged;
-    public string? StorageLoadError { get; }
+    public string? StorageLoadError { get; private set; }
 
     public DefaultScheduleService(
         ITaskCenterService taskCenter,
@@ -275,6 +275,7 @@ public class DefaultScheduleService : IScheduleService
             {
                 // An edit form opened before a run finished must not reset its newer history.
                 saved.LastRunAt = next[index].LastRunAt;
+                saved.LastScheduledAt = next[index].LastScheduledAt;
                 saved.LastResult = next[index].LastResult;
                 next[index] = saved;
             }
@@ -329,9 +330,11 @@ public class DefaultScheduleService : IScheduleService
     public void CheckAndRunDue(DateTime now)
     {
         List<ScheduleDefinition> due;
+        bool storageBlocked = false;
 
         lock (_stateLock)
         {
+            if (StorageLoadError is not null) return;
             due = new List<ScheduleDefinition>();
             var updated = new List<ScheduleDefinition>(_items);
             bool changed = false;
@@ -354,25 +357,26 @@ public class DefaultScheduleService : IScheduleService
                 if (planned is null || planned > now)
                     continue;
 
-                // 推进到严格晚于 now 的下一次计划时间，避免长时间停机后连续补跑。
-                DateTime next = planned.Value;
-                for (int guard = 0; guard < 1000; guard++)
+                // Consume the latest due slot, not the first future slot. Calendar-based
+                // schedules can advance to the current minute without changing their cadence.
+                var scheduled = definition.Clone();
+                DateTime consumed = planned.Value;
+                if (definition.ScheduleKind == "EveryNMinutes")
                 {
-                    var candidate = ComputeNextRun(definition, next);
-                    if (candidate is null)
-                        break;
-
-                    if (candidate.Value <= next || candidate.Value > now)
-                    {
-                        next = candidate.Value;
-                        break;
-                    }
-
-                    next = candidate.Value;
+                    long intervalTicks = (long)definition.IntervalMinutes * TimeSpan.TicksPerMinute;
+                    consumed = consumed.AddTicks((now.Ticks - consumed.Ticks) / intervalTicks * intervalTicks);
+                }
+                else if (definition.ScheduleKind == "EveryDay")
+                {
+                    var latest = now.Date + consumed.TimeOfDay;
+                    consumed = latest > now ? latest.AddDays(-1) : latest;
+                }
+                else if (definition.ScheduleKind == "Cron")
+                {
+                    consumed = now.AddTicks(-(now.Ticks % TimeSpan.TicksPerMinute));
                 }
 
-                var scheduled = definition.Clone();
-                scheduled.LastScheduledAt = next;
+                scheduled.LastScheduledAt = consumed;
                 updated[i] = scheduled;
                 changed = true;
                 due.Add(definition);
@@ -383,8 +387,11 @@ public class DefaultScheduleService : IScheduleService
                 try { Persist(updated); _items = updated; }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                 {
-                    // 与 RecordRunResult 一致：磁盘写入失败时仍在本进程内按计划节奏推进。
-                    _items = updated;
+                    // Do not execute potentially destructive work if its due slot cannot be
+                    // durably claimed, particularly if another instance edited the plan.
+                    StorageLoadError = $"无法保存计划到期状态，自动调度已暂停；未提交任务。请重启后核对：{ex.Message}";
+                    due.Clear();
+                    storageBlocked = true;
                 }
             }
 
@@ -392,6 +399,11 @@ public class DefaultScheduleService : IScheduleService
                 _runningIds.Add(definition.Id);
         }
 
+        if (storageBlocked)
+        {
+            SchedulesChanged?.Invoke();
+            return;
+        }
         foreach (var definition in due)
         {
             try { SubmitScheduled(definition); }

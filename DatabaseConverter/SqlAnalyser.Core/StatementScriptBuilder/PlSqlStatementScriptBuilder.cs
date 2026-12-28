@@ -665,7 +665,7 @@ namespace SqlAnalyser.Core
             {
                 string code = error.ErrorCode == null ? "-20000" : error.ErrorCode.Symbol;
 
-                this.AppendLine($"RAISE_APPLICATION_ERROR({code},{error.Content});");
+                this.AppendLine($"RAISE_APPLICATION_ERROR({code},{GetRaiseMessage(error, arg => $"NVL(CONCAT('', {arg}), '<NULL>')")});");
             }
             else if (statement is GotoStatement gts)
             {

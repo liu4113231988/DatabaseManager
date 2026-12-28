@@ -12,6 +12,22 @@ namespace DatabaseConverter.Core
     /// </summary>
     internal static class SourceSyntaxGuard
     {
+        // Inspect Oracle source before the writer quotes bare identifiers. On the target text
+        // an actual ROWNUM cannot otherwise be distinguished from a legitimate quoted column.
+        public static void ValidateOracleSource(string definition, DatabaseType target)
+        {
+            if (target == DatabaseType.Oracle) return;
+            if (MatchesOutsideLiterals(definition, @"\bROWNUM\b"))
+                throw new NotSupportedException("Oracle ROWNUM requires a target-specific LIMIT/OFFSET or ROW_NUMBER() rewrite.");
+            if (MatchesOutsideLiterals(definition, @"\bCONNECT\s+BY\b"))
+                throw new NotSupportedException("Oracle hierarchical queries (CONNECT BY) require a recursive CTE rewrite.");
+
+            // Oracle adds numbers as days to DATEs; engines disagree on numeric datetime
+            // arithmetic (SQLite/MySQL may silently coerce it to a number). Do not emit it.
+            if (MatchesOutsideLiterals(definition, @"\b(?:SYSDATE|SYSTIMESTAMP|CURRENT_DATE)\s*[+-]\s*[+-]?(?:\d|\.\d)"))
+                throw new NotSupportedException("Oracle numeric day arithmetic on a datetime requires an explicit target-specific interval expression.");
+        }
+
         public static void Validate(string definition, DatabaseType source, DatabaseType target)
         {
             if (string.IsNullOrEmpty(definition) || source == target)
@@ -41,18 +57,6 @@ namespace DatabaseConverter.Core
 
             if (source == DatabaseType.Oracle)
             {
-                if (Regex.IsMatch(definition, @"\bROWNUM\b", RegexOptions.IgnoreCase))
-                {
-                    throw new NotSupportedException(
-                        "Oracle ROWNUM has no direct equivalent in the target; rewrite it with LIMIT/OFFSET or ROW_NUMBER().");
-                }
-
-                if (Regex.IsMatch(definition, @"\bCONNECT\s+BY\b", RegexOptions.IgnoreCase))
-                {
-                    throw new NotSupportedException(
-                        "Oracle hierarchical queries (CONNECT BY) have no direct equivalent in the target; rewrite them as a recursive CTE.");
-                }
-
                 if (MatchesOutsideLiterals(definition, @"\bMINUS\b"))
                 {
                     throw new NotSupportedException(

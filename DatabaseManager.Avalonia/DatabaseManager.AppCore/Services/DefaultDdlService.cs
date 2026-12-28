@@ -493,13 +493,16 @@ public class DefaultDdlService : IDdlService
             .ToList();
 
         if (insertableColumns.Count == 0)
-            insertableColumns = columns.ToList();
+            return interpreter.DatabaseType switch
+            {
+                DatabaseType.SqlServer or DatabaseType.Postgres or DatabaseType.Sqlite or DatabaseType.DuckDB
+                    => $"INSERT INTO {quotedName} DEFAULT VALUES;",
+                DatabaseType.MySql => $"INSERT INTO {quotedName} () VALUES ();",
+                _ => throw new InvalidOperationException("表没有可写列；不为当前方言生成默认行插入模板。"),
+            };
 
         string columnList = string.Join($",{Environment.NewLine}    ", insertableColumns.Select(c => interpreter.GetQuotedString(c.Name)));
-        string valueList = string.Join($",{Environment.NewLine}    ", insertableColumns.Select(c =>
-            string.IsNullOrWhiteSpace(c.DefaultValue)
-                ? $"/* {c.Name} */ ?"
-                : $"/* {c.Name}，默认值: {c.DefaultValue} */ ?"));
+        string valueList = string.Join($",{Environment.NewLine}    ", insertableColumns.Select(ValuePlaceholder));
 
         return $"INSERT INTO {quotedName}{Environment.NewLine}({Environment.NewLine}    {columnList}{Environment.NewLine}){Environment.NewLine}VALUES{Environment.NewLine}({Environment.NewLine}    {valueList}{Environment.NewLine});";
     }
@@ -512,20 +515,25 @@ public class DefaultDdlService : IDdlService
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
-        var setColumns = columns.Where(c => !pkColumnNames.Contains(c.Name) && !c.IsComputed).ToList();
+        var setColumns = columns.Where(c => !pkColumnNames.Contains(c.Name) && !c.IsComputed && !c.IsIdentity).ToList();
         if (setColumns.Count == 0)
-            setColumns = columns.ToList();
+            throw new InvalidOperationException("表没有可更新的非主键列。");
 
-        string setClause = string.Join($",{Environment.NewLine}    ", setColumns.Select(c =>
-            string.IsNullOrWhiteSpace(c.DefaultValue)
-                ? $"{interpreter.GetQuotedString(c.Name)} = /* {c.Name} */ ?"
-                : $"{interpreter.GetQuotedString(c.Name)} = /* {c.Name}，默认值: {c.DefaultValue} */ ?"));
+        string setClause = string.Join($",{Environment.NewLine}    ", setColumns.Select(c => $"{interpreter.GetQuotedString(c.Name)} = {ValuePlaceholder(c)}"));
 
         string whereClause = pkColumnNames.Count > 0
             ? string.Join($"{Environment.NewLine}  AND ", pkColumnNames.Select(c => $"{interpreter.GetQuotedString(c)} = /* 原值 */ ?"))
-            : "1 = 0 -- 未识别到主键，请手动指定 WHERE 条件";
+            : "1 = 0 /* 未识别到主键，请手动指定 WHERE 条件 */";
 
         return $"UPDATE {quotedName}{Environment.NewLine}SET {setClause}{Environment.NewLine}WHERE {whereClause};";
+    }
+
+    // Metadata is display text here, not executable SQL (including defaults that contain comment delimiters).
+    private static string ValuePlaceholder(TableColumn column)
+    {
+        var label = string.IsNullOrWhiteSpace(column.DefaultValue) ? column.Name : $"{column.Name}，默认值: {column.DefaultValue}";
+        return "/* " + label.Replace("/*", "/ *", StringComparison.Ordinal)
+            .Replace("*/", "* /", StringComparison.Ordinal) + " */ ?";
     }
 
     /// <summary>基于主键生成 DELETE 模板。</summary>
@@ -533,7 +541,7 @@ public class DefaultDdlService : IDdlService
     {
         if (primaryKey is null || primaryKey.Columns.Count == 0)
         {
-            return $"DELETE FROM {quotedName}{Environment.NewLine}WHERE 1 = 0 -- 未识别到主键，请手动指定 WHERE 条件;";
+            return $"DELETE FROM {quotedName}{Environment.NewLine}WHERE 1 = 0 /* 未识别到主键，请手动指定 WHERE 条件 */;";
         }
 
         string whereClause = string.Join(
