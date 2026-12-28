@@ -1971,7 +1971,7 @@ namespace SqlAnalyser.Core
                     }
                     else
                     {
-                        columnName = new ColumnName(expr);
+                        columnName = this.CreateColumnNameWithSpan(expr);
 
                         this.AddChildTableAndColumnNameToken(si, columnName);
                     }
@@ -2021,11 +2021,11 @@ namespace SqlAnalyser.Core
                     }
                     else if (detail is FunctionCallContext fc)
                     {
-                        columnName = new ColumnName(fc);
+                        columnName = this.CreateColumnNameWithSpan(fc);
                     }
                     else
                     {
-                        columnName = new ColumnName(expr);
+                        columnName = this.CreateColumnNameWithSpan(expr);
                     }
                 }
 
@@ -2038,6 +2038,20 @@ namespace SqlAnalyser.Core
             }
 
             return columnName;
+        }
+
+        /// <summary>
+        /// 表达式列的 Symbol 必须保留原文空格：ANTLR GetText() 会去掉空格，
+        /// 导致 GROUP_CONCAT(name ORDER BY id SEPARATOR ',') 里的 ORDER BY /
+        /// SEPARATOR 关键字在后续函数改写时无法按词边界识别。
+        /// </summary>
+        private ColumnName CreateColumnNameWithSpan(ParserRuleContext context)
+        {
+            string text = context.Start != null && context.Stop != null
+                ? this.Content.Substring(context.Start.StartIndex, context.Stop.StopIndex - context.Start.StartIndex + 1)
+                : context.GetText();
+
+            return new ColumnName(text, context);
         }
 
         private ParserRuleContext GetColumnDetailContext(ParserRuleContext node)
@@ -2127,6 +2141,16 @@ namespace SqlAnalyser.Core
         {
             if (node is FunctionCallContext || node is RuntimeFunctionCallContext
                 || node is SimpleExprConvertContext || node is SimpleExprCastContext)
+            {
+                return true;
+            }
+
+            // GROUP_CONCAT 在 MySQL 语法里是 SumExprContext（聚合表达式），
+            // 不登记成函数 token 就永远不会进入 FunctionTranslator，目标库会残留非法语法。
+            if (node is SumExprContext sum
+                && sum.children != null && sum.children.Count > 0
+                && sum.children[0] is TerminalNodeImpl terminal
+                && terminal.Symbol.Text.Equals("GROUP_CONCAT", StringComparison.OrdinalIgnoreCase))
             {
                 return true;
             }

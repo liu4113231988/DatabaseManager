@@ -219,6 +219,7 @@ namespace DatabaseConverter.Core
             // 日期格式改写放在通用函数映射之后，避免生成的目标函数（如 SQL Server FORMAT）
             // 被误当作源函数再走一次映射；此时参数里的源方言函数也已完成翻译。
             value = this.RewriteDateFormats(value);
+            value = this.RewriteStringAggregates(value);
 
             return value;
         }
@@ -726,6 +727,260 @@ namespace DatabaseConverter.Core
                     return null;
             }
         }
+
+        /// <summary>
+        /// 字符串聚合函数的名称与参数顺序在各方言不同，原样输出会在目标库直接报语法错误：
+        /// PostgreSQL STRING_AGG(expr, delim [ORDER BY ...])、
+        /// MySQL GROUP_CONCAT([DISTINCT] expr [ORDER BY ...] [SEPARATOR delim])、
+        /// Oracle LISTAGG(expr, delim) [WITHIN GROUP (ORDER BY ...)]。
+        /// 只转换结构明确的形式，无法保真（如 SQLite 的 ORDER BY/DISTINCT、SQL Server 的 DISTINCT）显式拒绝。
+        /// </summary>
+        private string RewriteStringAggregates(string value)
+        {
+            if (string.IsNullOrEmpty(value) || this.sourceDbType == this.targetDbType)
+                return value;
+
+            string name = this.sourceDbType switch
+            {
+                DatabaseType.Postgres => "STRING_AGG",
+                DatabaseType.MySql => "GROUP_CONCAT",
+                DatabaseType.Oracle => "LISTAGG",
+                _ => null,
+            };
+
+            if (name == null)
+                return value;
+
+            var builder = new System.Text.StringBuilder(value.Length);
+            int index = 0;
+            bool changed = false;
+
+            while (index < value.Length)
+            {
+                char current = value[index];
+
+                if (current == '\'' || current == '"')
+                {
+                    int end = SkipQuoted(value, index);
+                    builder.Append(value, index, end - index);
+                    index = end;
+                    continue;
+                }
+
+                if (current == '-' && index + 1 < value.Length && value[index + 1] == '-')
+                {
+                    int end = value.IndexOf('\n', index);
+                    end = end < 0 ? value.Length : end + 1;
+                    builder.Append(value, index, end - index);
+                    index = end;
+                    continue;
+                }
+
+                if (current == '/' && index + 1 < value.Length && value[index + 1] == '*')
+                {
+                    int end = value.IndexOf("*/", index + 2, StringComparison.Ordinal);
+                    end = end < 0 ? value.Length : end + 2;
+                    builder.Append(value, index, end - index);
+                    index = end;
+                    continue;
+                }
+
+                if (string.Compare(value, index, name, 0, name.Length, StringComparison.OrdinalIgnoreCase) == 0
+                    && (index == 0 || !IsWordChar(value[index - 1]))
+                    && (index + name.Length == value.Length || !IsWordChar(value[index + name.Length])))
+                {
+                    int cursor = index + name.Length;
+                    while (cursor < value.Length && char.IsWhiteSpace(value[cursor])) cursor++;
+
+                    if (cursor < value.Length && value[cursor] == '(')
+                    {
+                        int close = FindMatchingParen(value, cursor);
+
+                        if (close > cursor)
+                        {
+                            int end = close + 1;
+                            string withinOrder = null;
+
+                            // Oracle LISTAGG 的 WITHIN GROUP (ORDER BY ...) 写在函数括号外。
+                            if (this.sourceDbType == DatabaseType.Oracle)
+                            {
+                                int p = end;
+                                while (p < value.Length && char.IsWhiteSpace(value[p])) p++;
+
+                                const string within = "WITHIN GROUP";
+
+                                if (string.Compare(value, p, within, 0, within.Length, StringComparison.OrdinalIgnoreCase) == 0
+                                    && (p == 0 || !IsWordChar(value[p - 1])))
+                                {
+                                    int groupOpen = value.IndexOf('(', p + within.Length);
+                                    int groupClose = groupOpen < 0 ? -1 : FindMatchingParen(value, groupOpen);
+
+                                    if (groupClose < 0)
+                                        throw new NotSupportedException("Oracle LISTAGG WITHIN GROUP clause is incomplete and cannot be converted.");
+
+                                    string groupBody = value.Substring(groupOpen + 1, groupClose - groupOpen - 1).Trim();
+                                    const string order = "ORDER BY";
+
+                                    if (!groupBody.StartsWith(order, StringComparison.OrdinalIgnoreCase)
+                                        || (groupBody.Length > order.Length && IsWordChar(groupBody[order.Length])))
+                                        throw new NotSupportedException("Oracle LISTAGG WITHIN GROUP requires an ORDER BY clause to be converted.");
+
+                                    withinOrder = groupBody.Substring(order.Length).Trim();
+                                    end = groupClose + 1;
+                                }
+                            }
+
+                            string rendered = this.RenderStringAggregate(
+                                name, value.Substring(cursor + 1, close - cursor - 1), withinOrder);
+
+                            if (rendered == null)
+                                throw new NotSupportedException(
+                                    $"{name} expression has no verified {this.targetDbType} equivalent; rewrite the string aggregation explicitly.");
+
+                            builder.Append(rendered);
+                            index = end;
+                            changed = true;
+                            continue;
+                        }
+                    }
+                }
+
+                builder.Append(current);
+                index++;
+            }
+
+            return changed ? builder.ToString() : value;
+        }
+
+        private string RenderStringAggregate(string sourceName, string inner, string withinOrder)
+        {
+            string expression;
+            string delimiter;
+            string orderBy;
+            bool distinct = false;
+
+            if (sourceName == "STRING_AGG")
+            {
+                List<string> args = SplitTopLevelCommas(inner);
+                if (args.Count != 2) return null;
+
+                expression = args[0].Trim();
+                string second = args[1].Trim();
+
+                if (SplitTopLevelKeyword(second, "ORDER BY", out string before, out string after))
+                {
+                    delimiter = before.Trim();
+                    orderBy = after.Trim();
+                }
+                else
+                {
+                    delimiter = second;
+                    orderBy = withinOrder;
+                }
+            }
+            else if (sourceName == "GROUP_CONCAT")
+            {
+                string body = inner.Trim();
+                const string distinctKeyword = "DISTINCT";
+
+                if (body.StartsWith(distinctKeyword, StringComparison.OrdinalIgnoreCase)
+                    && (body.Length == distinctKeyword.Length || !IsWordChar(body[distinctKeyword.Length])))
+                {
+                    distinct = true;
+                    body = body.Substring(distinctKeyword.Length).Trim();
+                }
+
+                delimiter = "','";
+                orderBy = null;
+
+                if (SplitTopLevelKeyword(body, "SEPARATOR", out string beforeSep, out string afterSep))
+                {
+                    delimiter = afterSep.Trim();
+                    body = beforeSep.Trim();
+                }
+
+                if (SplitTopLevelKeyword(body, "ORDER BY", out string beforeOrder, out string afterOrder))
+                {
+                    orderBy = afterOrder.Trim();
+                    body = beforeOrder.Trim();
+                }
+
+                expression = body.Trim();
+                if (string.IsNullOrEmpty(expression) || string.IsNullOrEmpty(delimiter)) return null;
+            }
+            else
+            {
+                List<string> args = SplitTopLevelCommas(inner);
+                if (args.Count != 2) return null;
+
+                expression = args[0].Trim();
+                delimiter = args[1].Trim();
+                orderBy = withinOrder;
+            }
+
+            string orderSuffix = orderBy == null ? "" : " ORDER BY " + orderBy;
+            string withinSuffix = orderBy == null ? "" : " WITHIN GROUP (ORDER BY " + orderBy + ")";
+
+            return this.targetDbType switch
+            {
+                DatabaseType.SqlServer => distinct ? null : $"STRING_AGG({expression}, {delimiter}){withinSuffix}",
+                DatabaseType.Postgres => $"STRING_AGG({(distinct ? "DISTINCT " : "")}{expression}, {delimiter}){orderSuffix}",
+                DatabaseType.MySql => $"GROUP_CONCAT({(distinct ? "DISTINCT " : "")}{expression}{orderSuffix} SEPARATOR {delimiter})",
+                DatabaseType.Oracle => $"LISTAGG({(distinct ? "DISTINCT " : "")}{expression}, {delimiter}){withinSuffix}",
+                DatabaseType.Sqlite => distinct || orderBy != null ? null : $"GROUP_CONCAT({expression}, {delimiter})",
+                _ => null,
+            };
+        }
+
+        private static bool SplitTopLevelKeyword(string text, string keyword, out string before, out string after)
+        {
+            before = text;
+            after = null;
+            int depth = 0;
+
+            for (int i = 0; i < text.Length; i++)
+            {
+                char ch = text[i];
+
+                if (ch == '\'' || ch == '"' || ch == '`')
+                {
+                    i = SkipQuoted(text, i) - 1;
+                    continue;
+                }
+
+                if (ch == '-' && i + 1 < text.Length && text[i + 1] == '-')
+                {
+                    int end = text.IndexOf('\n', i);
+                    i = end < 0 ? text.Length : end;
+                    continue;
+                }
+
+                if (ch == '/' && i + 1 < text.Length && text[i + 1] == '*')
+                {
+                    int end = text.IndexOf("*/", i + 2, StringComparison.Ordinal);
+                    i = end < 0 ? text.Length : end + 1;
+                    continue;
+                }
+
+                if (ch == '(') { depth++; continue; }
+                if (ch == ')') { depth--; continue; }
+                if (depth != 0) continue;
+
+                if (string.Compare(text, i, keyword, 0, keyword.Length, StringComparison.OrdinalIgnoreCase) == 0
+                    && (i == 0 || !IsWordChar(text[i - 1]))
+                    && (i + keyword.Length == text.Length || !IsWordChar(text[i + keyword.Length])))
+                {
+                    before = text.Substring(0, i).Trim();
+                    after = text.Substring(i + keyword.Length).Trim();
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        private static bool IsWordChar(char ch)
+            => char.IsLetterOrDigit(ch) || ch == '_';
 
         private enum DateFormatPartKind
         {

@@ -21,8 +21,9 @@ internal static class ScriptFidelityChecks
         CheckTopParenthesesDecodeAndUnsupportedConstructs();
         CheckPostgresCteAndRowLimits();
         CheckNvl2AndDateFormatTranslation();
+        CheckStringAggregates();
 
-        Console.WriteLine("Script fidelity checks passed: no leaked quotation chars, MySQL qualified columns and aliases preserved, PostgreSQL precision types resolve, Oracle bare functions map, CTE/row limits and date formats translate, residual (+) is rejected and unsafe constructs are blocked.");
+        Console.WriteLine("Script fidelity checks passed: no leaked quotation chars, MySQL qualified columns and aliases preserved, PostgreSQL precision types resolve, Oracle bare functions map, CTE/row limits, date formats and string aggregates translate, residual (+) is rejected and unsafe constructs are blocked.");
     }
 
     /// <summary>MySQL 源的表达式列必须换成目标方言引用符（或按目标方言去引号），否则目标库直接语法错误。</summary>
@@ -478,6 +479,71 @@ internal static class ScriptFidelityChecks
         AssertRejected(DatabaseType.MySql, DatabaseType.Sqlite,
             "CREATE VIEW v AS SELECT DATE_FORMAT(dt, '%Y-%c-%e') AS x FROM acc",
             "no verified Sqlite equivalent");
+    }
+
+    /// <summary>
+    /// STRING_AGG / GROUP_CONCAT / LISTAGG 的名称、分隔符与排序位置在各方言不同，
+    /// 必须按目标方言重写；SQLite 无 ORDER BY/DISTINCT 聚合、SQL Server 无 DISTINCT 聚合时显式拒绝。
+    /// </summary>
+    private static void CheckStringAggregates()
+    {
+        const string pgAgg = "CREATE VIEW v AS SELECT grp, STRING_AGG(name, ',') AS names FROM acc GROUP BY grp";
+        Assert(Translate(DatabaseType.Postgres, DatabaseType.MySql, pgAgg)
+                .Contains("GROUP_CONCAT(`name` SEPARATOR ',')", StringComparison.Ordinal),
+            "PostgreSQL STRING_AGG → MySQL 应转成 GROUP_CONCAT：" + pgAgg);
+        Assert(Translate(DatabaseType.Postgres, DatabaseType.Oracle, pgAgg)
+                .Contains("LISTAGG(\"name\", ',')", StringComparison.Ordinal),
+            "PostgreSQL STRING_AGG → Oracle 应转成 LISTAGG：" + pgAgg);
+        Assert(Translate(DatabaseType.Postgres, DatabaseType.Sqlite, pgAgg)
+                .Contains("GROUP_CONCAT(name, ',')", StringComparison.Ordinal),
+            "PostgreSQL STRING_AGG → SQLite 应转成 GROUP_CONCAT：" + pgAgg);
+
+        const string pgOrdered = "CREATE VIEW v AS SELECT grp, STRING_AGG(name, ',' ORDER BY id) AS names FROM acc GROUP BY grp";
+        Assert(Translate(DatabaseType.Postgres, DatabaseType.SqlServer, pgOrdered)
+                .Contains("STRING_AGG([name], ',') WITHIN GROUP (ORDER BY [id])", StringComparison.Ordinal),
+            "带 ORDER BY 的 STRING_AGG → SQL Server 应改用 WITHIN GROUP：" + pgOrdered);
+        Assert(Translate(DatabaseType.Postgres, DatabaseType.MySql, pgOrdered)
+                .Contains("GROUP_CONCAT(`name` ORDER BY `id` SEPARATOR ',')", StringComparison.Ordinal),
+            "带 ORDER BY 的 STRING_AGG → MySQL 应调整参数顺序：" + pgOrdered);
+
+        const string mySqlAgg = "CREATE VIEW v AS SELECT grp, GROUP_CONCAT(name ORDER BY id SEPARATOR ',') AS names FROM acc GROUP BY grp";
+        Assert(Translate(DatabaseType.MySql, DatabaseType.Postgres, mySqlAgg)
+                .Contains("STRING_AGG(\"name\", ',') ORDER BY \"id\"", StringComparison.Ordinal),
+            "MySQL GROUP_CONCAT → PostgreSQL 应转成 STRING_AGG：" + mySqlAgg);
+        Assert(Translate(DatabaseType.MySql, DatabaseType.SqlServer, mySqlAgg)
+                .Contains("STRING_AGG([name], ',') WITHIN GROUP (ORDER BY [id])", StringComparison.Ordinal),
+            "MySQL GROUP_CONCAT → SQL Server 应转成 STRING_AGG：" + mySqlAgg);
+        Assert(Translate(DatabaseType.MySql, DatabaseType.Oracle, mySqlAgg)
+                .Contains("LISTAGG(\"name\", ',') WITHIN GROUP (ORDER BY \"id\")", StringComparison.Ordinal),
+            "MySQL GROUP_CONCAT → Oracle 应转成 LISTAGG：" + mySqlAgg);
+
+        const string mySqlDistinct = "CREATE VIEW v AS SELECT grp, GROUP_CONCAT(DISTINCT name SEPARATOR '|') AS names FROM acc GROUP BY grp";
+        Assert(Translate(DatabaseType.MySql, DatabaseType.Postgres, mySqlDistinct)
+                .Contains("STRING_AGG(DISTINCT \"name\", '|')", StringComparison.Ordinal),
+            "MySQL GROUP_CONCAT DISTINCT → PostgreSQL 应保留 DISTINCT：" + mySqlDistinct);
+        Assert(Translate(DatabaseType.MySql, DatabaseType.Oracle, mySqlDistinct)
+                .Contains("LISTAGG(DISTINCT \"name\", '|')", StringComparison.Ordinal),
+            "MySQL GROUP_CONCAT DISTINCT → Oracle 应保留 DISTINCT：" + mySqlDistinct);
+
+        const string oracleAgg = "CREATE OR REPLACE VIEW v AS SELECT grp, LISTAGG(name, ',') WITHIN GROUP (ORDER BY id) AS names FROM acc GROUP BY grp";
+        Assert(Translate(DatabaseType.Oracle, DatabaseType.Postgres, oracleAgg)
+                .Contains("STRING_AGG(\"name\", ',') ORDER BY \"id\"", StringComparison.Ordinal),
+            "Oracle LISTAGG → PostgreSQL 应转成 STRING_AGG：" + oracleAgg);
+        Assert(Translate(DatabaseType.Oracle, DatabaseType.MySql, oracleAgg)
+                .Contains("GROUP_CONCAT(`name` ORDER BY `id` SEPARATOR ',')", StringComparison.Ordinal),
+            "Oracle LISTAGG → MySQL 应转成 GROUP_CONCAT：" + oracleAgg);
+        Assert(Translate(DatabaseType.Oracle, DatabaseType.SqlServer, oracleAgg)
+                .Contains("STRING_AGG([name], ',') WITHIN GROUP (ORDER BY [id])", StringComparison.Ordinal),
+            "Oracle LISTAGG → SQL Server 应转成 STRING_AGG：" + oracleAgg);
+        Assert(Translate(DatabaseType.Oracle, DatabaseType.Oracle, oracleAgg).Contains("LISTAGG(name, ',') WITHIN GROUP (ORDER BY id)", StringComparison.Ordinal),
+            "Oracle→Oracle 应保留 LISTAGG 原文。");
+
+        AssertRejected(DatabaseType.Oracle, DatabaseType.Sqlite, oracleAgg, "no verified Sqlite equivalent");
+        AssertRejected(DatabaseType.MySql, DatabaseType.Sqlite, mySqlAgg, "no verified Sqlite equivalent");
+        AssertRejected(DatabaseType.MySql, DatabaseType.SqlServer, mySqlDistinct, "no verified SqlServer equivalent");
+        Assert(Translate(DatabaseType.MySql, DatabaseType.Postgres,
+                "CREATE VIEW v AS SELECT 'GROUP_CONCAT(name)' AS txt FROM acc").Contains("'GROUP_CONCAT(name)'", StringComparison.Ordinal),
+            "字符串字面量里的 GROUP_CONCAT 不应被改写。");
     }
 
     private static void AssertRejected(DatabaseType sourceType, DatabaseType targetType, string definition, string reason)

@@ -77,6 +77,12 @@ PostgreSQL 预览会只读检查目标表、视图和序列重名，并在日志
 - Oracle `TO_CHAR(date, 'YYYY-MM-DD HH24:MI:SS')` 与 MySQL `DATE_FORMAT(date, '%Y-%m-%d %H:%i:%s')` 的常见日期格式符按目标转换：SQL Server `FORMAT`（字面量中的格式字母会转义）、PostgreSQL / Oracle `TO_CHAR`、MySQL `DATE_FORMAT`、SQLite `STRFTIME`。Oracle→PostgreSQL 的 `TO_CHAR` 保持兼容写法。
 - 没有等价格式符时（如 Oracle `FM` 填模式转 MySQL/SQLite、MySQL `%c`/`%e` 转 SQLite、Oracle `TO_CHAR` 数字格式、微秒转 Oracle）显式拒绝并提示重写格式串，不再把源方言函数原样输出到目标库。
 
+### 字符串聚合
+
+- PostgreSQL `STRING_AGG(expr, delim [ORDER BY ...])`、MySQL `GROUP_CONCAT([DISTINCT] expr [ORDER BY ...] [SEPARATOR delim])`、Oracle `LISTAGG(expr, delim) [WITHIN GROUP (ORDER BY ...)]` 按目标方言重写名称、分隔符与排序位置：SQL Server `STRING_AGG ... WITHIN GROUP`、PostgreSQL `STRING_AGG ... ORDER BY`、MySQL `GROUP_CONCAT ... ORDER BY ... SEPARATOR`、Oracle `LISTAGG ... WITHIN GROUP`、SQLite `GROUP_CONCAT(expr, delim)`。
+- MySQL 表达式列现在保留原文空格（ANTLR `GetText()` 会去掉空格），并将 `GROUP_CONCAT` 的聚合表达式登记为函数 token，使其能进入函数转换链路。
+- SQLite 无 `ORDER BY` / `DISTINCT` 字符串聚合等价写法、SQL Server 2017/2019 无 `DISTINCT` 字符串聚合时显式拒绝并提示重写，不再输出目标库无法执行的 `GROUP_CONCAT` / `LISTAGG`。
+
 ## PostgreSQL 例程（PL/pgSQL / LANGUAGE sql）
 
 | 场景 | 处理方式 |
