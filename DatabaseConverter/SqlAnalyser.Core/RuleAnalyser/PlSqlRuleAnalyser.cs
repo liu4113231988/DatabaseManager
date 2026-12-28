@@ -1440,7 +1440,26 @@ namespace SqlAnalyser.Core
             {
                 FromItem fromItem = new FromItem();
 
-                fromItem.TableName = this.ParseTableName(table);
+                Table_ref_auxContext tableRefAux = table.table_ref_aux();
+                SelectStatement derivedTable = this.ParseDerivedTable(tableRefAux);
+
+                if (derivedTable != null)
+                {
+                    // FROM (SELECT ...) 作为派生表递归分析：集合运算、排序与各列引用符才能按目标方言生成，
+                    // 而不是把子查询原文当表名原样输出。
+                    fromItem.SubSelectStatement = derivedTable;
+
+                    var derivedAlias = tableRefAux?.table_alias();
+
+                    if (derivedAlias != null)
+                    {
+                        fromItem.Alias = new TokenInfo(derivedAlias);
+                    }
+                }
+                else
+                {
+                    fromItem.TableName = this.ParseTableName(table);
+                }
 
                 Join_clauseContext[] joins = table.join_clause();
                 Pivot_clauseContext pivot = table.pivot_clause();
@@ -1526,6 +1545,21 @@ namespace SqlAnalyser.Core
             }
 
             return fromItems;
+        }
+
+        private SelectStatement ParseDerivedTable(Table_ref_auxContext tableRefAux)
+        {
+            if (tableRefAux?.table_ref_aux_internal() is Table_ref_aux_internal_oneContext internalOne)
+            {
+                Select_statementContext select = internalOne.dml_table_expression_clause()?.select_statement();
+
+                if (select != null)
+                {
+                    return this.ParseSelectStatement(select);
+                }
+            }
+
+            return null;
         }
 
         private JoinType GetJoinType(string text, out bool matched)

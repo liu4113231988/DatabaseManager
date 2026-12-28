@@ -154,9 +154,17 @@ internal static class ScriptFidelityChecks
         Assert(topLevelSql.Contains("EXCEPT", StringComparison.Ordinal) && !topLevelSql.Contains("MINUS", StringComparison.Ordinal),
             "顶层 MINUS 应转成 EXCEPT：" + topLevelSql);
 
-        AssertRejected(DatabaseType.Oracle, DatabaseType.Postgres,
-            "CREATE OR REPLACE VIEW v_diff AS SELECT t.id FROM (SELECT id FROM acc MINUS SELECT id FROM log) t",
-            "MINUS");
+        const string derivedTable = "CREATE OR REPLACE VIEW v_diff AS SELECT t.id FROM (SELECT id FROM acc MINUS SELECT id FROM log) t";
+
+        string derivedSql = Translate(DatabaseType.Oracle, DatabaseType.Postgres, derivedTable);
+
+        Assert(derivedSql.Contains("EXCEPT", StringComparison.Ordinal)
+            && !derivedSql.Contains("MINUS", StringComparison.Ordinal)
+            && derivedSql.Contains("FROM \"acc\"", StringComparison.Ordinal)
+            && derivedSql.Contains("FROM \"log\"", StringComparison.Ordinal)
+            && derivedSql.Contains(")t", StringComparison.Ordinal),
+            "FROM 派生表里的集合运算应按目标方言递归转换：" + derivedSql);
+
         AssertRejected(DatabaseType.Oracle, DatabaseType.Postgres,
             "CREATE OR REPLACE VIEW v_diff AS SELECT id FROM acc WHERE id IN (SELECT id FROM log MINUS SELECT id FROM ok)",
             "MINUS");

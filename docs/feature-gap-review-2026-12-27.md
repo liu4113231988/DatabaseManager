@@ -75,7 +75,7 @@
 - `PRINT` 映射为 `DBMS_OUTPUT` / `RAISE INFO` 属非致命输出，与 `RAISERROR` 的语义区分仍需评估。
 - 隐式游标 `FOR r IN SELECT ...` 仅支持 Oracle / PostgreSQL 目标；T-SQL / MySQL 目标需读源库元数据声明带类型变量，当前拒绝。
 - MySQL 源 `DECLARE ... HANDLER` 转非 MySQL 目标显式拒绝（生成器不保留 `EXIT/CONTINUE` 与条件）。
-- Oracle 子查询里的集合运算不做递归转换：`UNION` / `INTERSECT` 按原文输出，子查询里的 `MINUS` 与外连接 `(+)` 由残留语法检查显式拒绝；MySQL 源语法包不识别 `INTERSECT` / `EXCEPT`。顶层集合运算与 `ORDER BY`/`LIMIT` 位置、Oracle `SYSDATE`/`SYSTIMESTAMP`/`CURRENT_DATE` 映射均已修复（`TranslationChecks`、`ScriptFidelityChecks` 回归）。
+- Oracle `FROM` 列表里的派生表已递归转换；但 `JOIN (SELECT ...)` 后的派生表与 `WHERE`/`IN` 子查询里的集合运算仍按原文输出（其中 `MINUS` 与外连接 `(+)` 由残留语法检查显式拒绝）；MySQL 源语法包不识别 `INTERSECT` / `EXCEPT`（以语法错误失败）。顶层集合运算与 `ORDER BY`/`LIMIT` 位置、Oracle `SYSDATE`/`SYSTIMESTAMP`/`CURRENT_DATE` 映射均已修复（`TranslationChecks`、`ScriptFidelityChecks` 回归）。
 
 ### 3.2 表设计器限制（源码 `DefaultTableDesignService` 显式拒绝项）
 
