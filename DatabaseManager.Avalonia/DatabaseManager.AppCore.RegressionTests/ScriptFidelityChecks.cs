@@ -14,10 +14,11 @@ internal static class ScriptFidelityChecks
     public static void Run()
     {
         CheckMySqlExpressionQuoting();
+        CheckMySqlQualifiedColumnsAndAliases();
         CheckPostgresPrecisionTypes();
         CheckOracleBareFunctionsAndResidualSyntax();
 
-        Console.WriteLine("Script fidelity checks passed: no leaked quotation chars, PostgreSQL precision types resolve, Oracle bare functions map and residual MINUS/(+) are rejected.");
+        Console.WriteLine("Script fidelity checks passed: no leaked quotation chars, MySQL qualified columns and aliases preserved, PostgreSQL precision types resolve, Oracle bare functions map and residual MINUS/(+) are rejected.");
     }
 
     /// <summary>MySQL 源的表达式列必须换成目标方言引用符（或按目标方言去引号），否则目标库直接语法错误。</summary>
@@ -81,6 +82,48 @@ internal static class ScriptFidelityChecks
 
         Assert(toOracle.Contains("timestamp", StringComparison.OrdinalIgnoreCase),
             "PostgreSQL timestamp 应映射为 Oracle timestamp：" + toOracle);
+    }
+
+    /// <summary>
+    /// MySQL 源的未加引号限定列（t.id）曾被词法器并成 ".id" 而输出「列 t + 别名 .id」；
+    /// 表别名带 AS、t.* 与表达式里的限定列也需要按目标方言正确生成。
+    /// </summary>
+    private static void CheckMySqlQualifiedColumnsAndAliases()
+    {
+        const string view = """
+            CREATE VIEW v_alias AS
+            SELECT a.id, a.amount * 2 AS total, a.name
+            FROM acc AS a
+            WHERE a.amount > 0
+            """;
+
+        string toPostgres = Translate(DatabaseType.MySql, DatabaseType.Postgres, view);
+
+        Assert(toPostgres.Contains("a.\"id\"", StringComparison.Ordinal)
+            && toPostgres.Contains("a.\"amount\" * 2 AS \"total\"", StringComparison.Ordinal)
+            && toPostgres.Contains("a.\"name\"", StringComparison.Ordinal)
+            && toPostgres.Contains("FROM \"acc\" AS a", StringComparison.Ordinal)
+            && toPostgres.Contains("WHERE a.\"amount\" > 0", StringComparison.Ordinal),
+            "MySQL 限定列与 AS 表别名应正确引用：" + toPostgres);
+        Assert(!toPostgres.Contains("AS \".id\"", StringComparison.Ordinal)
+            && !toPostgres.Contains("\"a\" AS", StringComparison.Ordinal)
+            && !toPostgres.Contains("\"AS a\"", StringComparison.Ordinal),
+            "MySQL 限定列不应被拆成列 + 别名：" + toPostgres);
+
+        const string derived = """
+            CREATE VIEW v_derived AS
+            SELECT t.*, x.id
+            FROM (SELECT id, amount FROM acc) AS x
+            JOIN (SELECT id FROM log) t ON x.id = t.id
+            """;
+
+        string derivedSql = Translate(DatabaseType.MySql, DatabaseType.Postgres, derived);
+
+        Assert(derivedSql.Contains("t.*", StringComparison.Ordinal)
+            && derivedSql.Contains("x.\"id\"", StringComparison.Ordinal)
+            && derivedSql.Contains(")x", StringComparison.Ordinal)
+            && derivedSql.Contains("ON x.\"id\" = t.\"id\"", StringComparison.Ordinal),
+            "MySQL 派生表星号、别名与连接谓词应正确转换：" + derivedSql);
     }
 
     /// <summary>Oracle 裸时间函数在列、条件与表达式里都必须换成目标写法；残留的 MINUS / (+) 必须显式拒绝。</summary>

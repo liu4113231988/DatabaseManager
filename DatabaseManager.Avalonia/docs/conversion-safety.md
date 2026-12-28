@@ -62,6 +62,11 @@ PostgreSQL 预览会只读检查目标表、视图和序列重名，并在日志
 - SQLite 源语句列表之后若还有多余文本（如 `CREATE VIEW ...; garbage`）会被拒绝，不再静默吞掉尾随内容。
 - 仍存在的限制：Oracle `FROM` 列表里的派生表 `(SELECT ...) t` 已递归转换（集合运算、排序、列引用符按目标方言生成）；但 `JOIN (SELECT ...)` 之后的派生表与 `WHERE` / `IN` 子查询里的集合运算仍按原文输出，其中的 `MINUS` 与外连接 `(+)` 由残留语法检查显式拒绝。MySQL 源因语法包限制不识别 `INTERSECT` / `EXCEPT`（转换以语法错误失败，不会静默改写）。
 
+### MySQL 源查询的限定列与别名
+
+- 未加引号的限定列 `t.id`、表达式列（`a.amount * 2`、`COALESCE(a.name, 'x')`、`CASE WHEN a.amount > 0 ...`）与 `t.*` 都按目标方言引用：此前词法器把 `.id` 并进标识符，输出成「列 `t` + 别名 `.id`」，表达式里的限定列也不会加目标引用符。
+- `FROM acc AS t` 与 `FROM (SELECT ...) AS x` 的表别名只取标识符本身，不再把 `AS` 一起加引用符（此前输出 `"AS x"`）。
+
 ## PostgreSQL 例程（PL/pgSQL / LANGUAGE sql）
 
 | 场景 | 处理方式 |

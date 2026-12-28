@@ -23,7 +23,7 @@ namespace SqlAnalyser.Core
 
         protected override Lexer GetLexer()
         {
-            return new MySqlLexer(this.GetCharStreamFromString());
+            return new MySqlSourceLexer(this.GetCharStreamFromString());
         }
 
         protected override Parser GetParser(CommonTokenStream tokenStream)
@@ -1085,7 +1085,8 @@ namespace SqlAnalyser.Core
 
                     if (alias != null)
                     {
-                        fromItem.Alias = new TokenInfo(alias);
+                        // TableAlias 上下文包含可选的 AS 关键字，只取标识符本身。
+                        fromItem.Alias = new TokenInfo(alias.identifier());
                     }
                 }
 
@@ -1133,7 +1134,7 @@ namespace SqlAnalyser.Core
 
                             if (alias != null)
                             {
-                                joinItem.TableName.Alias = new TokenInfo(alias);
+                                joinItem.TableName.Alias = new TokenInfo(alias.identifier());
                             }
 
                             this.AddChildTableAndColumnNameToken(derivedTable, joinItem.TableName);
@@ -1933,7 +1934,7 @@ namespace SqlAnalyser.Core
                     if (alias != null)
                     {
                         tableName.HasAs = this.HasAsFlag(alias);
-                        tableName.Alias = new TokenInfo(alias);
+                        tableName.Alias = new TokenInfo(alias.identifier());
                     }
                 }
 
@@ -1955,9 +1956,18 @@ namespace SqlAnalyser.Core
                 {
                     var expr = si.expr();
 
-                    if (expr is ExprIsContext)
+                    if (si.tableWild() != null)
+                    {
+                        // t.* 没有 expr，不处理会生成空列清单。
+                        columnName = new ColumnName(si.tableWild());
+                    }
+                    else if (expr is ExprIsContext)
                     {
                         columnName = this.ParseColumnName(expr);
+
+                        // 表达式列（a.amount * 2、COALESCE(a.name, 'x')）也要登记其中的列引用，
+                        // 否则 a.amount 这类未加引号的限定列不会按目标方言加引用符。
+                        this.AddChildTableAndColumnNameToken(si, columnName);
                     }
                     else
                     {
