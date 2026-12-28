@@ -18,8 +18,9 @@ internal static class ScriptFidelityChecks
         CheckPostgresPrecisionTypes();
         CheckOracleBareFunctionsAndResidualSyntax();
         CheckJoinDerivedTablesAndNestedSetOperations();
+        CheckTopParenthesesDecodeAndUnsupportedConstructs();
 
-        Console.WriteLine("Script fidelity checks passed: no leaked quotation chars, MySQL qualified columns and aliases preserved, PostgreSQL precision types resolve, Oracle bare functions map and residual (+) is rejected.");
+        Console.WriteLine("Script fidelity checks passed: no leaked quotation chars, MySQL qualified columns and aliases preserved, PostgreSQL precision types resolve, Oracle bare functions map, residual (+) is rejected and unsafe constructs are blocked.");
     }
 
     /// <summary>MySQL 源的表达式列必须换成目标方言引用符（或按目标方言去引号），否则目标库直接语法错误。</summary>
@@ -302,6 +303,55 @@ internal static class ScriptFidelityChecks
         Assert(existsSql.Contains("FROM \"log\" WHERE \"log\".\"id\"", StringComparison.Ordinal)
             && !existsSql.Contains("\"log\"()", StringComparison.Ordinal),
             "Oracle EXISTS 子查询里的表名限定列不能误判为函数：" + existsSql);
+    }
+
+    /// <summary>
+    /// SQL Server TOP (n) 括号不能带进 LIMIT / FETCH；Oracle DECODE 应展开为 CASE；
+    /// DISTINCT ON 与 APPLY 在语义无法等价时须显式拒绝而不是静默改写。
+    /// </summary>
+    private static void CheckTopParenthesesDecodeAndUnsupportedConstructs()
+    {
+        const string top = "CREATE VIEW v AS SELECT TOP (5) id FROM acc ORDER BY id";
+
+        string toMySql = Translate(DatabaseType.SqlServer, DatabaseType.MySql, top);
+        string toSqlite = Translate(DatabaseType.SqlServer, DatabaseType.Sqlite, top);
+        string toPostgres = Translate(DatabaseType.SqlServer, DatabaseType.Postgres, top);
+        string toOracle = Translate(DatabaseType.SqlServer, DatabaseType.Oracle, top);
+
+        Assert(toMySql.Contains("LIMIT 0,5;", StringComparison.Ordinal) && !toMySql.Contains("(5)", StringComparison.Ordinal),
+            "SQL Server TOP (5) → MySQL 不应输出 LIMIT 0,(5)：" + toMySql);
+        Assert(toSqlite.Contains("LIMIT 0,5;", StringComparison.Ordinal) && !toSqlite.Contains("(5)", StringComparison.Ordinal),
+            "SQL Server TOP (5) → SQLite 不应输出 LIMIT 0,(5)：" + toSqlite);
+        Assert(toPostgres.Contains("LIMIT 5;", StringComparison.Ordinal), "SQL Server TOP (5) → Postgres 应输出 LIMIT 5：" + toPostgres);
+        Assert(toOracle.Contains("FETCH NEXT 5 ROWS ONLY;", StringComparison.Ordinal), "SQL Server TOP (5) → Oracle 应输出 FETCH NEXT 5：" + toOracle);
+
+        string decode = Translate(DatabaseType.Oracle, DatabaseType.Postgres,
+            "CREATE OR REPLACE VIEW v AS SELECT DECODE(status, 1, 'a', 2, 'b', 'c') AS s FROM acc");
+        Assert(decode.Contains("CASE \"status\" WHEN 1 THEN 'a' WHEN 2 THEN 'b' ELSE 'c' END", StringComparison.Ordinal)
+            && !decode.Contains("DECODE", StringComparison.OrdinalIgnoreCase),
+            "Oracle DECODE 应展开为 CASE 表达式：" + decode);
+
+        string nested = Translate(DatabaseType.Oracle, DatabaseType.MySql,
+            "CREATE OR REPLACE VIEW v AS SELECT DECODE(NVL(status, 0), 1, DECODE(kind, 'x', 'a', 'b'), 'z') AS s FROM acc");
+        Assert(nested.Contains("CASE IFNULL(`status`,0) WHEN 1 THEN CASE `kind` WHEN 'x' THEN 'a' ELSE 'b' END ELSE 'z' END", StringComparison.Ordinal),
+            "嵌套 DECODE 与 NVL 应一并转换：" + nested);
+
+        string decodeLiteral = Translate(DatabaseType.Oracle, DatabaseType.Postgres,
+            "CREATE OR REPLACE VIEW v AS SELECT 'DECODE(1,1,2)' AS txt FROM acc");
+        Assert(decodeLiteral.Contains("'DECODE(1,1,2)'", StringComparison.Ordinal) && !decodeLiteral.Contains("CASE", StringComparison.Ordinal),
+            "字符串字面量里的 DECODE 不应被改写：" + decodeLiteral);
+
+        string decodeSame = Translate(DatabaseType.Oracle, DatabaseType.Oracle,
+            "CREATE OR REPLACE VIEW v AS SELECT DECODE(status, 1, 'a', 'b') AS s FROM acc");
+        Assert(decodeSame.Contains("DECODE(status, 1, 'a', 'b')", StringComparison.Ordinal),
+            "Oracle→Oracle 应保留 DECODE 原文：" + decodeSame);
+
+        AssertRejected(DatabaseType.Postgres, DatabaseType.MySql,
+            "CREATE VIEW v AS SELECT DISTINCT ON (id) id, name FROM acc ORDER BY id, created DESC",
+            "DISTINCT ON");
+        AssertRejected(DatabaseType.SqlServer, DatabaseType.Postgres,
+            "CREATE VIEW v AS SELECT a.id, b.val FROM acc a OUTER APPLY (SELECT TOP 1 val FROM log l WHERE l.id = a.id) b",
+            "APPLY");
     }
 
     private static void AssertRejected(DatabaseType sourceType, DatabaseType targetType, string definition, string reason)

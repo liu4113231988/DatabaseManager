@@ -100,6 +100,10 @@ namespace DatabaseConverter.Core
 
                 if (this.sourceDbType == DatabaseType.Oracle)
                     SourceSyntaxGuard.ValidateOracleSource(definition, this.targetDbType);
+                if (this.sourceDbType == DatabaseType.Postgres)
+                    SourceSyntaxGuard.ValidatePostgresSource(definition, this.targetDbType);
+                if (this.sourceDbType == DatabaseType.SqlServer)
+                    SourceSyntaxGuard.ValidateSqlServerSource(definition, this.targetDbType);
 
                 // The MySQL grammar accepts unqualified CREATE VIEW names.
                 // Strip the current database qualifier only from that identifier,

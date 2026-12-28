@@ -58,6 +58,11 @@ namespace DatabaseConverter.Core
 
         public string GetMappedFunction(string value)
         {
+            // Oracle DECODE 是变参结构（expr, search, result, ..., default），
+            // 无法用 FunctionMapping.xml 的固定函数名映射表达；先展开成 CASE 表达式，
+            // 再由下方的通用流程翻译 CASE 内部嵌套的函数。
+            value = this.RewriteOracleDecode(value);
+
             if (this.sourceDbType == DatabaseType.Postgres)
             {
                 value = value.Replace(@"""substring""", "substring", System.StringComparison.OrdinalIgnoreCase);
@@ -214,6 +219,205 @@ namespace DatabaseConverter.Core
             return value;
         }   
         
+        /// <summary>
+        /// Oracle DECODE(expr, search1, result1, ..., [default]) 展开为 CASE expr WHEN ... THEN ... [ELSE ...] END。
+        /// 只展开参数个数合法且括号可配对的调用，其余保持原样交给后续诊断。
+        /// </summary>
+        private string RewriteOracleDecode(string value)
+        {
+            if (this.sourceDbType != DatabaseType.Oracle || this.targetDbType == DatabaseType.Oracle
+                || string.IsNullOrEmpty(value))
+                return value;
+
+            const string name = "DECODE";
+            var builder = new System.Text.StringBuilder(value.Length);
+            int index = 0;
+            bool changed = false;
+
+            while (index < value.Length)
+            {
+                char current = value[index];
+
+                if (current == '\'' || current == '"')
+                {
+                    int end = SkipQuoted(value, index);
+                    builder.Append(value, index, end - index);
+                    index = end;
+                    continue;
+                }
+
+                if (current == '-' && index + 1 < value.Length && value[index + 1] == '-')
+                {
+                    int end = value.IndexOf('\n', index);
+                    end = end < 0 ? value.Length : end + 1;
+                    builder.Append(value, index, end - index);
+                    index = end;
+                    continue;
+                }
+
+                if (current == '/' && index + 1 < value.Length && value[index + 1] == '*')
+                {
+                    int end = value.IndexOf("*/", index + 2, StringComparison.Ordinal);
+                    end = end < 0 ? value.Length : end + 2;
+                    builder.Append(value, index, end - index);
+                    index = end;
+                    continue;
+                }
+
+                if (string.Compare(value, index, name, 0, name.Length, StringComparison.OrdinalIgnoreCase) == 0
+                    && (index == 0 || !char.IsLetterOrDigit(value[index - 1]) && value[index - 1] != '_'))
+                {
+                    int cursor = index + name.Length;
+                    while (cursor < value.Length && char.IsWhiteSpace(value[cursor])) cursor++;
+
+                    if (cursor < value.Length && value[cursor] == '(')
+                    {
+                        int close = FindMatchingParen(value, cursor);
+
+                        if (close > cursor)
+                        {
+                            string caseExpression = this.BuildDecodeCase(value.Substring(cursor + 1, close - cursor - 1));
+
+                            if (caseExpression != null)
+                            {
+                                builder.Append(caseExpression);
+                                index = close + 1;
+                                changed = true;
+                                continue;
+                            }
+                        }
+                    }
+                }
+
+                builder.Append(current);
+                index++;
+            }
+
+            return changed ? builder.ToString() : value;
+        }
+
+        private string BuildDecodeCase(string arguments)
+        {
+            List<string> items = SplitTopLevelCommas(arguments);
+
+            // expr 之后必须是成对的 search/result，末尾可再多一个 default。
+            if (items.Count < 3)
+                return null;
+
+            // 递归展开参数里嵌套的 DECODE（从内到外也会在外层扫描时再次触发，二者幂等）。
+            string expr = this.RewriteOracleDecode(items[0].Trim());
+            var builder = new System.Text.StringBuilder("CASE ").Append(expr);
+
+            int last = items.Count % 2 == 0 ? items.Count - 1 : items.Count;
+
+            for (int i = 1; i + 1 < last; i += 2)
+            {
+                builder.Append(" WHEN ").Append(this.RewriteOracleDecode(items[i].Trim()))
+                       .Append(" THEN ").Append(this.RewriteOracleDecode(items[i + 1].Trim()));
+            }
+
+            if (items.Count % 2 == 0)
+                builder.Append(" ELSE ").Append(this.RewriteOracleDecode(items[^1].Trim()));
+
+            return builder.Append(" END").ToString();
+        }
+
+        private static int SkipQuoted(string text, int index)
+        {
+            char quote = text[index];
+
+            for (int i = index + 1; i < text.Length; i++)
+            {
+                if (text[i] != quote) continue;
+                if (i + 1 < text.Length && text[i + 1] == quote)
+                {
+                    i++;
+                    continue;
+                }
+                return i + 1;
+            }
+
+            return text.Length;
+        }
+
+        private static int FindMatchingParen(string text, int openIndex)
+        {
+            int depth = 0;
+
+            for (int i = openIndex; i < text.Length; i++)
+            {
+                char current = text[i];
+
+                if (current == '\'' || current == '"')
+                {
+                    i = SkipQuoted(text, i) - 1;
+                    continue;
+                }
+
+                if (current == '-' && i + 1 < text.Length && text[i + 1] == '-')
+                {
+                    int end = text.IndexOf('\n', i);
+                    i = end < 0 ? text.Length : end;
+                    continue;
+                }
+
+                if (current == '/' && i + 1 < text.Length && text[i + 1] == '*')
+                {
+                    int end = text.IndexOf("*/", i + 2, StringComparison.Ordinal);
+                    i = end < 0 ? text.Length : end + 1;
+                    continue;
+                }
+
+                if (current == '(') depth++;
+                else if (current == ')' && --depth == 0) return i;
+            }
+
+            return -1;
+        }
+
+        private static List<string> SplitTopLevelCommas(string text)
+        {
+            var items = new List<string>();
+            int start = 0;
+            int depth = 0;
+
+            for (int i = 0; i < text.Length; i++)
+            {
+                char current = text[i];
+
+                if (current == '\'' || current == '"')
+                {
+                    i = SkipQuoted(text, i) - 1;
+                    continue;
+                }
+
+                if (current == '-' && i + 1 < text.Length && text[i + 1] == '-')
+                {
+                    int end = text.IndexOf('\n', i);
+                    i = end < 0 ? text.Length : end;
+                    continue;
+                }
+
+                if (current == '/' && i + 1 < text.Length && text[i + 1] == '*')
+                {
+                    int end = text.IndexOf("*/", i + 2, StringComparison.Ordinal);
+                    i = end < 0 ? text.Length : end + 1;
+                    continue;
+                }
+
+                if (current == '(') depth++;
+                else if (current == ')') depth--;
+                else if (current == ',' && depth == 0)
+                {
+                    items.Add(text.Substring(start, i - start));
+                    start = i + 1;
+                }
+            }
+
+            items.Add(text.Substring(start));
+            return items;
+        }
+
         public static List<FunctionFormula> GetFunctionFormulas(DbInterpreter dbInterpreter, string value, bool extractChildren = true)
         {
             value = StringHelper.GetBalanceParenthesisTrimedValue(value);

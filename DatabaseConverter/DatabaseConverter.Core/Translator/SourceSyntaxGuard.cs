@@ -33,6 +33,26 @@ namespace DatabaseConverter.Core
         /// 子查询不会重新走集合运算分析，MINUS 会随原文留在目标脚本里。
         /// 在残留检查前把这部分 MINUS 改写为各目标都支持的 EXCEPT，避免生成非法 SQL。
         /// </summary>
+        public static void ValidatePostgresSource(string definition, DatabaseType target)
+        {
+            if (target == DatabaseType.Postgres) return;
+
+            // DISTINCT ON (keys) 选的是每组第一行，简单改写为 DISTINCT 会静默改变结果集。
+            if (MatchesOutsideLiterals(definition, @"\bDISTINCT\s+ON\s*\("))
+                throw new NotSupportedException(
+                    "PostgreSQL DISTINCT ON requires a ROW_NUMBER() OVER (PARTITION BY ... ORDER BY ...) rewrite; it cannot be represented by plain DISTINCT in the target.");
+        }
+
+        public static void ValidateSqlServerSource(string definition, DatabaseType target)
+        {
+            if (target == DatabaseType.SqlServer) return;
+
+            // APPLY 的左右关联与 LATERAL 写法不同，直接输出会形成非法 JOIN。
+            if (MatchesOutsideLiterals(definition, @"\b(?:CROSS|OUTER)\s+APPLY\b"))
+                throw new NotSupportedException(
+                    "SQL Server CROSS/OUTER APPLY requires a target-specific LATERAL rewrite; rewrite the applied subquery as a LATERAL join or a correlated scalar subquery.");
+        }
+
         public static string RewriteOracleResidualMinus(string definition, DatabaseType source, DatabaseType target)
         {
             if (source != DatabaseType.Oracle || target == DatabaseType.Oracle || string.IsNullOrEmpty(definition))

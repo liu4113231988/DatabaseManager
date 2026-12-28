@@ -1545,13 +1545,15 @@ namespace SqlAnalyser.Core
 
                     string text = topCount.GetText();
 
+                    // T-SQL 允许 TOP (5) 这种带括号的常量/表达式，而其他目标的 LIMIT / FETCH
+                    // 不接受括号（MySQL / SQLite 会生成非法的 LIMIT 0,(5)）。
+                    if (text.StartsWith("(") && text.EndsWith(")") && topCount.expression() != null)
+                    {
+                        statement.TopInfo.TopCount = new TokenInfo(topCount.expression());
+                    }
+
                     if (text.Contains("@"))
                     {
-                        if (text.StartsWith("(") && topCount.expression() != null)
-                        {
-                            statement.TopInfo.TopCount = new TokenInfo(topCount.expression());
-                        }
-
                         statement.TopInfo.TopCount.Type = TokenType.VariableName;
                     }
 
