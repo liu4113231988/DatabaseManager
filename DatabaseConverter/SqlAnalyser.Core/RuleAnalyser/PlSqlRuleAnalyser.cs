@@ -2458,14 +2458,18 @@ namespace SqlAnalyser.Core
             {
                 var parent = node.Parent?.Parent?.Parent;
 
-                if (parent != null)
+                if (parent is Variable_nameContext v)
                 {
-                    if (parent is Variable_nameContext v)
+                    var ids = v.id_expression();
+
+                    // 只有限定名的最后一段才可能是被调用的函数名：log.id 里的 log
+                    // 是表名/别名，若当成函数会被 FunctionTranslator 改写成 log().id。
+                    if (ids.Length > 0
+                        && ids[^1].Start.StartIndex == n.Start.StartIndex
+                        && ids[^1].Stop.StopIndex == n.Stop.StopIndex
+                        && !(n.Start.StartIndex == v.Start.StartIndex && n.Stop.StopIndex == v.Stop.StopIndex))
                     {
-                        if (!(n.Start.StartIndex == v.Start.StartIndex && n.Stop.StopIndex == v.Stop.StopIndex))
-                        {
-                            return true;
-                        }
+                        return true;
                     }
                 }
             }

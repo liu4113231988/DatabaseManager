@@ -28,6 +28,19 @@ namespace DatabaseConverter.Core
                 throw new NotSupportedException("Oracle numeric day arithmetic on a datetime requires an explicit target-specific interval expression.");
         }
 
+        /// <summary>
+        /// Oracle 顶层集合运算由分析器转换；嵌套在 JOIN / WHERE / IN 等表达式 token 里的
+        /// 子查询不会重新走集合运算分析，MINUS 会随原文留在目标脚本里。
+        /// 在残留检查前把这部分 MINUS 改写为各目标都支持的 EXCEPT，避免生成非法 SQL。
+        /// </summary>
+        public static string RewriteOracleResidualMinus(string definition, DatabaseType source, DatabaseType target)
+        {
+            if (source != DatabaseType.Oracle || target == DatabaseType.Oracle || string.IsNullOrEmpty(definition))
+                return definition;
+
+            return ReplaceOutsideLiterals(definition, @"\bMINUS\b", "EXCEPT");
+        }
+
         public static void Validate(string definition, DatabaseType source, DatabaseType target)
         {
             if (string.IsNullOrEmpty(definition) || source == target)
@@ -77,6 +90,34 @@ namespace DatabaseConverter.Core
         /// </summary>
         private static bool MatchesOutsideLiterals(string text, string pattern)
         {
+            return Regex.IsMatch(MaskOutsideLiterals(text), pattern, RegexOptions.IgnoreCase);
+        }
+
+        private static string ReplaceOutsideLiterals(string text, string pattern, string replacement)
+        {
+            string masked = MaskOutsideLiterals(text);
+            var builder = new StringBuilder(text.Length);
+            int last = 0;
+
+            foreach (Match match in Regex.Matches(masked, pattern, RegexOptions.IgnoreCase))
+            {
+                builder.Append(text, last, match.Index - last);
+                builder.Append(replacement);
+                last = match.Index + match.Length;
+            }
+
+            if (last == 0)
+                return text;
+
+            builder.Append(text, last, text.Length - last);
+            return builder.ToString();
+        }
+
+        /// <summary>
+        /// 用等长空格遮住字符串字面量、带引号标识符与注释，保留原文坐标供替换使用。
+        /// </summary>
+        private static string MaskOutsideLiterals(string text)
+        {
             var masked = new StringBuilder(text.Length);
             int index = 0;
 
@@ -86,32 +127,36 @@ namespace DatabaseConverter.Core
 
                 if (current is '\'' or '"' or '`')
                 {
-                    index = SkipQuoted(text, index);
-                    masked.Append(' ');
+                    int end = SkipQuoted(text, index);
+                    masked.Append(' ', end - index);
+                    index = end;
                     continue;
                 }
 
                 if (current == '[')
                 {
                     int end = text.IndexOf(']', index + 1);
-                    index = end < 0 ? text.Length : end + 1;
-                    masked.Append(' ');
+                    end = end < 0 ? text.Length : end + 1;
+                    masked.Append(' ', end - index);
+                    index = end;
                     continue;
                 }
 
                 if (current == '-' && index + 1 < text.Length && text[index + 1] == '-')
                 {
                     int end = text.IndexOf('\n', index);
-                    index = end < 0 ? text.Length : end + 1;
-                    masked.Append(' ');
+                    end = end < 0 ? text.Length : end + 1;
+                    masked.Append(' ', end - index);
+                    index = end;
                     continue;
                 }
 
                 if (current == '/' && index + 1 < text.Length && text[index + 1] == '*')
                 {
                     int end = text.IndexOf("*/", index + 2, StringComparison.Ordinal);
-                    index = end < 0 ? text.Length : end + 2;
-                    masked.Append(' ');
+                    end = end < 0 ? text.Length : end + 2;
+                    masked.Append(' ', end - index);
+                    index = end;
                     continue;
                 }
 
@@ -119,7 +164,7 @@ namespace DatabaseConverter.Core
                 index++;
             }
 
-            return Regex.IsMatch(masked.ToString(), pattern, RegexOptions.IgnoreCase);
+            return masked.ToString();
         }
 
         /// <summary>

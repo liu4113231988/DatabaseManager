@@ -1200,13 +1200,17 @@ namespace SqlAnalyser.Core
             else if (selectWithParens != null)
             {
                 fromItem.TableName = this.ParseTableName(selectWithParens);
+
+                if (AnalyserHelper.IsSubquery(selectWithParens))
+                    this.AddChildTableAndColumnNameToken(selectWithParens, fromItem.TableName);
             }
 
-            if (alias != null)
+            if (alias != null && alias.alias_clause()?.colid() is ColidContext aliasName)
             {
-                var aliasToken = new TokenInfo(alias);
+                var aliasToken = new TokenInfo(aliasName);
                 fromItem.Alias = aliasToken;
                 fromItem.TableName.Alias = aliasToken;
+                fromItem.TableName.HasAs = alias.alias_clause().AS() != null;
             }
 
             if (joinEq != null && joinEq.Length > 0)
@@ -1362,9 +1366,12 @@ namespace SqlAnalyser.Core
 
             Action<Opt_alias_clauseContext> setAlias = (alias) =>
             {
-                if (tableName != null && alias != null && !string.IsNullOrEmpty(alias.GetText()))
+                var clause = alias?.alias_clause();
+
+                if (tableName != null && clause?.colid() is ColidContext aliasName)
                 {
-                    tableName.Alias = new TokenInfo(alias);
+                    tableName.Alias = new TokenInfo(aliasName);
+                    tableName.HasAs = clause.AS() != null;
                 }
             };
 
@@ -1382,6 +1389,16 @@ namespace SqlAnalyser.Core
                         var alias = tableRef.opt_alias_clause();
 
                         setAlias(alias);
+                    }
+                    else if (tableRef.select_with_parens() is Select_with_parensContext swp)
+                    {
+                        // JOIN (SELECT ...) [AS] alias：与 FROM 派生表一样拆出子查询与别名，
+                        // 并登记子 token，避免把 "(SELECT ...) alias" 整段当成标识符加引用符。
+                        tableName = new TableName(swp);
+
+                        setAlias(tableRef.opt_alias_clause());
+
+                        this.AddChildTableAndColumnNameToken(swp, tableName);
                     }
                     else if (tbRefs != null && tbRefs.Length > 0)
                     {

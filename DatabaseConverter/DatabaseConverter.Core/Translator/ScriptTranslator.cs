@@ -176,6 +176,7 @@ namespace DatabaseConverter.Core
                 }
                 dbObj.Definition = this.RemoveResidualSqlServerVariables(dbObj.Definition);
                 dbObj.Definition = TranslateHelper.TranslateComments(this.sourceDbInterpreter, this.targetDbInterpreter, dbObj.Definition);
+                dbObj.Definition = SourceSyntaxGuard.RewriteOracleResidualMinus(dbObj.Definition, this.sourceDbType, this.targetDbType);
                 SourceSyntaxGuard.Validate(dbObj.Definition, this.sourceDbType, this.targetDbType);
                 if (string.IsNullOrWhiteSpace(dbObj.Definition))
                     throw new NotSupportedException("The converter did not produce a target definition.");

@@ -17,8 +17,9 @@ internal static class ScriptFidelityChecks
         CheckMySqlQualifiedColumnsAndAliases();
         CheckPostgresPrecisionTypes();
         CheckOracleBareFunctionsAndResidualSyntax();
+        CheckJoinDerivedTablesAndNestedSetOperations();
 
-        Console.WriteLine("Script fidelity checks passed: no leaked quotation chars, MySQL qualified columns and aliases preserved, PostgreSQL precision types resolve, Oracle bare functions map and residual MINUS/(+) are rejected.");
+        Console.WriteLine("Script fidelity checks passed: no leaked quotation chars, MySQL qualified columns and aliases preserved, PostgreSQL precision types resolve, Oracle bare functions map and residual (+) is rejected.");
     }
 
     /// <summary>MySQL 源的表达式列必须换成目标方言引用符（或按目标方言去引号），否则目标库直接语法错误。</summary>
@@ -237,11 +238,70 @@ internal static class ScriptFidelityChecks
             "FROM 派生表里的集合运算应按目标方言递归转换：" + derivedSql);
 
         AssertRejected(DatabaseType.Oracle, DatabaseType.Postgres,
-            "CREATE OR REPLACE VIEW v_diff AS SELECT id FROM acc WHERE id IN (SELECT id FROM log MINUS SELECT id FROM ok)",
-            "MINUS");
-        AssertRejected(DatabaseType.Oracle, DatabaseType.Postgres,
             "CREATE OR REPLACE VIEW v_outer AS SELECT a.id FROM acc a, log b WHERE a.id = b.id(+)",
             "outer join");
+    }
+
+    /// <summary>
+    /// JOIN 里的派生表必须按目标方言生成（不能把 "(SELECT ...) alias" 整体加引号）；
+    /// PG 源的 AS 别名不能把 AS 一起包进引用符；Oracle 嵌套子查询的 MINUS 应转为 EXCEPT。
+    /// </summary>
+    private static void CheckJoinDerivedTablesAndNestedSetOperations()
+    {
+        const string pgJoin = "CREATE VIEW v AS SELECT a.id FROM acc a JOIN (SELECT id FROM log WHERE id > 0) AS b ON a.id = b.id";
+
+        foreach (DatabaseType target in new[] { DatabaseType.MySql, DatabaseType.Postgres, DatabaseType.SqlServer, DatabaseType.Oracle, DatabaseType.Sqlite })
+        {
+            string sql = Translate(DatabaseType.Postgres, target, pgJoin);
+
+            Assert(!sql.Contains("`AS b`", StringComparison.Ordinal)
+                && !sql.Contains("[AS b]", StringComparison.Ordinal)
+                && !sql.Contains("\"AS b\"", StringComparison.Ordinal)
+                && !sql.Contains("((SELECT", StringComparison.Ordinal),
+                "PostgreSQL JOIN 派生表不应把别名/AS 加引用符或重复包括号：" + target + " " + sql);
+            Assert(sql.Contains("INNER JOIN (SELECT", StringComparison.OrdinalIgnoreCase)
+                || sql.Contains("JOIN (SELECT", StringComparison.OrdinalIgnoreCase),
+                "PostgreSQL JOIN 派生表应保留括号内的子查询：" + target + " " + sql);
+            Assert(sql.Contains(" b ON", StringComparison.Ordinal),
+                "PostgreSQL JOIN 派生表别名应裸写：" + target + " " + sql);
+        }
+
+        string pgAs = Translate(DatabaseType.Postgres, DatabaseType.MySql,
+            "CREATE VIEW v AS SELECT a.id FROM acc AS a JOIN (SELECT id FROM log UNION ALL SELECT id FROM tmp) AS b ON a.id = b.id");
+
+        Assert(pgAs.Contains("FROM `acc` AS a", StringComparison.Ordinal)
+            && pgAs.Contains("INNER JOIN (SELECT `id` FROM `log` UNION ALL SELECT `id` FROM `tmp`) b ON", StringComparison.Ordinal),
+            "PostgreSQL AS 表别名与 JOIN 集合运算派生表应按目标方言生成：" + pgAs);
+
+        const string nestedMinus = "CREATE OR REPLACE VIEW v_diff AS SELECT id FROM acc WHERE id IN (SELECT id FROM log MINUS SELECT id FROM ok)";
+
+        string toPostgres = Translate(DatabaseType.Oracle, DatabaseType.Postgres, nestedMinus);
+        Assert(toPostgres.Contains("EXCEPT", StringComparison.Ordinal) && !toPostgres.Contains("MINUS", StringComparison.Ordinal),
+            "Oracle WHERE IN 子查询里的 MINUS 应转为 EXCEPT：" + toPostgres);
+
+        string toMySql = Translate(DatabaseType.Oracle, DatabaseType.MySql, nestedMinus);
+        Assert(toMySql.Contains("EXCEPT", StringComparison.Ordinal) && !toMySql.Contains("MINUS", StringComparison.Ordinal),
+            "Oracle WHERE IN 子查询里的 MINUS 应对 MySQL 转为 EXCEPT：" + toMySql);
+
+        string toOracle = Translate(DatabaseType.Oracle, DatabaseType.Oracle, nestedMinus);
+        Assert(toOracle.Contains("MINUS", StringComparison.Ordinal) && !toOracle.Contains("EXCEPT", StringComparison.Ordinal),
+            "Oracle→Oracle 应保留 MINUS：" + toOracle);
+
+        string joinMinus = Translate(DatabaseType.Oracle, DatabaseType.Postgres,
+            "CREATE OR REPLACE VIEW v_diff AS SELECT a.id FROM acc a JOIN (SELECT id FROM log MINUS SELECT id FROM tmp) b ON a.id = b.id");
+        Assert(joinMinus.Contains("EXCEPT", StringComparison.Ordinal) && !joinMinus.Contains("MINUS", StringComparison.Ordinal),
+            "Oracle JOIN 派生表里的 MINUS 应转为 EXCEPT：" + joinMinus);
+
+        string literalMinus = Translate(DatabaseType.Oracle, DatabaseType.Postgres,
+            "CREATE OR REPLACE VIEW v_text AS SELECT 'MINUS' AS txt FROM acc WHERE note <> 'MINUS'");
+        Assert(literalMinus.Contains("'MINUS'", StringComparison.Ordinal) && !literalMinus.Contains("EXCEPT", StringComparison.Ordinal),
+            "字符串字面量里的 MINUS 不应被改写：" + literalMinus);
+
+        string existsSql = Translate(DatabaseType.Oracle, DatabaseType.Postgres,
+            "CREATE OR REPLACE VIEW v AS SELECT id FROM acc WHERE EXISTS (SELECT 1 FROM log WHERE log.id = acc.id)");
+        Assert(existsSql.Contains("FROM \"log\" WHERE \"log\".\"id\"", StringComparison.Ordinal)
+            && !existsSql.Contains("\"log\"()", StringComparison.Ordinal),
+            "Oracle EXISTS 子查询里的表名限定列不能误判为函数：" + existsSql);
     }
 
     private static void AssertRejected(DatabaseType sourceType, DatabaseType targetType, string definition, string reason)
